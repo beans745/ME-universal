@@ -1,12 +1,21 @@
 ME Universal Menu v4.1.5 - on-device arm64 injector (one-liner)
 ================================================================
 
-Open a root shell on the Quest (su), make sure internet works, and paste
-this single line.  Nothing needs to be pre-installed on the headset: it
-downloads the payload bundle, verifies it, extracts it to
-/data/local/tmp/me, then starts the interactive injector.
+Works on a rooted arm64 Quest / Android device with internet access and
+busybox, curl, or wget available (KernelSU and Magisk busybox paths are
+checked).  Open a root shell and paste this single line.  Nothing needs
+to be pre-installed: it downloads the payload bundle, verifies its MD5,
+extracts it to /data/local/tmp/me, then starts the interactive injector.
 
-D=/data/local/tmp/me; M=bdf6f0ef4f08b3cf218b1d577e73d191; if [ "$(cat "$D/.bundle.md5" 2>/dev/null)" != "$M" ] || [ ! -f "$D/me.sh" ] || [ ! -f "$D/frida-inject" ]; then mkdir -p "$D" && B=$(command -v busybox 2>/dev/null || echo /data/adb/ksu/bin/busybox) && "$B" wget -q -T 30 -O "$D/me-device.zip" "https://raw.githubusercontent.com/beans745/ME-universal/7332b3223f3a43b39804d2dda29341c5cde2911f/ondevice/me-device.zip" && [ "$(md5sum "$D/me-device.zip" | cut -d' ' -f1)" = "$M" ] && unzip -oq "$D/me-device.zip" -d "$D" && echo "$M" > "$D/.bundle.md5" || { echo "ME download failed"; exit 1; }; fi; sh "$D/me.sh"
+D=/data/local/tmp/me; M=bdf6f0ef4f08b3cf218b1d577e73d191; U="https://raw.githubusercontent.com/beans745/ME-universal/7332b3223f3a43b39804d2dda29341c5cde2911f/ondevice/me-device.zip"; if [ "$(cat "$D/.bundle.md5" 2>/dev/null)" != "$M" ] || [ ! -f "$D/me.sh" ] || [ ! -f "$D/frida-inject" ]; then mkdir -p "$D" || exit 1; BB=$(command -v busybox 2>/dev/null); for X in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /system/bin/busybox /system/xbin/busybox; do [ -n "$BB" ] && break; [ -x "$X" ] && BB="$X"; done; if command -v curl >/dev/null 2>&1; then curl -fL --connect-timeout 15 -o "$D/me-device.zip" "$U" || { echo "ME download failed"; exit 1; }; elif [ -n "$BB" ] && [ -x "$BB" ]; then "$BB" wget -q -T 30 -O "$D/me-device.zip" "$U" || { echo "ME download failed"; exit 1; }; elif command -v wget >/dev/null 2>&1; then wget -q -T 30 -O "$D/me-device.zip" "$U" || { echo "ME download failed"; exit 1; }; else echo "ME download failed: no curl/wget/busybox"; exit 1; fi; [ "$(md5sum "$D/me-device.zip" | cut -d' ' -f1)" = "$M" ] || { echo "ME download failed: checksum"; exit 1; }; if command -v unzip >/dev/null 2>&1; then unzip -oq "$D/me-device.zip" -d "$D" || { echo "ME extract failed"; exit 1; }; elif [ -n "$BB" ]; then "$BB" unzip -oq "$D/me-device.zip" -d "$D" || { echo "ME extract failed"; exit 1; }; else echo "ME extract failed: no unzip"; exit 1; fi; echo "$M" > "$D/.bundle.md5" || exit 1; fi; sh "$D/me.sh"
+
+Requirements / limits:
+  - 64-bit arm64 Quest or Android device with root (su / adb root shell).
+  - Internet access from the headset to raw.githubusercontent.com.
+  - 64-bit Unity IL2CPP games only (not 32-bit, non-Unity, or standalone
+    UE games like Pavlov).  Any supported Unity IL2CPP game is detected
+    through its running process; other games can be launched by package.
+  - TDiB (com.jittles.thedayitbegan) is intentionally blocked.
 
 The first run downloads ~40 MB (frida-inject + libIIUniversalMenu.so);
 later runs use the cached copy.  Once the menu appears:
@@ -17,5 +26,5 @@ later runs use the cached copy.  Once the menu appears:
   p      inject by package name
   0      exit
 
-The game must be open and running before injecting it.  TDiB is blocked.
+The game must be open and running before injecting it.
 Use private/offline lobbies only.
