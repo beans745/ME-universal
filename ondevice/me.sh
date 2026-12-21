@@ -209,12 +209,12 @@ parse_fg() {
   FG_LIST="$(dumpsys activity activities 2>/dev/null | \
     grep -E 'topResumedActivity=|ResumedActivity:|mResumedActivity:|mFocusedApp=' | \
     sed -n 's/.* u\([0-9][0-9]*\) \([A-Za-z0-9_.][A-Za-z0-9_.]*\)\/.*/\1 \2/p' | \
-    awk 'NF==2 && !seen[$2]++')"
+    awk 'NF==2 { print; exit }')"
   if [ -z "$FG_LIST" ]; then
     FG_LIST="$(dumpsys window 2>/dev/null | \
       grep -E 'mCurrentFocus=|mFocusedApp=' | \
       sed -n 's/.* u\([0-9][0-9]*\) \([A-Za-z0-9_.][A-Za-z0-9_.]*\)\/.*/\1 \2/p' | \
-      awk 'NF==2 && !seen[$2]++')"
+      awk 'NF==2 { print; exit }')"
   fi
 }
 
