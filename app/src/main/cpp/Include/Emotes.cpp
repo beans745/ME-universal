@@ -1302,8 +1302,8 @@ void SetAnimSpeed(float mult) { g.animSpeed = ClampF(mult, 0.5f, 2.0f); }
 void SetLoop(bool on) { g.loopOn = on; }
 
 void OnWheelEnabled(Menu& M, bool on) {
+    g.wheelHover = -1;
     if (!on) {
-        g.wheelHover = -1;
         if (g.wheelRoot && IsAlive(g.wheelRoot) && g.wheelVisible) {
             SetActive(g.wheelRoot, false);
             g.wheelVisible = false;
@@ -1314,7 +1314,9 @@ void OnWheelEnabled(Menu& M, bool on) {
     if (M.uiCreated && (!M.uiUseUGUI || !M.uiFont)) {
         g.wheelWarnedNoUi = true;
         M.Notify("Emote Wheel needs the UGUI UI backend", 2.2f);
+        return;
     }
+    M.Notify("Hold Y (menu closed) to open the Emote Wheel", 2.4f);
 }
 
 int EmoteCount() { return kEmoteCount; }
@@ -1344,7 +1346,7 @@ std::string StatusLine(Menu& M) {
 }
 
 // ===========================================================================
-// World-space emote wheel (dedicated UGUI canvas, visible while menu closed)
+// World-space emote wheel (dedicated UGUI canvas, opened by holding Y while menu is closed)
 // ===========================================================================
 static constexpr float kWheelSize = 700.f;
 static constexpr float kPanelHalf = 331.f;
@@ -1715,8 +1717,10 @@ void RefreshWheelColors(Menu& M, bool force) {
 void SyncWheel(Menu& M) {
     if (!g.inited) return;
     Mod* wm = M.FindMod("emote_wheel");
-    // Keep the wheel hidden while the menu is open OR still fading out.
-    bool want = wm && wm->enabled && !M.open && !M.wasOpen && M.uiCreated;
+    // Fortnite-style: hold Y (left controller secondary button / desktop Y key)
+    // to open the wheel; release Y or open/close the menu to hide it.
+    bool held = M.input.leftSecondary;
+    bool want = wm && wm->enabled && held && !M.open && !M.wasOpen && M.uiCreated;
     if (want && (!M.uiUseUGUI || !M.uiFont || !cImage || !cUIText || !Text_set_color.valid())) {
         if (!g.wheelWarnedNoUi) {
             g.wheelWarnedNoUi = true;
@@ -1949,7 +1953,7 @@ void Tick(Menu& M, float realDt) {
 void Menu::BuildEmoteMods() {
     AddMod(8, "emote_wheel", "Emote Wheel (Fortnite-style)", ModType::Toggle,
            [this](bool on) { EM::OnWheelEnabled(*this, on); }, nullptr, nullptr, {}, false, nullptr,
-           "Show the world-space emote wheel while the menu is closed. Click a slot to play its emote and song; the hub stops or plays, and the arrows flip pages.");
+           "Enable the Fortnite-style emote wheel: hold Y (left controller) or the desktop Y key while the menu is closed to open the world-space wheel. Aim and pull Trigger on a slot to play its emote and song; the hub stops or plays, and the arrows flip pages.");
     AddMod(8, "emote_wheel_prev", "Emote Wheel: Previous Page", ModType::Action, nullptr,
            [this]() { EM::ActionPrev(*this); }, nullptr, {}, false, nullptr,
            "Flip the emote wheel back one page (8 emotes per page, 8 pages).");

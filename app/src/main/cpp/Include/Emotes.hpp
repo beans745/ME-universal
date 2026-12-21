@@ -18,7 +18,7 @@ void Tick(Menu& M, float realDt);
 void Reset(Menu& M);
 void Shutdown(Menu& M);
 
-// World-space emote wheel (separate canvas, shown while the menu is closed).
+// World-space emote wheel (separate canvas, opened by holding Y with the menu closed).
 void SyncWheel(Menu& M);
 void HandleWheelInput(Menu& M);
 void RefreshWheelColors(Menu& M, bool force);

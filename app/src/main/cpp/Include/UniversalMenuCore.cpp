@@ -862,6 +862,8 @@ void Menu::UpdateInput() {
             v = XRNodeVec2(CIP_Primary2DAxis, 5);
             in.rightStick = (std::fabs(v.x) > 0.02f || std::fabs(v.y) > 0.02f) ? v : Vector2(0, 0);
             in.leftTrigger = XRNodeFloat(CIP_TriggerFloat, 4) > 0.45f;
+            // Left controller secondary button (Y): hold to open the emote wheel.
+            in.leftSecondary = XRNodeBool(CIP_SecondaryButtonPress, 4);
             v = XRNodeVec2(CIP_Primary2DAxis, 4);
             in.leftStick = (std::fabs(v.x) > 0.02f || std::fabs(v.y) > 0.02f) ? v : Vector2(0, 0);
             in.mouseLeft = in.mouseRight = false;
@@ -912,11 +914,13 @@ void Menu::UpdateInput() {
                 in.rightStick = XRTryVec2(rd.deviceId, PinnedString("Primary2DAxis"), v) ? v : Vector2(0, 0);
                 if (ld.deviceId != 0) {
                     in.leftTrigger = XRTryBool(ld.deviceId, PinnedString("TriggerButton"), b) ? b : false;
+                    in.leftSecondary = XRTryBool(ld.deviceId, PinnedString("SecondaryButton"), b) ? b : false;
                     in.leftStick = XRTryVec2(ld.deviceId, PinnedString("Primary2DAxis"), v) ? v : Vector2(0, 0);
                     bool lg = false;
                     inputLeftGrip = XRTryBool(ld.deviceId, PinnedString("GripButton"), lg) ? lg : false;
                 } else {
                     in.leftTrigger = false;
+                    in.leftSecondary = false;
                     in.leftStick = Vector2(0, 0);
                     inputLeftGrip = false;
                 }
@@ -962,6 +966,8 @@ void Menu::UpdateInput() {
         bool b = false;
         in.mouseLeft = InputMouseButton(0, 0, b) ? b : false;
         in.mouseRight = InputMouseButton(1, 0, b) ? b : false;
+        bool yKey = false;
+        in.leftSecondary = InputKey(121, Input_GetKey, yKey) && yKey; // Y key (desktop)
         if (InputKey(282, Input_GetKeyDown, b) && b) in.keyToggleEdge = true; // F1
         if (!in.hasRay) {
             in.ray = CamRay();
@@ -973,6 +979,8 @@ void Menu::UpdateInput() {
     in.rightTriggerPrev = in.rightTrigger;
     in.rightSecondaryEdge = in.rightSecondary && !in.rightSecondaryPrev;
     in.rightSecondaryPrev = in.rightSecondary;
+    in.leftSecondaryEdge = in.leftSecondary && !in.leftSecondaryPrev;
+    in.leftSecondaryPrev = in.leftSecondary;
     in.mouseLeftEdge = in.mouseLeft && !in.mouseLeftPrev;
     in.mouseLeftPrev = in.mouseLeft;
     in.mouseRightEdge = in.mouseRight && !in.mouseRightPrev;

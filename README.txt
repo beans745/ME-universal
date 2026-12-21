@@ -244,12 +244,30 @@ ME universal v4.1.3 "Bigger top tabs + pool-aware net prefab spawner"
   - Mod counts and IDs are unchanged (916 union / 782 on The Day It Began,
     37 Trolling mods); header subtitle reads v4.1.3.
 
+ME universal v4.1.5 "Hold-Y Emote Wheel"
+----------------------------------------
+  - Emote Wheel (Fortnite-style) now opens only while you hold Y on the
+    left Touch controller (or the desktop Y key) with the main menu
+    closed. Release Y to hide the wheel; the active emote and its song
+    keep playing. The wheel still needs its "Emote Wheel (Fortnite-style)"
+    toggle enabled and still hides while the menu is open or closing.
+  - While holding Y, aim with the right-hand pointer and pull Trigger on
+    an emote slot to play it; "<" / ">" flip the 8 pages of 8 emotes,
+    RANDOM plays any of the 64, the centre hub stops the current emote
+    (or starts a random one when idle), and X turns the wheel toggle off
+    without stopping the emote. Placement in front of the camera, theme
+    colours and all 64 emotes / mic-routed songs are unchanged.
+  - Enabling the toggle now shows a "Hold Y (menu closed) to open the
+    Emote Wheel" toast. Mod counts remain 988 union / 854 on The Day It
+    Began (72 new); header subtitle reads v4.1.5.
+
 ME universal v4.1.4 "Fortnite-style emote wheel + 64 synced emote songs"
 -----------------------------------------------------------------------
   - New Fun-tab groups "Emote Wheel" and "Emotes" (72 new mods: 8 wheel /
     control mods + 64 emote actions):
-      * "Emote Wheel (Fortnite-style)" toggle shows a world-space radial
-        wheel in front of the camera while the menu is closed. 8 emotes
+      * "Emote Wheel (Fortnite-style)" toggle enables a world-space radial
+        wheel in front of the camera while the menu is closed (opened by
+        holding Y from v4.1.5). 8 emotes
         per page on an 8-page wheel (64 emotes total), styled with the
         active theme's colours and rounded corners. Point at a slot and
         pull Trigger to play that emote and its song; "<" / ">" flip

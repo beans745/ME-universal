@@ -61,6 +61,8 @@ struct InputState {
     bool rightTrigger = false, rightTriggerPrev = false, rightTriggerEdge = false;
     bool rightSecondary = false, rightSecondaryPrev = false, rightSecondaryEdge = false;
     bool rightGrip = false, leftTrigger = false;
+    // Left controller secondary button (Y) / desktop Y key: hold to open the emote wheel.
+    bool leftSecondary = false, leftSecondaryPrev = false, leftSecondaryEdge = false;
     Vector2 leftStick{0.f, 0.f}, rightStick{0.f, 0.f};
     bool mouseLeft = false, mouseLeftPrev = false, mouseLeftEdge = false;
     bool mouseRight = false, mouseRightPrev = false, mouseRightEdge = false;
