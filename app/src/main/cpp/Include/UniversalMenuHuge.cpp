@@ -195,9 +195,37 @@ static bool HInvokeStr1RetBool(const MethodRef& m, void* self, HugePins& pins, c
 }
 
 // ---------------------------------------------------------------------------
-// System.Collections.Hashtable helpers (Photon custom properties/room props)
+// Hashtable helpers (Photon custom properties / room properties)
+//
+// Photon's Player.CustomProperties / Room.CustomProperties and the tables
+// passed to SetCustomProperties(...) are ExitGames.Client.Photon.Hashtable
+// (a Dictionary<object, object> subclass), so that type is preferred and
+// System.Collections.Hashtable is only a fallback for non-Photon games.
+//
+// Every table call below uses the IL2CPP direct calling convention
+// (self, args..., MethodInfo*) instead of il2cpp_runtime_invoke. The v4.1 live
+// test crashed inside the reflection invoker while adding "admin" to a freshly
+// created System.Collections.Hashtable (SIGSEGV at pc=0, tombstone_20), so the
+// direct path avoids that invoker entirely and logs the chosen constructor.
 // ---------------------------------------------------------------------------
-static void* HHashtableClass() {
+static std::string HClassFullName(const void* cls) {
+    if (!cls) return "?";
+    const char* ns = api.class_get_namespace ? api.class_get_namespace(cls) : "";
+    const char* n = api.class_get_name ? api.class_get_name(cls) : "?";
+    return std::string(ns && *ns ? ns : "") + (ns && *ns ? "." : "") + (n ? n : "?");
+}
+
+static void* HPhotonHashtableClass() {
+    static void* cls = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        cls = FindClass("ExitGames.Client.Photon", "Hashtable");
+    }
+    return cls;
+}
+
+static void* HSystemHashtableClass() {
     static void* cls = nullptr;
     static bool tried = false;
     if (!tried) {
@@ -208,23 +236,119 @@ static void* HHashtableClass() {
     return cls;
 }
 
+static void* HHashtableClass() {
+    static void* cls = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        cls = HPhotonHashtableClass();
+        if (cls) {
+            Log("huge table: using Photon Hashtable (%p) %s", cls, HClassFullName(cls).c_str());
+        } else {
+            cls = HSystemHashtableClass();
+            Log("huge table: Photon Hashtable missing, fallback System.Collections.Hashtable (%p)", cls);
+        }
+    }
+    return cls;
+}
+
+static void HLogTableMethod(const char* what, void* cls, const MethodRef& m) {
+    if (!m.valid()) {
+        Log("huge table: %s missing on %s", what, HClassFullName(cls).c_str());
+        return;
+    }
+    uint32_t pc = api.method_get_param_count ? api.method_get_param_count(m.info) : 0;
+    int rk = -1;
+    if (api.method_get_return_type) {
+        const void* rt = api.method_get_return_type(m.info);
+        if (rt) {
+            uint32_t bits = 0;
+            memcpy(&bits, reinterpret_cast<const char*>(rt) + 8, sizeof(bits));
+            rk = (int) ((bits >> 16) & 0xFF);
+        }
+    }
+    Log("huge table: %s on %s params=%u retKind=%d fn=%p info=%p icall=%d", what,
+        HClassFullName(cls).c_str(), pc, rk, m.fn, m.info, m.rawIcall ? 1 : 0);
+}
+
+static bool HParamLooksObjectLike(const void* pt) {
+    if (!pt) return false;
+    uint32_t bits = 0;
+    memcpy(&bits, reinterpret_cast<const char*>(pt) + 8, sizeof(bits));
+    int kind = (int) ((bits >> 16) & 0xFF);
+    switch (kind) {
+        case 0x12: // CLASS
+        case 0x13: // VAR (generic parameter)
+        case 0x14: // ARRAY
+        case 0x15: // GENERICINST
+        case 0x1c: // OBJECT
+        case 0x1d: // SZARRAY
+        case 0x1e: // MVAR
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Finds name/paramCount on cls (or a parent) accepting only object-like
+// parameters. Photon.Hashtable declares byte-key shortcuts (set_Item(byte,
+// object), ContainsKey(byte), Remove(byte), get_Item(byte)) next to the object
+// overloads; a wildcard search binds to a byte overload when it comes first.
+static MethodRef HFindObjectMethod(void* cls, const char* name, int paramCount) {
+    MethodRef r;
+    if (!cls || !name) return r;
+    const void* cur = cls;
+    for (int depth = 0; cur && depth < 16; depth++) {
+        void* iter = nullptr;
+        const void* m = nullptr;
+        while ((m = api.class_get_methods(cur, &iter))) {
+            const char* mn = api.method_get_name ? api.method_get_name(m) : nullptr;
+            if (!mn || strcmp(mn, name) != 0) continue;
+            uint32_t pc = api.method_get_param_count ? api.method_get_param_count(m) : 0;
+            if ((int) pc != paramCount) continue;
+            bool ok = true;
+            for (uint32_t i = 0; i < pc; i++) {
+                if (!HParamLooksObjectLike(api.method_get_param(m, i))) { ok = false; break; }
+            }
+            if (!ok) continue;
+            const void* fn = nullptr;
+            memcpy(&fn, m, sizeof(fn));
+            if (!fn) continue;
+            r.info = m;
+            r.fn = const_cast<void*>(fn);
+            r.rawIcall = false;
+            r.name = name;
+            return r;
+        }
+        cur = api.class_get_parent(cur);
+    }
+    return r;
+}
+
 static void* HNewHashtable(HugePins& pins) {
     void* cls = HHashtableClass();
-    if (!cls || !api.object_new) return nullptr;
+    if (!cls || !api.object_new) {
+        Log("huge table: no Hashtable class / object_new unavailable");
+        return nullptr;
+    }
     void* ht = api.object_new(cls);
-    if (!ht) return nullptr;
+    if (!ht) {
+        Log("huge table: object_new(%s) failed", HClassFullName(cls).c_str());
+        return nullptr;
+    }
     pins.add(ht);
     static void* seen = nullptr;
     static MethodRef ctor;
     if (seen != cls) {
         seen = cls;
         ctor = FindMethod(cls, ".ctor", {}, false);
+        HLogTableMethod(".ctor", cls, ctor);
     }
-    if (ctor.valid()) {
-        void* exc = nullptr;
-        if (api.runtime_invoke) api.runtime_invoke(ctor.info, ht, nullptr, &exc);
-        if (exc) return nullptr;
-    }
+    if (!ctor.valid()) return nullptr;
+    CallI<void>(ctor, ht);
+    MethodRef cnt = FindMethod(cls, "get_Count", {}, false);
+    int n = cnt.valid() ? CallI<int>(cnt, ht) : -1;
+    Log("huge table: created %s obj=%p count=%d", HClassFullName(cls).c_str(), ht, n);
     return ht;
 }
 
@@ -233,24 +357,20 @@ static bool HHashtableSet(void* ht, void* key, void* val) {
     void* cls = HClassOf(ht);
     if (!cls) cls = HHashtableClass();
     if (!cls) return false;
-    MethodRef m = FindMethod(cls, "Add", {TS::Wildcard(0), TS::Wildcard(0)}, false);
-    bool ok = false;
-    if (m.valid()) {
-        void* k = key;
-        void* v = val;
-        void* p[2] = {&k, &v};
-        ok = HInvokeOk(m, ht, p);
-    }
-    if (!ok) {
-        m = FindMethod(cls, "set_Item", {TS::Wildcard(0), TS::Wildcard(0)}, false);
-        if (m.valid()) {
-            void* k = key;
-            void* v = val;
-            void* p[2] = {&k, &v};
-            ok = HInvokeOk(m, ht, p);
+    // set_Item first: unlike Add it also overwrites existing keys without
+    // throwing, which keeps the direct native call exception-free.
+    MethodRef m = HFindObjectMethod(cls, "set_Item", 2);
+    if (!m.valid()) m = HFindObjectMethod(cls, "Add", 2);
+    if (!m.valid()) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Log("huge table: set_Item/Add missing on %s", HClassFullName(cls).c_str());
         }
+        return false;
     }
-    return ok;
+    CallI<void, void*, void*>(m, ht, key, val);
+    return true;
 }
 
 static bool HHashtableContains(void* ht, void* key) {
@@ -258,14 +378,10 @@ static bool HHashtableContains(void* ht, void* key) {
     void* cls = HClassOf(ht);
     if (!cls) cls = HHashtableClass();
     if (!cls) return false;
-    MethodRef m = FindMethod(cls, "ContainsKey", {TS::Wildcard(0)}, false);
+    MethodRef m = HFindObjectMethod(cls, "ContainsKey", 1);
     if (!m.valid()) m = FindMethod(cls, "Contains", {TS::Wildcard(0)}, false);
     if (!m.valid()) return false;
-    void* k = key;
-    void* p[1] = {&k};
-    bool ret = false;
-    if (!HInvokeBoolRet(m, ht, p, &ret)) return false;
-    return ret;
+    return CallI<bool, void*>(m, ht, key);
 }
 
 static void* HHashtableGet(void* ht, void* key, bool* ok = nullptr) {
@@ -274,11 +390,11 @@ static void* HHashtableGet(void* ht, void* key, bool* ok = nullptr) {
     void* cls = HClassOf(ht);
     if (!cls) cls = HHashtableClass();
     if (!cls) return nullptr;
-    MethodRef m = FindMethod(cls, "get_Item", {TS::Wildcard(0)}, false);
+    MethodRef m = HFindObjectMethod(cls, "get_Item", 1);
     if (!m.valid()) return nullptr;
-    void* k = key;
-    void* p[1] = {&k};
-    return HInvokeGet(m, ht, p, ok);
+    void* r = CallI<void*, void*>(m, ht, key);
+    if (ok) *ok = true;
+    return r;
 }
 
 static int HHashtableCount(void* ht) {
@@ -288,9 +404,7 @@ static int HHashtableCount(void* ht) {
     if (!cls) return 0;
     MethodRef m = FindMethod(cls, "get_Count", {}, false);
     if (!m.valid()) return 0;
-    bool ok = false;
-    void* r = HInvokeGet(m, ht, nullptr, &ok);
-    return ok ? HUnboxInt(r, 0) : 0;
+    return CallI<int>(m, ht);
 }
 
 static bool HHashtableRemove(void* ht, void* key) {
@@ -298,11 +412,10 @@ static bool HHashtableRemove(void* ht, void* key) {
     void* cls = HClassOf(ht);
     if (!cls) cls = HHashtableClass();
     if (!cls) return false;
-    MethodRef m = FindMethod(cls, "Remove", {TS::Wildcard(0)}, false);
+    MethodRef m = HFindObjectMethod(cls, "Remove", 1);
     if (!m.valid()) return false;
-    void* k = key;
-    void* p[1] = {&k};
-    return HInvokeOk(m, ht, p);
+    CallI<void, void*>(m, ht, key);
+    return true;
 }
 
 // Copies (key, value) pairs out of a Hashtable. Uses Keys + CopyTo(object[], 0)
@@ -370,11 +483,6 @@ static void HTableStr(void* ht, HugePins& pins, const char* key, const char* val
     void* k = pins.str(key);
     void* v = pins.str(val);
     if (k && ht) HHashtableSet(ht, k, v);
-}
-
-static void HTableStrNull(void* ht, HugePins& pins, const char* key) {
-    void* k = pins.str(key);
-    if (k && ht) HHashtableSet(ht, k, nullptr);
 }
 
 static void HTableInt(void* ht, HugePins& pins, const char* key, int val) {
@@ -914,6 +1022,8 @@ bool Menu::HugeSetSyncedPrivileges(bool on) {
     if (on) {
         HugePins pins;
         void* cur = HObjectCustomProps(player);
+        Log("huge admin: local player=%p (%s) curProps=%p", player,
+            HClassName(player) ? HClassName(player) : "?", cur);
         if (!g_adminPropsApplied) {
             g_adminSavedProps.clear();
             for (int i = 0; i < kHPrivPropCount; i++) {
@@ -936,7 +1046,10 @@ bool Menu::HugeSetSyncedPrivileges(bool on) {
             }
         }
         void* ht = HNewHashtable(pins);
-        if (!ht) return false;
+        if (!ht) {
+            Log("huge admin: failed to allocate custom-properties table");
+            return false;
+        }
         for (int i = 0; i < kHPrivPropCount; i++) {
             const HPrivPropSpec& spec = kHPrivProps[i];
             if (spec.roleMask && !(spec.roleMask & mask)) continue;
@@ -947,6 +1060,8 @@ bool Menu::HugeSetSyncedPrivileges(bool on) {
                 case HPV_99: HTableInt(ht, pins, spec.key, 99); break;
             }
         }
+        Log("huge admin: table ht=%p count=%d, calling SetCustomProperties(%s)",
+            ht, HHashtableCount(ht), HClassName(player) ? HClassName(player) : "?");
         bool ok = HInvokeSetCustomProps(player, ht);
         if (ok) g_adminPropsApplied = true;
         Log("huge admin: synced custom properties %s (%zu keys, mode=%s)",
@@ -954,31 +1069,28 @@ bool Menu::HugeSetSyncedPrivileges(bool on) {
         return ok;
     }
     if (!g_adminPropsApplied && g_adminSavedProps.empty()) return false;
+    // Restore saved values. Keys that did not exist originally are reset with
+    // explicit false / 0 boxes instead of null: a Photon Hashtable holding null
+    // values crashed Player.SetCustomProperties during its entry scan
+    // (tombstone_21, key read as 0x1), while fully boxed tables are accepted.
     HugePins pins;
     void* ht = HNewHashtable(pins);
     if (!ht) return false;
+    int restored = 0, boxedFallback = 0;
     for (const HugeSavedProp& sp : g_adminSavedProps) {
         void* k = pins.str(sp.key.c_str());
         if (!k) continue;
-        if (sp.existed) HHashtableSet(ht, k, HBoxPropVal(pins, sp.val));
-        else HHashtableSet(ht, k, nullptr);
-    }
-    bool ok = HInvokeSetCustomProps(player, ht);
-    if (!ok) {
-        // Some servers reject null values: retry with explicit false / 0 / "" values.
-        HugePins pins2;
-        void* ht2 = HNewHashtable(pins2);
-        if (ht2) {
-            for (const HugeSavedProp& sp : g_adminSavedProps) {
-                void* k = pins2.str(sp.key.c_str());
-                if (!k) continue;
-                if (sp.existed) HHashtableSet(ht2, k, HBoxPropVal(pins2, sp.val));
-                else if (HPrivKindForKey(sp.key) == HPV_BOOL) HHashtableSet(ht2, k, pins2.boxBool(false));
-                else HHashtableSet(ht2, k, pins2.boxInt(0));
-            }
-            ok = HInvokeSetCustomProps(player, ht2);
+        void* v = sp.existed ? HBoxPropVal(pins, sp.val) : nullptr;
+        if (!v) {
+            if (HPrivKindForKey(sp.key) == HPV_BOOL) v = pins.boxBool(false);
+            else v = pins.boxInt(0);
+            boxedFallback++;
         }
+        if (HHashtableSet(ht, k, v)) restored++;
     }
+    Log("huge admin: restoring %d saved keys (%d missing keys reset to false/0, table=%p count=%d)",
+        restored, boxedFallback, ht, HHashtableCount(ht));
+    bool ok = HInvokeSetCustomProps(player, ht);
     g_adminSavedProps.clear();
     g_adminPropsApplied = false;
     Log("huge admin: cleared custom properties %s", ok ? "SENT" : "FAILED");
@@ -1508,7 +1620,7 @@ static void HStaticStatusSummary() {
     void* rr = HInvokeGet(FindMethod(HPhotonClass(), "get_CloudRegion", {}, false), nullptr, nullptr, &rok);
     if (rok && rr) region = ReadStringRaw(rr);
     if (region.empty()) region = "?";
-    std::string s = "ME v4.1 | mods=" + std::to_string(HCountMods(m)) +
+    std::string s = "ME v4.1.1 | mods=" + std::to_string(HCountMods(m)) +
                     " | room=" + (inRoom ? "yes" : "no") + (master ? "*" : "") +
                     " | players=" + players + " | region=" + region +
                     " | admin=" + (m->netAdminOn ? "on" : "off") +
@@ -1601,23 +1713,15 @@ static void HStaticRoomProps(bool set) {
         std::string nick = HPhotonNickName();
         HTableStr(ht, pins, "me", nick.empty() ? "ME" : nick.c_str());
     } else {
-        HTableStrNull(ht, pins, "meUniversal");
-        HTableStrNull(ht, pins, "admin");
-        HTableStrNull(ht, pins, "isAdmin");
-        HTableStrNull(ht, pins, "me");
+        // Reset with explicit empty/false values instead of null entries: a
+        // Hashtable containing nulls crashed Photon SetCustomProperties during
+        // its entry scan (tombstone_21), so never send null values.
+        HTableStr(ht, pins, "meUniversal", "");
+        HTableBool(ht, pins, "admin", false);
+        HTableBool(ht, pins, "isAdmin", false);
+        HTableStr(ht, pins, "me", "");
     }
     bool ok = HInvokeSetCustomProps(room, ht);
-    if (!ok && !set) {
-        HugePins pins2;
-        void* ht2 = HNewHashtable(pins2);
-        if (ht2) {
-            HTableStr(ht2, pins2, "meUniversal", "");
-            HTableBool(ht2, pins2, "admin", false);
-            HTableBool(ht2, pins2, "isAdmin", false);
-            HTableStr(ht2, pins2, "me", "");
-            ok = HInvokeSetCustomProps(room, ht2);
-        }
-    }
     HNotifyUser(m, ok ? (set ? "Room custom properties set (everyone)" : "ME room properties cleared")
                      : "Room SetCustomProperties failed (master only?)", 3.0f);
     if (!ok) m->PlayUiSound(Menu::SFX_ERROR);
@@ -3099,11 +3203,11 @@ void Menu::BuildHugeMods() {
                " mods | 30 themes | 11 styles | 16 UI SFX | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
         "Shows the v4.0 huge-update summary with the live mod count, theme/style/UI SFX totals and the always-on web GUI note.");
-    AddMod(0, "m_about41", "About ME universal v4.1", ModType::Action, nullptr, [this]() {
-        Notify("ME universal v4.1 | " + std::to_string(HCountMods(this)) +
-               " mods | 13 tabs incl. Trolling | Home/Back navigation | always-on Web GUI", 5.f);
+    AddMod(0, "m_about41", "About ME universal v4.1.1", ModType::Action, nullptr, [this]() {
+        Notify("ME universal v4.1.1 | " + std::to_string(HCountMods(this)) +
+               " mods | 13 tabs incl. Trolling | Home/Back | always-on Web GUI | admin giver crash fix", 5.f);
     }, nullptr, {}, false, nullptr,
-        "Shows the v4.1 summary with the live mod count, the new Trolling tab (category 13), the bottom-left Home/Back navigation buttons and the always-on web GUI note.");
+        "Shows the v4.1.1 summary with the live mod count, the Trolling tab (category 13), the bottom-left Home/Back navigation buttons, the always-on web GUI and the Admin/Owner privilege giver crash fix.");
 
     // ======================= MOVEMENT (1) =======================
     addBump(1, "mv_fly_plus", "Fly Speed +", "flyspeed", +1, 1,
@@ -3689,7 +3793,7 @@ void Menu::BuildHugeMods() {
            "Calls Room.SetCustomProperties to publish ME room keys (meUniversal, admin, isAdmin, me) so every player in the room sees them. Requires room property authority (usually the master client); private lobbies only.");
     AddMod(10, "srv_room_props_clear", "Clear ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(false); },
            nullptr, {}, false, nullptr,
-           "Removes the ME room keys (meUniversal, admin, isAdmin, me) via Room.SetCustomProperties with nulls, falling back to empty/false values if the server rejects nulls.");
+           "Clears the ME room keys (meUniversal, admin, isAdmin, me) via Room.SetCustomProperties using empty string / false values (null entries are never sent because they crash Photon's property entry scan).");
 
     // ======================= SERVER (10): SYNC & EVENTS =======================
     AddMod(10, "srv_event_ping", "Raise Event: Ping (code 1)", ModType::Action, nullptr, [this]() { HugeNetEvent(0); },
@@ -3856,7 +3960,7 @@ void Menu::BuildHugeMods() {
                "Publishes ME room keys (meUniversal, admin, isAdmin, me) through Room.SetCustomProperties so all players can see them. Private lobbies only; usually needs master client.");
         AddMod(c, "gt_net_room_props_clear", "Clear ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(false); },
                nullptr, {}, false, nullptr,
-               "Removes the ME room keys through Room.SetCustomProperties (null removals with false/empty fallback).");
+               "Clears the ME room keys through Room.SetCustomProperties with empty string / false values (nulls crash Photon's entry scan and are avoided).");
         AddMod(c, "gt_net_ping", "GT Ping / Region", ModType::Action, nullptr, [this]() { HStaticShowPing(); },
                nullptr, {}, false, nullptr,
                "Shows PhotonNetwork.GetPing() and CloudRegion plus whether you are in a room.");
@@ -3901,7 +4005,7 @@ void Menu::BuildHugeMods() {
                "Publishes ME room keys (meUniversal, admin, isAdmin, me) through Room.SetCustomProperties; usually needs master client, private lobbies only.");
         AddMod(c, "fg_net_props_clear", "Clear ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(false); },
                nullptr, {}, false, nullptr,
-               "Removes the ME room keys via Room.SetCustomProperties with false/empty fallback.");
+               "Clears the ME room keys via Room.SetCustomProperties using empty string / false values (never null entries).");
         AddMod(c, "fg_net_status", "FG Net Status Summary", ModType::Action, nullptr, [this]() { HFgShowNetStatus(this); },
                nullptr, {}, false, nullptr,
                "Reports FG local rig color, hide flag, selected color/rainbow state, in-room state, master, player count and ping/region.");
@@ -4140,7 +4244,7 @@ void Menu::BuildTrollMods() {
 
     AddMod(c, "troll_net_room_props_clear", "Clear ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(false); },
         nullptr, {}, false, nullptr,
-        "Removes the ME room keys (meUniversal, admin, isAdmin, me) via Room.SetCustomProperties with null/fallback values. Private lobbies only.");
+        "Clears the ME room keys (meUniversal, admin, isAdmin, me) via Room.SetCustomProperties using empty string / false values (nulls crash Photon's entry scan). Private lobbies only.");
 
     AddMod(c, "troll_net_room_props_show", "Show Room Properties", ModType::Action, nullptr, [this]() { HStaticShowRoomProps(); },
         nullptr, {}, false, nullptr,

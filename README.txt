@@ -51,7 +51,7 @@ Quick start (Windows)
        group its mods (for example "Net Prefabs" under Server); L-Stick
        switches tabs, R-Stick scrolls pages. The Trolling tab (#13) is
        after the game tab, and HOME / BACK buttons sit bottom-left above
-       the status card (see the v4.1 section below).
+       the status card (see the v4.1.1 section below).
      - The Net Prefab scanner and spawner now live in Server > Net Prefabs.
        Spawning is for PRIVATE LOBBIES ONLY (account-ban risk).
   4. Choose "Stop Frida server" in the menu (or run "InjectMenu.bat stop") to
@@ -127,10 +127,21 @@ ME universal v4.0 "huge update"
     extra themes/styles/sound packs and startup/tab/slider sounds.
     Reduce Motion, Animation Speed and all sound volume controls still work.
 
-ME universal v4.1 "Trolling + Home/Back"
-----------------------------------------
+ME universal v4.1.1 "Trolling + Home/Back + admin crash fix"
+------------------------------------------------------------
+  - Hotfix (v4.1.1): fixed the SIGSEGV when enabling Admin / Owner
+    Privileges (`srv_admin_priv`) or clearing room properties. Photon's
+    Hashtable helpers now call IL2CPP method pointers directly instead of
+    il2cpp_runtime_invoke (which crashed inside Hashtable.Add), pick the
+    object overloads of set_Item/Add/ContainsKey/get_Item/Remove instead of
+    the byte-key shortcuts, and never send null values inside a property
+    table (a Photon SetCustomProperties entry scan crashed on null entries;
+    missing saved keys are reset with boxed false / 0 instead). Verified
+    live on The Day It Began: ON/OFF, privilege mode cycles, status/props
+    actions, Trolling admin on/off, room-props actions and Reset all stay
+    crash-free.
   - 916 mods total (38 new since v4.0: 37 in the new Trolling tab plus an
-    "About ME universal v4.1" status action in Main).
+    "About ME universal v4.1.1" status action in Main).
   - New Trolling tab (#13 in the sidebar, after the game tab) with three
     sub-tabs:
       Chaos & Auras  - Chaos Aura toggle with a 0.2-3.0s interval slider
@@ -155,7 +166,7 @@ ME universal v4.1 "Trolling + Home/Back"
     tab (Home/Back buttons, /api/menu actions "home" and "back").
   - Sidebar category rows are now compact 44px steps with 40-42px style
     heights so all 13 tabs plus Home/Back and the status card fit cleanly
-    in every theme and menu style. Header subtitle reads v4.1.
+    in every theme and menu style. Header subtitle reads v4.1.1.
   - Trolling network pranks carry the same private-lobby / account-ban
     warning as the Server tab tools.
 
