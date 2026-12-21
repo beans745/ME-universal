@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "frida_server": {
+    "archive": "frida-server/frida-server-17.32.1-android-arm64.xz",
+    "archive_sha256": "2b7918acf3718adee15bc8f96d186fd88aec88a5bf078c0f1300d23814bcca96",
+    "binary": "frida-server/frida-server-17.32.1-android-arm64",
+    "sha256": "e458ece647caec570c5c258e9b5a08fdb444201cd01121e559e755763f87f1ef",
+    "size": 86052968
+  },
+  "frida_version": "17.32.1",
+  "runtimes": {
+    "linux_x86_64": {
+      "archive": "tools/vendor-linux/frida/_frida.abi3.so.xz",
+      "archive_sha256": "d10ddd0976566970043977da8dcf8e8afde070efbdcd92a3d4dbc55412bb0c33",
+      "core": "_frida.abi3.so",
+      "package_dir": "frida",
+      "sha256": "86d3648a073aeecf9d1f567a53b49bbb1e239b21d3d17bb46bd7be4fbf3ae71c",
+      "size": 149393808,
+      "vendor": "tools/vendor-linux"
+    },
+    "win_amd64": {
+      "archive": "tools/vendor/frida/_frida.pyd.xz",
+      "archive_sha256": "30a853339231f08fbce25cbfc439f75307743e260be4c30fc3a7044e68d68be7",
+      "core": "_frida.pyd",
+      "package_dir": "frida",
+      "sha256": "58d125939ba2740c1a97ab81ac75483ced929d0d8ca8b4065481b706539e502a",
+      "size": 170139648,
+      "vendor": "tools/vendor"
+    }
+  }
+}

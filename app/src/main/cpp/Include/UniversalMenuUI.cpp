@@ -1,0 +1,3203 @@
+﻿#include "UniversalMenu.hpp"
+#include "Soundboard.hpp"
+#include <cstdio>
+
+namespace UM {
+
+static bool SameColor(const Color& a, const Color& b) {
+    return std::fabs(a.r - b.r) < 0.0015f && std::fabs(a.g - b.g) < 0.0015f &&
+           std::fabs(a.b - b.b) < 0.0015f && std::fabs(a.a - b.a) < 0.0015f;
+}
+
+static const Color kColPanel{0.038f, 0.046f, 0.085f, 0.95f};
+static const Color kColSidebar{0.025f, 0.032f, 0.062f, 0.92f};
+static const Color kColBtn{0.115f, 0.14f, 0.225f, 0.96f};
+static const Color kColBtnHover{0.24f, 0.30f, 0.48f, 0.98f};
+static const Color kColCatSel{0.14f, 0.34f, 0.62f, 0.98f};
+static const Color kColOn{0.075f, 0.36f, 0.21f, 0.97f};
+static const Color kColOnHover{0.12f, 0.56f, 0.32f, 0.98f};
+static const Color kColCycle{0.11f, 0.25f, 0.45f, 0.97f};
+static const Color kColCycleHover{0.20f, 0.40f, 0.66f, 0.98f};
+static const Color kColDanger{0.44f, 0.105f, 0.11f, 0.97f};
+static const Color kColDangerHover{0.72f, 0.18f, 0.18f, 0.98f};
+static const Color kColText{0.93f, 0.96f, 1.0f, 1.f};
+static const Color kColTextDim{0.68f, 0.75f, 0.90f, 1.f};
+
+struct ThemeDef { const char* name; Color a; Color b; Color on; };
+static const ThemeDef kThemes[] = {
+        {"Galaxy", {0.36f, 0.50f, 1.00f, 1.f}, {1.00f, 0.36f, 0.86f, 1.f}, {0.08f, 0.14f, 0.46f, 0.97f}},
+        {"Neon",   {0.08f, 0.86f, 0.96f, 1.f}, {0.86f, 0.20f, 0.96f, 1.f}, {0.085f, 0.40f, 0.28f, 0.97f}},
+        {"Cyber",  {0.20f, 0.42f, 1.00f, 1.f}, {0.62f, 0.24f, 1.00f, 1.f}, {0.10f, 0.30f, 0.62f, 0.97f}},
+        {"Sunset", {1.00f, 0.46f, 0.18f, 1.f}, {1.00f, 0.20f, 0.52f, 1.f}, {0.52f, 0.24f, 0.10f, 0.97f}},
+        {"Toxic",  {0.36f, 0.96f, 0.18f, 1.f}, {0.80f, 1.00f, 0.16f, 1.f}, {0.12f, 0.42f, 0.14f, 0.97f}},
+        {"Ice",    {0.48f, 0.80f, 1.00f, 1.f}, {0.82f, 0.94f, 1.00f, 1.f}, {0.10f, 0.34f, 0.48f, 0.97f}},
+        {"Blood",  {0.96f, 0.12f, 0.12f, 1.f}, {1.00f, 0.42f, 0.16f, 1.f}, {0.46f, 0.09f, 0.10f, 0.97f}},
+        {"Gold",   {1.00f, 0.78f, 0.20f, 1.f}, {1.00f, 0.94f, 0.58f, 1.f}, {0.42f, 0.30f, 0.08f, 0.97f}},
+        {"Mono",   {0.80f, 0.84f, 0.92f, 1.f}, {0.96f, 0.98f, 1.00f, 1.f}, {0.20f, 0.24f, 0.30f, 0.97f}},
+        {"Emerald",{0.16f, 0.90f, 0.55f, 1.f}, {0.55f, 1.00f, 0.30f, 1.f}, {0.08f, 0.42f, 0.24f, 0.97f}},
+        {"Vaporwave",{0.98f, 0.34f, 0.78f, 1.f}, {0.38f, 0.68f, 1.00f, 1.f}, {0.38f, 0.14f, 0.48f, 0.97f}},
+        {"Lava",   {1.00f, 0.36f, 0.10f, 1.f}, {1.00f, 0.68f, 0.16f, 1.f}, {0.50f, 0.16f, 0.06f, 0.97f}},
+        {"Frost",  {0.66f, 0.88f, 1.00f, 1.f}, {0.76f, 0.96f, 0.92f, 1.f}, {0.18f, 0.38f, 0.52f, 0.97f}},
+        {"Royal",  {0.50f, 0.36f, 1.00f, 1.f}, {0.92f, 0.70f, 1.00f, 1.f}, {0.20f, 0.12f, 0.52f, 0.97f}},
+        {"Mint",   {0.34f, 0.96f, 0.78f, 1.f}, {0.78f, 1.00f, 0.88f, 1.f}, {0.08f, 0.40f, 0.32f, 0.97f}},
+        {"Candy",  {1.00f, 0.42f, 0.62f, 1.f}, {1.00f, 0.82f, 0.90f, 1.f}, {0.48f, 0.14f, 0.28f, 0.97f}},
+        {"Matrix", {0.22f, 0.98f, 0.32f, 1.f}, {0.72f, 1.00f, 0.28f, 1.f}, {0.06f, 0.36f, 0.12f, 0.97f}},
+        {"Ocean",  {0.14f, 0.62f, 0.96f, 1.f}, {0.25f, 0.92f, 0.88f, 1.f}, {0.05f, 0.24f, 0.46f, 0.97f}},
+        {"Amber",  {1.00f, 0.62f, 0.10f, 1.f}, {1.00f, 0.88f, 0.42f, 1.f}, {0.46f, 0.24f, 0.04f, 0.97f}},
+        {"Sakura", {1.00f, 0.62f, 0.78f, 1.f}, {1.00f, 0.86f, 0.92f, 1.f}, {0.46f, 0.20f, 0.30f, 0.97f}},
+        {"Void",   {0.52f, 0.42f, 0.96f, 1.f}, {0.14f, 0.70f, 0.94f, 1.f}, {0.12f, 0.08f, 0.34f, 0.97f}},
+};
+
+static const char* kStyleNames[UI_STYLE_COUNT] = {
+        "Galaxy", "Classic", "Rounded", "Glass", "Minimal", "Bold", "Neon Pulse", "Compact"
+};
+
+// Style indices: 0 Galaxy, 1 Classic, 2 Rounded, 3 Glass, 4 Minimal, 5 Bold, 6 Neon Pulse, 7 Compact.
+static bool IsGalaxyStyle(int st) { return st == 0; }
+static float StyleItemH(int st) { return st == 7 ? 42.f : (st == 4 ? 44.f : (st == 0 ? 50.f : 48.f)); }
+static float StyleCatH(int st) { return (st == 7 || st == 4) ? 40.f : (st == 0 ? 46.f : 44.f); }
+static float StyleItemAccentW(int st) {
+    return st == 4 ? 3.f : (st == 5 ? 10.f : (st == 7 ? 5.f : (st == 6 ? 7.f : (st == 0 ? 8.f : 6.f))));
+}
+static float StyleCatAccentW(int st) {
+    return st == 4 ? 3.f : (st == 5 ? 8.f : (st == 7 ? 4.f : (st == 0 ? 7.f : 5.f)));
+}
+static bool StyleUsesRounded(int st) { return st == 0 || st == 2 || st == 3 || st == 6 || st == 7; }
+
+static void SetImageSliced(Menu::UiImage& im, void* sprite, float ppuMultiplier) {
+    if (!im.img) return;
+    bool sliced = sprite && Img_set_sprite.valid() && Img_set_type.valid();
+    if (Img_set_sprite.valid()) CallI<void>(Img_set_sprite, im.img, sliced ? sprite : nullptr);
+    if (Img_set_type.valid()) CallI<void>(Img_set_type, im.img, sliced ? 1 : 0);
+    if (sliced && ppuMultiplier > 0.f && Img_set_pixelsPerUnitMultiplier.valid())
+        CallI<void>(Img_set_pixelsPerUnitMultiplier, im.img, ppuMultiplier);
+}
+
+static float SliderFrac(const Mod& m) {
+    if (m.type != ModType::Slider) return 0.f;
+    float span = m.sliderMax - m.sliderMin;
+    if (span <= 1e-6f) return 0.f;
+    float t = (m.sliderVal - m.sliderMin) / span;
+    return std::max(0.f, std::min(1.f, t));
+}
+
+static std::string SliderValueText(const Mod& m) {
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%.*f", m.sliderDecimals < 0 ? 0 : (m.sliderDecimals > 3 ? 3 : m.sliderDecimals),
+             m.sliderVal);
+    std::string s(buf);
+    if (m.sliderDecimals > 0 && s.find('.') != std::string::npos) {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+    }
+    return s + m.sliderUnit;
+}
+
+// ---- v3.6 layout metrics -------------------------------------------------
+static constexpr float kRowLeftInset = 38.f;   // row x0 -> label / slider track
+static constexpr float kRowRightInset = 26.f;  // row x1 -> slider track end
+static constexpr float kSidebarCx = -438.f;
+static constexpr float kSidebarW = 280.f;
+static constexpr float kSidebarRowX0 = -564.f, kSidebarRowX1 = -312.f;
+static constexpr float kCatTopCy = 310.f, kCatStride = 48.f;
+static constexpr float kItemTopCy = 250.f, kItemStride = 56.f;
+static constexpr float kScrollTopY = 274.f, kScrollBotY = -166.f;
+static constexpr float kGrpTopY = 302.f, kGrpH = 26.f, kGrpX0 = -284.f, kGrpX1 = 560.f;
+static constexpr float kValPillW = 116.f;
+// The pointer dot floats slightly in front of the panel plane (local -z is toward
+// the viewer). Ray hits are resolved on that same plane so the visible dot lies
+// exactly on the hand ray and hover testing matches the dot, not a shifted hit.
+static constexpr float kPointerPlaneZ = -14.f;
+
+static inline float RowSliderLeft(const Rect& r) { return r.x0 + kRowLeftInset; }
+static inline float RowSliderRight(const Rect& r) { return r.x1 - kRowRightInset; }
+
+Rect Menu::CatRect(int i) const {
+    float cy = kCatTopCy - (float) i * kCatStride;
+    return Rect{kSidebarRowX0, cy - 22.f, kSidebarRowX1, cy + 22.f};
+}
+Rect Menu::ItemRect(int i) const {
+    float cy = kItemTopCy - (float) i * kItemStride;
+    return Rect{-284.f, cy - 25.f, 560.f, cy + 25.f};
+}
+Rect Menu::GroupTabRect(int g, int count) const {
+    if (count < 1) count = 1;
+    float total = kGrpX1 - kGrpX0;
+    float gap = 6.f;
+    float w = (total - gap * (float) (count - 1)) / (float) count;
+    float x0 = kGrpX0 + (float) g * (w + gap);
+    return Rect{x0, kGrpTopY - kGrpH * 0.5f, x0 + w, kGrpTopY + kGrpH * 0.5f};
+}
+std::vector<std::string> Menu::GroupNames(int cat) const {
+    std::vector<std::string> out;
+    if (cat < 0 || cat >= (int) cats.size()) return out;
+    for (const Mod& m : cats[cat].mods) {
+        const std::string g = m.group.empty() ? std::string("General") : m.group;
+        if (std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
+        if ((int) out.size() >= MAX_GROUPS) break;
+    }
+    return out;
+}
+std::vector<int> Menu::VisibleMods(int cat) const {
+    std::vector<int> out;
+    if (cat < 0 || cat >= (int) cats.size()) return out;
+    auto names = GroupNames(cat);
+    if (names.size() <= 1) {
+        out.reserve(cats[cat].mods.size());
+        for (int i = 0; i < (int) cats[cat].mods.size(); i++) out.push_back(i);
+        return out;
+    }
+    int sel = catGroup[cat];
+    if (sel < 0) sel = 0;
+    if (sel >= (int) names.size()) sel = (int) names.size() - 1;
+    const std::string want = names[sel];
+    for (int i = 0; i < (int) cats[cat].mods.size(); i++) {
+        const std::string g = cats[cat].mods[i].group.empty() ? std::string("General") : cats[cat].mods[i].group;
+        if (g == want) out.push_back(i);
+    }
+    return out;
+}
+int Menu::VisibleModCount(int cat) const {
+    return (int) VisibleMods(cat).size();
+}
+Mod* Menu::VisibleModAt(int cat, int visIdx) {
+    if (cat < 0 || cat >= (int) cats.size()) return nullptr;
+    auto vis = VisibleMods(cat);
+    if (visIdx < 0 || visIdx >= (int) vis.size()) return nullptr;
+    return &cats[cat].mods[vis[visIdx]];
+}
+const Mod* Menu::VisibleModAt(int cat, int visIdx) const {
+    if (cat < 0 || cat >= (int) cats.size()) return nullptr;
+    auto vis = VisibleMods(cat);
+    if (visIdx < 0 || visIdx >= (int) vis.size()) return nullptr;
+    return &cats[cat].mods[vis[visIdx]];
+}
+
+static Rect PrevRect() { return Rect{-284.f, -217.f, -124.f, -175.f}; }
+static Rect NextRect() { return Rect{400.f, -217.f, 560.f, -175.f}; }
+static Rect CloseRect() { return Rect{492.f, 345.f, 568.f, 379.f}; }
+static Rect NotifRect() { return Rect{-290.f, 293.f, 566.f, 323.f}; }
+static Rect DescRect() { return Rect{-284.f, -336.f, 560.f, -228.f}; }
+static Rect ScrollTrackRect() { return Rect{560.f, -160.f, 590.f, 288.f}; }
+static Rect SideInfoRect() { return Rect{-564.f, -367.f, -312.f, -263.f}; }
+
+void Menu::ResolveFont() {
+    if (uiFont) return;
+    if (!cFont) return;
+    uiFont = ResGetBuiltin(cFont, "Arial.ttf");
+    if (!uiFont) uiFont = ResGetBuiltin(cFont, "LegacyRuntime.ttf");
+    if (!uiFont) {
+        auto fonts = FindObjectsOfType(cFont);
+        if (!fonts.empty()) uiFont = fonts[0];
+    }
+    if (!uiFont) {
+        const char* names[] = {"Roboto", "Droid Sans", "Arial", "sans-serif"};
+        for (const char* n : names) {
+            uiFont = FontCreateDynamic(n, 32);
+            if (uiFont) break;
+        }
+    }
+    if (uiFont && api.gchandle_new) api.gchandle_new(uiFont, true);
+}
+
+static void* MakeUiObject(const char* name) {
+    void* go = CreatePrimitive(3); // Cube, stripped down to a bare GameObject
+    if (!go) return nullptr;
+    void* col = GOGetComponent(go, cCollider);
+    if (col) Destroy(col);
+    void* rend = GOGetComponent(go, cRenderer);
+    if (rend) Destroy(rend);
+    if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw(name));
+    return go;
+}
+
+void Menu::BuildUiImage(UiImage& im, const char* name, float x, float y, float w, float h) {
+    if (!uiUseUGUI || !cImage || !Text_set_color.valid()) return;
+    void* go = MakeUiObject(name);
+    if (!go) return;
+    void* img = AddComponent(go, cImage);
+    if (!img) { Destroy(go); return; }
+    void* tr = GOTransform(go);
+    CallI<void>(Tr_SetParent, tr, uiRootTr);
+    SetLocalRotation(tr, Identity());
+    SetLocalScale(tr, Vector3(1, 1, 1));
+    void* rt = GOGetComponent(go, cRectTransform);
+    if (!rt) rt = CompGetComponent(tr, cRectTransform);
+    SetGraphicRaycastTarget(img, false);
+    im.go = go;
+    im.img = img;
+    im.rt = rt;
+    im.hasColor = false;
+    PositionUiImage(im, x, y, w, h);
+}
+
+void Menu::PositionUiImage(UiImage& im, float x, float y, float w, float h) {
+    if (!im.rt) return;
+    CallI<void>(RT_set_anchorMin, im.rt, Vector2(0.5f, 0.5f));
+    CallI<void>(RT_set_anchorMax, im.rt, Vector2(0.5f, 0.5f));
+    CallI<void>(RT_set_pivot, im.rt, Vector2(0.5f, 0.5f));
+    CallI<void>(RT_set_sizeDelta, im.rt, Vector2(w, h));
+    CallI<void>(RT_set_anchoredPosition, im.rt, Vector2(x, y));
+    // Reparenting from world origin leaves a huge stale local Z; anchoredPosition only fixes X/Y.
+    Vector3 lp = GetLocalPosition(im.rt);
+    if (std::fabs(lp.z) > 0.0001f) { lp.z = 0.f; SetLocalPosition(im.rt, lp); }
+}
+
+void Menu::BuildUiText(UiText& t, const char* name, float x, float y, float w, float h,
+                       int fontSize, int align, bool bold) {
+    void* go = MakeUiObject(name);
+    if (!go) return;
+    if (uiUseUGUI) {
+        void* txt = AddComponent(go, cUIText);
+        if (!txt) { Destroy(go); return; }
+        void* ctr = GOTransform(go);
+        CallI<void>(Tr_SetParent, ctr, uiRootTr);
+        SetLocalRotation(ctr, Identity());
+        SetLocalScale(ctr, Vector3(1, 1, 1));
+        void* rt = GOGetComponent(go, cRectTransform);
+        if (!rt) rt = CompGetComponent(ctr, cRectTransform);
+        CallI<void>(Text_set_font, txt, uiFont);
+        CallI<void>(Text_set_fontSize, txt, fontSize);
+        CallI<void>(Text_set_alignment, txt, align);
+        CallI<void>(Text_set_supportRichText, txt, true);
+        CallI<void>(Text_set_resizeTextForBestFit, txt, false);
+        CallI<void>(Text_set_horizontalOverflow, txt, 1);
+        CallI<void>(Text_set_verticalOverflow, txt, 1);
+        CallI<void>(Text_set_raycastTarget, txt, false);
+        if (Text_set_fontStyle.valid()) CallI<void>(Text_set_fontStyle, txt, bold ? 1 : 0);
+        SetGraphicColor(txt, kColText);
+        t.go = go;
+        t.text = txt;
+        t.rt = rt;
+        t.color = kColText;
+        t.hasColor = true;
+        PositionUiText(t, x, y, w, h);
+    } else if (uiUseTM) {
+        void* tm = AddComponent(go, cTextMesh);
+        if (!tm) { Destroy(go); return; }
+        void* tr = GOTransform(go);
+        CallI<void>(Tr_SetParent, tr, uiRootTr);
+        SetLocalRotation(tr, Identity());
+        SetLocalScale(tr, Vector3(1, 1, 1));
+        CallI<void>(TM_set_text, tm, NewStringRaw(""));
+        if (TM_set_font.valid()) CallI<void>(TM_set_font, tm, uiFont);
+        CallI<void>(TM_set_fontSize, tm, 48);
+        CallI<void>(TM_set_characterSize, tm, 0.08f);
+        CallI<void>(TM_set_anchor, tm, 4);
+        if (TM_set_alignment.valid()) CallI<void>(TM_set_alignment, tm, 1);
+        CallI<void>(TM_set_color, tm, kColText);
+        t.go = go;
+        t.text = tm;
+        t.rt = tr;
+        t.color = kColText;
+        t.hasColor = true;
+        PositionUiText(t, x, y, w, h);
+    }
+}
+
+void Menu::PositionUiText(UiText& t, float x, float y, float w, float h) {
+    if (!t.rt) return;
+    if (uiUseUGUI) {
+        CallI<void>(RT_set_anchorMin, t.rt, Vector2(0.5f, 0.5f));
+        CallI<void>(RT_set_anchorMax, t.rt, Vector2(0.5f, 0.5f));
+        CallI<void>(RT_set_pivot, t.rt, Vector2(0.5f, 0.5f));
+        CallI<void>(RT_set_sizeDelta, t.rt, Vector2(w, h));
+        CallI<void>(RT_set_anchoredPosition, t.rt, Vector2(x, y));
+        Vector3 lp = GetLocalPosition(t.rt);
+        if (std::fabs(lp.z) > 0.0001f) { lp.z = 0.f; SetLocalPosition(t.rt, lp); }
+    } else {
+        SetLocalPosition(t.rt, Vector3(x * 0.001f, y * 0.001f, 0.f));
+    }
+}
+
+void Menu::SetUiImageColor(UiImage& im, Color c, bool force) {
+    if (!im.img) return;
+    if (!force && im.hasColor && SameColor(im.color, c)) return;
+    SetGraphicColor(im.img, c);
+    im.color = c;
+    im.hasColor = true;
+}
+
+void Menu::SetUiTextString(UiText& t, const std::string& s, bool force) {
+    if (!t.text) return;
+    if (!force && t.last == s) return;
+    t.last = s;
+    void* str = NewStringRaw(s.c_str());
+    if (uiUseUGUI) CallI<void>(Text_set_text, t.text, str);
+    else CallI<void>(TM_set_text, t.text, str);
+}
+
+void Menu::SetUiTextColor(UiText& t, Color c, bool force) {
+    if (!t.text) return;
+    if (!force && t.hasColor && SameColor(t.color, c)) return;
+    if (uiUseUGUI) SetGraphicColor(t.text, c);
+    else CallI<void>(TM_set_color, t.text, c);
+    t.color = c;
+    t.hasColor = true;
+}
+
+static void SetGoActive(void* go, bool active) {
+    if (go && IsAlive(go)) SetActive(go, active);
+}
+
+// ---------------------------------------------------------------------------
+// Animated ASCII galaxy background (Galaxy style, default)
+// A 48x24 character grid is rasterised with a 5x7 pixel font into a 288x192
+// RGBA32 point-filtered texture and re-uploaded ~18 times per second. The art
+// is a rotating two-arm spiral galaxy, drifting nebula haze, twinkling stars
+// and a periodic shooting star, drawn as coloured ASCII glyphs on deep space.
+// ---------------------------------------------------------------------------
+static constexpr int ASCII_COLS = 48;
+static constexpr int ASCII_ROWS = 24;
+static constexpr int ASCII_CW = 6;
+static constexpr int ASCII_CH = 8;
+static constexpr int ASCII_TW = ASCII_COLS * ASCII_CW; // 288
+static constexpr int ASCII_TH = ASCII_ROWS * ASCII_CH; // 192
+static constexpr int ASCII_COUNT = ASCII_TW * ASCII_TH;
+
+// 5x7 bitmaps for the brightness ramp " .:-=+*#%@"
+static const uint8_t kAsciiGlyph[10][7] = {
+        {0, 0, 0, 0, 0, 0, 0},                                             // ' '
+        {0, 0, 0, 0, 0, 0b00110, 0b00110},                                 // '.'
+        {0, 0b00110, 0b00110, 0, 0b00110, 0b00110, 0},                     // ':'
+        {0, 0, 0, 0b11111, 0, 0, 0},                                       // '-'
+        {0, 0, 0b11111, 0, 0b11111, 0, 0},                                 // '='
+        {0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0},               // '+'
+        {0, 0b00100, 0b10101, 0b01110, 0b10101, 0b00100, 0},               // '*'
+        {0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010},   // '#'
+        {0b11001, 0b11010, 0b00100, 0b00100, 0b01000, 0b01011, 0b10011},   // '%'
+        {0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01110},   // '@'
+};
+
+static inline float AsciiHash(int x, int y, int seed) {
+    uint32_t h = (uint32_t) x * 374761393u + (uint32_t) y * 668265263u + (uint32_t) seed * 362437u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= h >> 16;
+    return (float) (h & 0xFFFFFFu) / 16777216.f;
+}
+static inline float AsciiClamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+void Menu::RefreshAsciiVisibility() {
+    bool show = asciiReady && asciiBg.img && IsGalaxyStyle(uiStyleIdx) && asciiBgOn;
+    if (asciiBg.go && IsAlive(asciiBg.go)) SetActive(asciiBg.go, show);
+    if (show) {
+        asciiNextFrame = 0.f;
+        asciiBg.hasColor = false;
+    }
+}
+
+void Menu::BuildAsciiBackground() {
+    if (!uiUseUGUI || !asciiBg.img || !cTexture2D || !cSprite || !cColor || !api.object_new || !api.array_new) return;
+    if (!asciiTex) {
+        if (!Tex_SetPixels.valid() || (!Tex_ctor4.valid() && !Tex_ctor2.valid()) || !Sprite_Create.valid()) {
+            Log("ascii bg unavailable: texture bindings missing");
+            return;
+        }
+        void* tex = api.object_new(cTexture2D);
+        if (!tex) return;
+        if (Tex_ctor4.valid()) CallI<void>(Tex_ctor4, tex, ASCII_TW, ASCII_TH, 4, false);
+        else CallI<void>(Tex_ctor2, tex, ASCII_TW, ASCII_TH);
+        if (Tex_set_filterMode.valid()) CallI<void>(Tex_set_filterMode, tex, 0); // FilterMode.Point
+        if (Tex_set_wrapMode.valid()) CallI<void>(Tex_set_wrapMode, tex, 1);   // TextureWrapMode.Clamp
+        void* arr = api.array_new(cColor, (size_t) ASCII_COUNT);
+        if (!arr) { Log("ascii bg: Color[] alloc failed"); return; }
+        Color* px = reinterpret_cast<Color*>(reinterpret_cast<char*>(arr) + 0x20);
+        for (int i = 0; i < ASCII_COUNT; i++) px[i] = Color(0.012f, 0.012f, 0.040f, 1.f);
+        CallI<void>(Tex_SetPixels, tex, arr);
+        if (Tex_Apply2.valid()) CallI<void>(Tex_Apply2, tex, false, false);
+        else if (Tex_Apply1.valid()) CallI<void>(Tex_Apply1, tex, false);
+        else if (Tex_Apply0.valid()) CallI<void>(Tex_Apply0, tex);
+        URectVal rect{0.f, 0.f, (float) ASCII_TW, (float) ASCII_TH};
+        Vector2 pivot{0.5f, 0.5f};
+        UVec4Val border{0.f, 0.f, 0.f, 0.f};
+        void* spr = CallS<void*>(Sprite_Create, tex, rect, pivot, 100.f, (uint32_t) 0, (int) 0, border);
+        if (!spr) { Log("ascii bg: Sprite.Create failed"); return; }
+        if (api.gchandle_new) {
+            api.gchandle_new(tex, true);
+            api.gchandle_new(spr, true);
+            api.gchandle_new(arr, true);
+        }
+        asciiTex = tex;
+        asciiArr = arr;
+        asciiSpr = spr;
+        Log("ascii bg: %dx%d texture, %dx%d chars, 5x7 font, point=%d clamp=%d spr=%p", ASCII_TW, ASCII_TH,
+            ASCII_COLS, ASCII_ROWS, Tex_set_filterMode.valid() ? 1 : 0, Tex_set_wrapMode.valid() ? 1 : 0, spr);
+    }
+    if (asciiSpr) {
+        if (Img_set_sprite.valid()) CallI<void>(Img_set_sprite, asciiBg.img, asciiSpr);
+        if (Img_set_type.valid()) CallI<void>(Img_set_type, asciiBg.img, 0);
+    }
+    asciiReady = true;
+    asciiFrames = 0;
+    asciiNextFrame = 0.f;
+    asciiLastUpdate = 0.f;
+    asciiBg.hasColor = false;
+    RefreshAsciiVisibility();
+}
+
+void Menu::UpdateAsciiBackground(float rd) {
+    if (!asciiReady || !asciiBg.img || !asciiTex || !asciiArr) return;
+    if (!IsGalaxyStyle(uiStyleIdx) || !asciiBgOn) return;
+    float period = reduceMotion ? 0.22f : 0.055f;
+    float spd = reduceMotion ? 0.20f : 1.f;
+    asciiPhase += rd * spd;
+    if (realNow < asciiNextFrame && asciiFrames > 0) return;
+    asciiNextFrame = realNow + period;
+
+    const float t = asciiPhase;
+    const float rot = t * 0.38f;
+    // Spiral sits in the lower-right content area, framed by the category sidebar on the left.
+    const float gcx = 30.5f, gcy = 7.6f;
+    Color* px = reinterpret_cast<Color*>(reinterpret_cast<char*>(asciiArr) + 0x20);
+    for (int cy = 0; cy < ASCII_ROWS; cy++) {
+        float fy = (float) cy + 0.5f;
+        float v = fy / (float) ASCII_ROWS;
+        for (int cx = 0; cx < ASCII_COLS; cx++) {
+            float fx = (float) cx + 0.5f;
+            float u = fx / (float) ASCII_COLS;
+            // --- rotating two-arm logarithmic spiral galaxy (aspect-corrected for 24x32 cells)
+            float dx = fx - gcx;
+            float dy = (fy - gcy) * 1.34f;
+            float r = std::sqrt(dx * dx + dy * dy);
+            float theta = std::atan2(dy, dx);
+            float th = theta - rot;
+            float arms = 0.5f + 0.5f * std::cos(2.f * th - 3.45f * std::log(r + 0.75f) + 0.4f);
+            float armSharp = arms * arms * arms;
+            float disk = std::exp(-r / 5.6f);
+            float core = std::exp(-r * r / 2.9f);
+            float dust = 0.72f + 0.28f * std::sin(th * 5.f + r * 2.1f + t * 0.35f);
+            float gal = core * 1.55f + disk * (0.12f + 0.92f * armSharp) * dust;
+            // --- drifting nebula clouds across the whole panel
+            float n1 = std::sin(u * 6.3f + t * 0.11f) * std::sin(v * 4.1f - t * 0.08f + 1.3f);
+            float n2 = std::sin((u * 11.7f - v * 7.9f) + t * 0.06f + 0.5f);
+            float nebRaw = 0.5f + 0.5f * (0.65f * n1 + 0.35f * n2);
+            float neb = AsciiClamp((nebRaw - 0.42f) / 0.58f, 0.f, 1.f);
+            neb = neb * neb * (3.f - 2.f * neb);
+            // --- pinpoint stars with independent twinkle phases
+            float sh = AsciiHash(cx, cy, 17);
+            float star = 0.f;
+            float starCol = 0.f;
+            if (sh < 0.085f) {
+                float tw = 0.5f + 0.5f * std::sin(t * (1.4f + 3.2f * AsciiHash(cx, cy, 29)) +
+                                                    6.283f * AsciiHash(cx, cy, 43));
+                float mag = 0.30f + 0.70f * AsciiHash(cx, cy, 53);
+                star = mag * (0.35f + 0.65f * tw);
+                starCol = AsciiHash(cx, cy, 61);
+            }
+            // --- shooting star every ~15s, streaking across the upper sky
+            float mt = std::fmod(t, 15.f);
+            if (mt > 10.8f && mt < 11.9f) {
+                float k = (mt - 10.8f) / 1.1f;
+                float mx = 6.f + k * 32.f;
+                float my = 22.2f - k * 9.f;
+                float sdx = fx - mx;
+                float sdy = (fy - my) * 1.2f;
+                float sd = std::sqrt(sdx * sdx + sdy * sdy);
+                if (sd < 1.25f) star = std::max(star, (1.25f - sd) * 1.25f);
+            }
+            float b = gal + neb * 0.34f + star;
+            int ci = (int) (b * 8.4f);
+            if (ci < 0) ci = 0;
+            if (ci > 9) ci = 9;
+            // --- deep-space cell background with faint violet haze around the core
+            float haze = std::exp(-r / 9.5f);
+            Color bg(0.008f + 0.040f * haze * (0.7f + 0.3f * n2) + 0.006f * neb,
+                     0.010f + 0.018f * haze + 0.004f * v,
+                     0.030f + 0.080f * haze + 0.018f * v + 0.010f * neb, 1.f);
+            Color col = bg;
+            if (ci > 0) {
+                float armMix = 0.5f + 0.5f * std::sin(th * 2.f + r * 0.55f + t * 0.22f);
+                Color armCol = ColLerp(Color(0.32f, 0.72f, 1.00f), Color(1.00f, 0.42f, 0.88f), armMix);
+                float coreW = AsciiClamp(std::exp(-r * r / 3.6f) * 1.25f, 0.f, 1.f);
+                Color galCol = ColLerp(armCol, Color(1.00f, 0.90f, 0.72f), coreW);
+                Color starC = ColLerp(Color(0.78f, 0.90f, 1.00f), Color(1.00f, 0.80f, 0.94f), starCol);
+                Color nebCol = ColLerp(Color(0.32f, 0.28f, 0.95f), Color(0.62f, 0.30f, 0.98f), 0.5f + 0.5f * n2);
+                float wG = std::max(0.f, gal);
+                float wS = star * 1.3f;
+                float wN = neb * 0.42f;
+                float inv = 1.f / (wG + wS + wN + 1e-4f);
+                float cr = (galCol.r * wG + starC.r * wS + nebCol.r * wN) * inv;
+                float cg = (galCol.g * wG + starC.g * wS + nebCol.g * wN) * inv;
+                float cb = (galCol.b * wG + starC.b * wS + nebCol.b * wN) * inv;
+                float whiten = AsciiClamp((b - 0.92f) * 1.4f, 0.f, 0.62f);
+                cr += (1.f - cr) * whiten;
+                cg += (1.f - cg) * whiten;
+                cb += (1.f - cb) * whiten;
+                float lum = AsciiClamp(0.48f + 0.62f * b, 0.42f, 1.0f);
+                col = Color(AsciiClamp(cr * lum, 0.f, 1.f), AsciiClamp(cg * lum, 0.f, 1.f),
+                            AsciiClamp(cb * lum, 0.f, 1.f), 1.f);
+            }
+            // --- rasterise the 6x8 cell background and the glyph pixels
+            int px0 = cx * ASCII_CW, py0 = cy * ASCII_CH;
+            for (int gy = 0; gy < ASCII_CH; gy++) {
+                Color* row = px + (size_t) (py0 + gy) * ASCII_TW + px0;
+                for (int gx = 0; gx < ASCII_CW; gx++) row[gx] = bg;
+            }
+            if (ci > 0) {
+                const uint8_t* glyph = kAsciiGlyph[ci];
+                for (int ry = 0; ry < 7; ry++) {
+                    uint8_t bits = glyph[ry];
+                    if (!bits) continue;
+                    int py = py0 + (ASCII_CH - 1 - ry);
+                    Color* row = px + (size_t) py * ASCII_TW + px0;
+                    for (int gx = 0; gx < 5; gx++)
+                        if (bits & (1 << (4 - gx))) row[gx] = col;
+                }
+            }
+        }
+    }
+    CallI<void>(Tex_SetPixels, asciiTex, asciiArr);
+    if (Tex_Apply1.valid()) CallI<void>(Tex_Apply1, asciiTex, false);
+    else if (Tex_Apply2.valid()) CallI<void>(Tex_Apply2, asciiTex, false, false);
+    else if (Tex_Apply0.valid()) CallI<void>(Tex_Apply0, asciiTex);
+    asciiFrames++;
+    if (asciiFrames == 1) Log("ascii bg: first frame drawn (%dx%d chars, galaxy rotating)", ASCII_COLS, ASCII_ROWS);
+}
+
+void Menu::CreateUI() {
+    if (uiCreated) return;
+    ResolveFont();
+    bool canUGUI = hasUGUI && uiFont && cImage && Text_set_color.valid();
+    bool canTM = !canUGUI && cTextMesh && uiFont && TM_set_text.valid();
+    if (!canUGUI && !canTM) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Log("no usable UI backend (ugui=%d tm=%d textMeshClass=%p font=%p image=%p)",
+                hasUGUI ? 1 : 0, cTextMesh ? 1 : 0, cTextMesh, uiFont, cImage);
+        }
+        return;
+    }
+    uiUseUGUI = canUGUI;
+    uiUseTM = canTM;
+
+    void* root = MakeUiObject("IIUniRoot");
+    if (!root) return;
+    uiRoot = root;
+    uiRootTr = GOTransform(root);
+    if (uiUseUGUI) {
+        uiCanvas = AddComponent(root, cCanvas);
+        if (!uiCanvas) { Log("failed to add Canvas"); Destroy(root); uiRoot = nullptr; uiRootTr = nullptr; return; }
+        // Adding Canvas replaces the plain Transform with a RectTransform; use the live component.
+        uiRootRt = GOGetComponent(root, cRectTransform);
+        if (!uiRootRt) {
+            uiRootTr = GOTransform(root);
+            uiRootRt = CompGetComponent(uiRootTr, cRectTransform);
+        }
+        if (uiRootRt) uiRootTr = uiRootRt;
+        else uiRootTr = GOTransform(root);
+        CallI<void>(Canvas_set_renderMode, uiCanvas, 2); // WorldSpace
+        if (cam && Canvas_set_worldCamera.valid()) CallI<void>(Canvas_set_worldCamera, uiCanvas, cam);
+        if (cCanvasScaler) {
+            void* scaler = AddComponent(root, cCanvasScaler);
+            if (scaler && CS_set_dynamicPixelsPerUnit.valid()) CallI<void>(CS_set_dynamicPixelsPerUnit, scaler, 1.f);
+        }
+        if (cGraphicRaycaster) AddComponent(root, cGraphicRaycaster);
+        if (uiRootRt) {
+            CallI<void>(RT_set_sizeDelta, uiRootRt, Vector2(PANEL_W, PANEL_H));
+            CallI<void>(RT_set_anchorMin, uiRootRt, Vector2(0.5f, 0.5f));
+            CallI<void>(RT_set_anchorMax, uiRootRt, Vector2(0.5f, 0.5f));
+            CallI<void>(RT_set_pivot, uiRootRt, Vector2(0.5f, 0.5f));
+        }
+    }
+
+    uiCanvasGroup = AddCanvasGroup(root);
+    if (uiCanvasGroup) SetCanvasGroupAlpha(uiCanvasGroup, 0.f);
+    lastUiScale = -1.f;
+    lastUiDist = -1.f;
+    ApplyUiScale();
+
+    int nCats = std::min((int) cats.size(), MAX_CATS);
+    if (uiUseUGUI) {
+        // Back layers first; UGUI draws in creation order.
+        BuildUiImage(glowBg, "IIUniGlowBg", 0.f, 0.f, PANEL_W + 18.f, PANEL_H + 18.f);
+        BuildUiImage(panelBg, "IIUniPanelBg", 0.f, 0.f, PANEL_W, PANEL_H);
+        BuildUiImage(asciiBg, "IIUniAsciiBg", 0.f, 0.f, PANEL_W - 32.f, PANEL_H - 32.f);
+        BuildUiImage(sidebarBg, "IIUniSidebarBg", kSidebarCx, 0.f, kSidebarW, PANEL_H - 28.f);
+        BuildUiImage(sidebarAccent, "IIUniSideAccent", -573.f, 0.f, 4.f, 720.f);
+        BuildUiImage(sideRule, "IIUniSideRule", -438.f, 338.f, 240.f, 2.f);
+        Rect sir = SideInfoRect();
+        BuildUiImage(sideInfoBg, "IIUniSideInfoBg", sir.cx(), sir.cy(), sir.w(), sir.h());
+        BuildUiImage(topBar, "IIUniTopBar", 138.f, 331.f, 856.f, 3.f);
+        BuildUiImage(brandBg, "IIUniBrandBg", -262.f, 362.f, 46.f, 46.f);
+        BuildUiImage(activeBg, "IIUniActiveBg", 412.f, 362.f, 116.f, 30.f);
+        Rect dr = DescRect();
+        BuildUiImage(descBg, "IIUniDescBg", dr.cx(), dr.cy(), dr.w(), dr.h());
+        BuildUiImage(descAccent, "IIUniDescAccent", dr.x0 + 12.f, dr.cy(), 4.f, dr.h() - 24.f);
+        BuildUiImage(pageTrackBg, "IIUniPageTrack", 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 6.f, kScrollTopY - kScrollBotY);
+        BuildUiImage(pageThumbBg, "IIUniPageThumb", 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 12.f, 32.f);
+        Rect nr = NotifRect();
+        BuildUiImage(notifBg, "IIUniNotifBg", nr.cx(), nr.cy(), nr.w(), nr.h());
+        for (int i = 0; i < nCats; i++) {
+            Rect r = CatRect(i);
+            BuildUiImage(catGlow[i], "IIUniCatGlow", r.cx(), r.cy(), r.w() + 8.f, StyleCatH(uiStyleIdx) + 8.f);
+            BuildUiImage(catBg[i], "IIUniCatBg", r.cx(), r.cy(), r.w(), StyleCatH(uiStyleIdx));
+            BuildUiImage(catAccent[i], "IIUniCatAccent", r.x0 + 8.f, r.cy(), StyleCatAccentW(uiStyleIdx), StyleCatH(uiStyleIdx) - 14.f);
+            BuildUiImage(catDot[i], "IIUniCatDot", r.x1 - 15.f, r.cy(), 7.f, 7.f);
+        }
+        float itemH = StyleItemH(uiStyleIdx);
+        float itemAW = StyleItemAccentW(uiStyleIdx);
+        for (int i = 0; i < ITEM_SLOTS; i++) {
+            Rect r = ItemRect(i);
+            float tLeft = RowSliderLeft(r), tRight = RowSliderRight(r);
+            float tCx = (tLeft + tRight) * 0.5f, tW = tRight - tLeft;
+            float tY = r.cy() - itemH * 0.5f + 9.f;
+            BuildUiImage(itemGlow[i], "IIUniItemGlow", r.cx(), r.cy(), r.w() + 8.f, itemH + 8.f);
+            BuildUiImage(itemBg[i], "IIUniItemBg", r.cx(), r.cy(), r.w(), itemH);
+            BuildUiImage(itemTrack[i], "IIUniItemTrack", tCx, tY, tW, 5.f);
+            BuildUiImage(itemFill[i], "IIUniItemFill", tCx, tY, 1.f, 5.f);
+            BuildUiImage(itemThumb[i], "IIUniItemThumb", tLeft, tY, 14.f, 18.f);
+            BuildUiImage(itemAccent[i], "IIUniItemAccent", r.x0 + 12.f, r.cy(), itemAW, itemH - 16.f);
+            BuildUiImage(itemValBg[i], "IIUniItemValBg", r.x1 - 14.f - kValPillW * 0.5f, r.cy(), kValPillW, 26.f);
+        }
+        for (int g = 0; g < MAX_GROUPS; g++) {
+            Rect gr = GroupTabRect(g, MAX_GROUPS);
+            BuildUiImage(grpBg[g], "IIUniGrpBg", gr.cx(), gr.cy(), gr.w(), kGrpH);
+            BuildUiImage(grpAccent[g], "IIUniGrpAccent", gr.cx(), gr.y0 + 2.f, gr.w(), 3.f);
+        }
+        BuildUiImage(prevBg, "IIUniPrevBg", -204.f, -196.f, 160.f, 42.f);
+        BuildUiImage(nextBg, "IIUniNextBg", 480.f, -196.f, 160.f, 42.f);
+        BuildUiImage(closeBg, "IIUniCloseBg", 530.f, 362.f, 76.f, 34.f);
+    }
+
+    BuildUiText(catTitleT, "IIUniCatTitle", -452.f, 356.f, 200.f, 22.f, 14, 3, true);
+    BuildUiText(brandT, "IIUniBrand", -262.f, 362.f, 44.f, 40.f, 22, 4, true);
+    BuildUiText(headerT, "IIUniHeader", -102.f, 372.f, 260.f, 28.f, 24, 3, true);
+    BuildUiText(headerSubT, "IIUniHeaderSub", -42.f, 346.f, 380.f, 20.f, 14, 3, false);
+    BuildUiText(activeT, "IIUniActive", 412.f, 362.f, 108.f, 26.f, 13, 4, true);
+    BuildUiText(notifT, "IIUniNotif", 138.f, 308.f, 830.f, 26.f, 15, 4, false);
+    BuildUiText(pageT, "IIUniPage", 138.f, -196.f, 380.f, 36.f, 17, 4, true);
+    BuildUiText(descTitleT, "IIUniDescTitle", 134.f, -250.f, 760.f, 22.f, 15, 3, true);
+    BuildUiText(descT, "IIUniDesc", 134.f, -296.f, 760.f, 64.f, 15, 3, false);
+    BuildUiText(sideInfoT, "IIUniSideInfo", -438.f, -315.f, 226.f, 92.f, 13, 3, false);
+    BuildUiText(footerT, "IIUniFooter", 138.f, -366.f, 856.f, 22.f, 13, 4, false);
+    for (int i = 0; i < nCats; i++) {
+        Rect r = CatRect(i);
+        BuildUiText(catNumT[i], "IIUniCatNum", r.x0 + 22.f, r.cy(), 26.f, 26.f, 14, 4, true);
+        BuildUiText(catT[i], "IIUniCat", r.cx() + 12.f, r.cy(), r.w() - 72.f, 28.f, 18, 3, false);
+        char nb[8];
+        snprintf(nb, sizeof(nb), "%02d", i + 1);
+        SetUiTextString(catNumT[i], nb);
+    }
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        Rect r = ItemRect(i);
+        BuildUiText(itemT[i], "IIUniItem", r.cx() - 50.f, r.cy(), 668.f, StyleItemH(uiStyleIdx) - 8.f, 20, 3, false);
+        BuildUiText(itemValT[i], "IIUniItemVal", r.x1 - 14.f - kValPillW * 0.5f, r.cy(), kValPillW - 10.f, 24.f, 14, 4, true);
+    }
+    for (int g = 0; g < MAX_GROUPS; g++) {
+        Rect gr = GroupTabRect(g, MAX_GROUPS);
+        BuildUiText(grpT[g], "IIUniGrpT", gr.cx(), gr.cy(), gr.w() - 8.f, kGrpH - 2.f, 13, 4, true);
+    }
+    BuildUiText(prevT, "IIUniPrev", -204.f, -196.f, 152.f, 38.f, 18, 4, true);
+    BuildUiText(nextT, "IIUniNext", 480.f, -196.f, 152.f, 38.f, 18, 4, true);
+    BuildUiText(closeT, "IIUniClose", 530.f, 362.f, 72.f, 32.f, 20, 4, true);
+
+    if (uiUseUGUI) {
+        auto bestFit = [](UiText& t, int mn, int mx) {
+            if (!t.text) return;
+            if (Text_set_resizeTextForBestFit.valid()) CallI<void>(Text_set_resizeTextForBestFit, t.text, true);
+            if (Text_set_resizeTextMinSize.valid()) CallI<void>(Text_set_resizeTextMinSize, t.text, mn);
+            if (Text_set_resizeTextMaxSize.valid()) CallI<void>(Text_set_resizeTextMaxSize, t.text, mx);
+        };
+        bestFit(notifT, 10, 15);
+        for (int i = 0; i < ITEM_SLOTS; i++) {
+            bestFit(itemT[i], 12, 20);
+            bestFit(itemValT[i], 9, 14);
+        }
+        for (int g = 0; g < MAX_GROUPS; g++) bestFit(grpT[g], 9, 13);
+        if (descT.text && Text_set_horizontalOverflow.valid()) CallI<void>(Text_set_horizontalOverflow, descT.text, 0);
+    }
+
+    SetUiTextString(catTitleT, "NAVIGATION");
+    SetUiTextString(brandT, "ME");
+    SetUiTextString(headerT, "ME universal");
+    SetUiTextString(headerSubT, "v3.6");
+    SetUiTextString(activeT, "0 ACTIVE");
+    SetUiTextString(descTitleT, "WELCOME");
+    SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
+    SetUiTextString(pageT, "PAGE 1 / 1");
+    SetUiTextString(prevT, "< PREV");
+    SetUiTextString(nextT, "NEXT >");
+    SetUiTextString(closeT, "X");
+
+    if (uiUseUGUI) BuildAsciiBackground();
+    BuildKeyboardUI();
+    ApplyTheme(themeIdx);
+    ApplyUiStyle(uiStyleIdx);
+    uiOpenT = 0.f;
+    uiOpenTarget = 0.f;
+    uiAnimActive = false;
+    if (uiCanvasGroup) SetCanvasGroupAlpha(uiCanvasGroup, 0.f);
+    if (uiRootTr) {
+        float s0 = uiBaseScale > 0.f ? uiBaseScale : (BASE_SCALE * 1.f);
+        SetLocalScale(uiRootTr, Vector3(s0 * 0.86f, s0 * 0.86f, s0 * 0.86f));
+    }
+
+    SetActive(root, false);
+    uiCreated = true;
+    wasOpen = false;
+    hoverSlot = -1;
+    lastHoverSlot = -2;
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    RefreshLayout();
+    RefreshTexts();
+    RefreshColors(true);
+    InitUiSounds();
+    Log("UI created: backend=%s root=%p canvas=%p rt=%p font=%p cats=%d",
+        uiUseUGUI ? "UGUI" : "TextMesh", root, uiCanvas, uiRootRt, uiFont, nCats);
+}
+
+void Menu::DestroyUI() {
+    if (uiRoot && IsAlive(uiRoot)) Destroy(uiRoot);
+    uiRoot = nullptr;
+    uiCanvas = nullptr;
+    uiRootRt = nullptr;
+    uiRootTr = nullptr;
+    uiCanvasGroup = nullptr;
+    // Keep the font reference cached across UI recreation.
+    uiCreated = false;
+    wasOpen = false;
+    uiOpenT = 0.f;
+    uiOpenTarget = 0.f;
+    uiAnimActive = false;
+    uiPageSlide = 0.f;
+    uiCatPulse = 0.f;
+    uiToastT = 0.f;
+    hoverSlot = -1;
+    lastHoverSlot = -2;
+    lastUiScale = -1.f;
+    lastUiDist = -1.f;
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    for (auto& h : uiHoverT) h = 0.f;
+    for (auto& p : uiPressT) p = 0.f;
+    for (auto& h : uiGrpHoverT) h = 0.f;
+    for (auto& p : uiGrpPressT) p = 0.f;
+    for (int g = 0; g < MAX_GROUPS; g++) { grpBg[g] = UiImage{}; grpAccent[g] = UiImage{}; grpT[g] = UiText{}; }
+    panelBg = UiImage{};
+    asciiBg = UiImage{};
+    asciiReady = false;
+    asciiFrames = 0;
+    asciiNextFrame = 0.f;
+    asciiLastUpdate = 0.f;
+    sidebarBg = UiImage{};
+    glowBg = UiImage{};
+    topBar = UiImage{};
+    notifBg = UiImage{};
+    sidebarAccent = UiImage{};
+    catTitleT = UiText{};
+    headerT = UiText{};
+    notifT = UiText{};
+    footerT = UiText{};
+    pageT = UiText{};
+    descT = UiText{};
+    prevT = UiText{};
+    nextT = UiText{};
+    closeT = UiText{};
+    prevBg = UiImage{};
+    nextBg = UiImage{};
+    closeBg = UiImage{};
+    for (int i = 0; i < MAX_CATS; i++) {
+        catBg[i] = UiImage{}; catAccent[i] = UiImage{}; catT[i] = UiText{};
+        catGlow[i] = UiImage{}; catDot[i] = UiImage{}; catNumT[i] = UiText{};
+    }
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        itemBg[i] = UiImage{}; itemAccent[i] = UiImage{}; itemT[i] = UiText{};
+        itemFill[i] = UiImage{}; itemThumb[i] = UiImage{};
+        itemGlow[i] = UiImage{}; itemTrack[i] = UiImage{}; itemValBg[i] = UiImage{}; itemValT[i] = UiText{};
+    }
+    brandBg = UiImage{}; activeBg = UiImage{}; descBg = UiImage{}; descAccent = UiImage{};
+    pageTrackBg = UiImage{}; pageThumbBg = UiImage{}; sideInfoBg = UiImage{}; sideRule = UiImage{};
+    brandT = UiText{}; headerSubT = UiText{}; activeT = UiText{}; descTitleT = UiText{}; sideInfoT = UiText{};
+    kbKeys.clear();
+    kbPanel = UiImage{}; kbPreviewBg = UiImage{};
+    kbPreviewT = UiText{}; kbHintT = UiText{};
+    kbHoverT.clear(); kbPressT.clear();
+    kbHover = -1; kbLastHover = -2; kbUiShown = false;
+    dragSliderSlot = -1;
+}
+
+void Menu::EnsureUI() {
+    if (uiCreated && (!uiRoot || !IsAlive(uiRoot) || !uiRootTr || !IsAlive(uiRootTr))) {
+        Log("UI root lost, recreating");
+        DestroyUI();
+    }
+    if (!uiCreated) {
+        if (camT && IsAlive(camT)) CreateUI();
+    }
+}
+
+void Menu::RefreshLayout() {
+    if (!uiCreated || !uiRoot) return;
+    int nCats = std::min((int) cats.size(), MAX_CATS);
+    if (catIndex < 0) catIndex = 0;
+    if (catIndex >= nCats) catIndex = 0;
+    auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+    int nGroups = (int) gnames.size();
+    if (nGroups > 1) {
+        if (catGroup[catIndex] < 0) catGroup[catIndex] = 0;
+        if (catGroup[catIndex] >= nGroups) catGroup[catIndex] = nGroups - 1;
+    } else {
+        catGroup[catIndex] = 0;
+    }
+    int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
+    int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+    if (page < 0) page = 0;
+    if (page >= pages) page = pages - 1;
+    catLastPage[catIndex] = page;
+
+    for (int i = 0; i < MAX_CATS; i++) {
+        bool vis = i < nCats;
+        SetGoActive(catGlow[i].go, vis);
+        SetGoActive(catBg[i].go, vis);
+        SetGoActive(catAccent[i].go, vis);
+        SetGoActive(catNumT[i].go, vis);
+        SetGoActive(catT[i].go, vis);
+        SetGoActive(catDot[i].go, vis);
+    }
+    for (int g = 0; g < MAX_GROUPS; g++) {
+        bool vis = g < nGroups && nGroups > 1;
+        SetGoActive(grpBg[g].go, vis);
+        SetGoActive(grpAccent[g].go, vis);
+        SetGoActive(grpT[g].go, vis);
+    }
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        bool vis = page * ITEM_SLOTS + i < nMods;
+        SetGoActive(itemGlow[i].go, vis);
+        SetGoActive(itemBg[i].go, vis);
+        SetGoActive(itemAccent[i].go, vis);
+        SetGoActive(itemT[i].go, vis);
+        SetGoActive(itemValBg[i].go, vis);
+        SetGoActive(itemValT[i].go, vis);
+        if (!vis) {
+            SetGoActive(itemFill[i].go, false);
+            SetGoActive(itemThumb[i].go, false);
+            SetGoActive(itemTrack[i].go, false);
+        }
+    }
+    SetGoActive(footerT.go, showFooter);
+    SetGoActive(descBg.go, showDescBar);
+    SetGoActive(descAccent.go, showDescBar);
+    SetGoActive(descTitleT.go, showDescBar);
+    SetGoActive(descT.go, showDescBar);
+    SetGoActive(pageTrackBg.go, pages > 1);
+    SetGoActive(pageThumbBg.go, pages > 1);
+    if (prevT.go && IsAlive(prevT.go)) SetActive(prevT.go, true);
+    if (nextT.go && IsAlive(nextT.go)) SetActive(nextT.go, true);
+    if (prevBg.go && IsAlive(prevBg.go)) SetActive(prevBg.go, true);
+    if (nextBg.go && IsAlive(nextBg.go)) SetActive(nextBg.go, true);
+    if (closeT.go && IsAlive(closeT.go)) SetActive(closeT.go, true);
+    if (closeBg.go && IsAlive(closeBg.go)) SetActive(closeBg.go, true);
+    if (kbUiShown) HideNormalContentForKeyboard();
+    ResetAnimatedPositions();
+    uiDirtyLayout = false;
+    uiDirtyText = true;
+}
+
+std::string Menu::ModLabel(const Mod& m) {
+    if (m.dynLabel) return m.dynLabel();
+    if (m.type == ModType::Toggle) return m.label + (m.enabled ? ": ON" : ": OFF");
+    if (m.type == ModType::Cycle) {
+        std::string v = m.cycleIndex >= 0 && m.cycleIndex < (int) m.values.size() ? m.values[m.cycleIndex] : "?";
+        return m.label + ": " + v;
+    }
+    if (m.type == ModType::Slider) return m.label + ": " + SliderValueText(m);
+    return m.label;
+}
+
+static std::string ModRowLabel(const Mod& m) {
+    if (m.dynLabel) return m.dynLabel();
+    return m.label;
+}
+
+static std::string ModRowValue(const Mod& m) {
+    if (m.dynValue) return m.dynValue();
+    if (m.type == ModType::Toggle) return m.enabled ? "ON" : "OFF";
+    if (m.type == ModType::Cycle) {
+        if (m.cycleIndex >= 0 && m.cycleIndex < (int) m.values.size()) return m.values[m.cycleIndex];
+        return "-";
+    }
+    if (m.type == ModType::Slider) return SliderValueText(m);
+    return "RUN";
+}
+
+static const char* ModTypeName(const Mod& m) {
+    if (m.type == ModType::Toggle) return "TOGGLE";
+    if (m.type == ModType::Cycle) return "CYCLE";
+    if (m.type == ModType::Slider) return "SLIDER";
+    return m.danger ? "DANGEROUS ACTION" : "ACTION";
+}
+
+void Menu::RefreshTexts() {
+    if (!uiCreated) return;
+    int totalMods = 0, activeMods = 0;
+    for (auto& c : cats) {
+        totalMods += (int) c.mods.size();
+        for (auto& m : c.mods) {
+            if (m.type == ModType::Toggle && m.enabled) activeMods++;
+            else if (m.type == ModType::Cycle && m.cycleIndex > 0) activeMods++;
+            else if (m.type == ModType::Slider && std::fabs(m.sliderVal - m.sliderDefault) > 1e-4f) activeMods++;
+        }
+    }
+    std::string gameName = isFg ? "Fearing Gorilla" : (isGt ? "Gorilla Tag" : (isAc ? "Animal Company" :
+                           (isTdib ? "The Day It Began" : (isDumb ? "Dumb Fun Sandbox" :
+                           (isKord ? "Kord" : "Universal")))));
+    std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
+    if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
+    sub += "v3.6";
+    SetUiTextString(headerSubT, sub);
+    SetUiTextString(headerT, "ME universal");
+    SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");
+
+    std::string ntext;
+    if (pendingBind) {
+        ntext = "BIND MODE: aim at your player body and click (Trigger / LMB)";
+    } else if (notifications && !notif.empty() && realNow < notifUntil) {
+        ntext = notif;
+    } else if (showHints) {
+        ntext = "Trigger: select / drag  |  R-Stick: page  |  L-Stick: tab  |  B: close menu  |  Player: " +
+                (playerGO && IsAlive(playerGO) ? NameOf(playerGO) : std::string("not set"));
+    } else {
+        ntext = "";
+    }
+    SetUiTextString(notifT, ntext);
+    SetUiTextString(footerT, std::string(kThemes[themeIdx < THEME_COUNT ? themeIdx : 0].name) + " / " +
+                              kStyleNames[uiStyleIdx < UI_STYLE_COUNT ? uiStyleIdx : 0] + "  |  Unity " +
+                              unityVer + "  |  " + productName);
+
+    int nCats = std::min((int) cats.size(), MAX_CATS);
+    std::string dtitle, dbody;
+    bool descOn = showDescBar;
+    if (hoverSlot >= 0 && hoverSlot < nCats) {
+        dtitle = "CATEGORY  /  " + cats[hoverSlot].name;
+        auto gs = GroupNames(hoverSlot);
+        dbody = std::to_string((int) cats[hoverSlot].mods.size()) +
+                " mods in this tab" + (gs.size() > 1 ? " across " + std::to_string((int) gs.size()) + " sub-tabs" : "") +
+                ". Click to open it. Use the sub-tabs above the list to filter, R-Stick scrolls pages, L-Stick switches tabs.";
+    } else if (hoverSlot >= 300 && hoverSlot < 300 + MAX_GROUPS && !cats.empty()) {
+        auto gs = GroupNames(catIndex);
+        int g = hoverSlot - 300;
+        if (g < (int) gs.size()) {
+            int count = 0;
+            for (const Mod& m : cats[catIndex].mods) {
+                const std::string mg = m.group.empty() ? std::string("General") : m.group;
+                if (mg == gs[g]) count++;
+            }
+            dtitle = "SUB-TAB  /  " + gs[g];
+            dbody = std::to_string(count) + " mod(s) in this group. Click to filter this tab to " + gs[g] + ".";
+        }
+    } else if (hoverSlot >= 100 && hoverSlot < 100 + ITEM_SLOTS && !cats.empty()) {
+        const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + (hoverSlot - 100));
+        if (mp) {
+            const Mod& m = *mp;
+            dtitle = std::string(ModTypeName(m)) + "  /  " + ModRowLabel(m);
+            dbody = ModDesc(m);
+            if (m.type == ModType::Slider) dbody += "  (Click or drag along the bar to adjust.)";
+        }
+    } else if (hoverSlot == 200) {
+        dtitle = "PREVIOUS PAGE";
+        dbody = "Shows the previous group of mods in this tab. Tip: use the scrollbar, R-Stick or PageUp / UpArrow.";
+    } else if (hoverSlot == 201) {
+        dtitle = "NEXT PAGE";
+        dbody = "Shows the next group of mods in this tab. Tip: use the scrollbar, R-Stick or PageDown / DownArrow.";
+    } else if (hoverSlot == 202) {
+        dtitle = "CLOSE MENU";
+        dbody = "Hides the panel without disabling active mods. Press B (or F1 / right mouse) to reopen.";
+    } else if (hoverSlot == 203) {
+        dtitle = "SCROLLBAR";
+        dbody = "Drag up or down to jump through pages in this tab. Hover a row to see its description here.";
+    } else {
+        dtitle = "ME universal  /  " + (cats.empty() ? std::string("MENU") : cats[catIndex].name);
+        dbody = "Point at a category, mod or button to see what it does. Trigger selects and drags sliders. "
+                "R-Stick scrolls pages, L-Stick switches tabs, B closes.";
+    }
+    SetUiTextString(descTitleT, descOn ? dtitle : std::string());
+    SetUiTextString(descT, descOn ? dbody : std::string());
+    bool descVisible = descOn && !kbUiShown;
+    SetGoActive(descBg.go, descVisible);
+    SetGoActive(descAccent.go, descVisible);
+    SetGoActive(descTitleT.go, descVisible);
+    SetGoActive(descT.go, descVisible);
+
+    // Sidebar info card doubles as a tips card or a live status summary.
+    if (showHints) {
+        SetUiTextString(sideInfoT,
+                        "CONTROLS\n"
+                        "Trigger   Select / drag\n"
+                        "R-Stick   Page up / down\n"
+                        "L-Stick   Previous / next tab\n"
+                        "B         Close menu");
+    } else {
+        SetUiTextString(sideInfoT,
+                        "STATUS\n"
+                        "Game: " + gameName + "\n"
+                        "Active: " + std::to_string(activeMods) + " / " + std::to_string(totalMods) + "\n"
+                        "Theme: " + std::string(kThemes[themeIdx < THEME_COUNT ? themeIdx : 0].name) + "\n"
+                        "Style: " + std::string(kStyleNames[uiStyleIdx < UI_STYLE_COUNT ? uiStyleIdx : 0]));
+    }
+    SetUiTextString(catTitleT, "NAVIGATION");
+    for (int i = 0; i < nCats; i++) SetUiTextString(catT[i], cats[i].name);
+
+    auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+    int nGroups = (int) gnames.size();
+    if (nGroups > 1) {
+        for (int g = 0; g < MAX_GROUPS && g < nGroups; g++) SetUiTextString(grpT[g], gnames[g]);
+    }
+
+    int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
+    int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        const Mod* mp = cats.empty() ? nullptr : VisibleModAt(catIndex, page * ITEM_SLOTS + i);
+        if (mp) {
+            SetUiTextString(itemT[i], ModRowLabel(*mp));
+            SetUiTextString(itemValT[i], ModRowValue(*mp));
+        }
+        Rect r = ItemRect(i);
+        PositionSliderSlot(i, r.cx(), r.cy(), 1.f);
+    }
+    SetUiTextString(pageT, "PAGE " + std::to_string(page + 1) + " / " + std::to_string(pages));
+
+    // Scrollbar thumb geometry.
+    if (pages > 1) {
+        float trackH = kScrollTopY - kScrollBotY;
+        float frac = (float) page / (float) (pages - 1);
+        float vis = std::max(1.f, (float) ITEM_SLOTS / (float) nMods);
+        float thumbH = std::max(28.f, trackH * std::min(1.f, vis));
+        float cy = kScrollTopY - thumbH * 0.5f - frac * (trackH - thumbH);
+        PositionUiImage(pageThumbBg, 574.f, cy, 12.f, thumbH);
+    }
+    uiDirtyText = false;
+}
+
+void Menu::PositionSliderSlot(int i, float rowX, float rowY, float scale) {
+    if (i < 0 || i >= ITEM_SLOTS) return;
+    if (!uiCreated || cats.empty() || catIndex < 0 || catIndex >= (int) cats.size()) return;
+    const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
+    bool isS = mp && mp->type == ModType::Slider;
+    SetGoActive(itemTrack[i].go, isS);
+    SetGoActive(itemFill[i].go, isS);
+    SetGoActive(itemThumb[i].go, isS);
+    if (!isS) return;
+    const Mod& m = *mp;
+    Rect r = ItemRect(i);
+    float rowH = StyleItemH(uiStyleIdx);
+    float trackLeft = RowSliderLeft(r), trackRight = RowSliderRight(r);
+    float trackW = std::max(1.f, trackRight - trackLeft);
+    float trackYOff = rowY - rowH * 0.5f + 9.f;
+    float frac = SliderFrac(m);
+    float thumbW = 14.f;
+    float thumbX = trackLeft + frac * trackW;
+    float fillW = std::max(1.f, thumbX - trackLeft);
+    PositionUiImage(itemTrack[i], rowX + ((trackLeft + trackRight) * 0.5f - r.cx()), trackYOff, trackW, 5.f);
+    PositionUiImage(itemFill[i], rowX + ((trackLeft + 0.5f * fillW) - r.cx()), trackYOff, fillW, 5.f);
+    PositionUiImage(itemThumb[i], rowX + (thumbX - r.cx()), trackYOff, thumbW, 18.f);
+    if (void* t = GOTransform(itemTrack[i].go)) SetLocalScale(t, Vector3(scale, scale, 1.f));
+    if (void* t = GOTransform(itemFill[i].go)) SetLocalScale(t, Vector3(scale, scale, 1.f));
+    if (void* t = GOTransform(itemThumb[i].go)) SetLocalScale(t, Vector3(scale, scale, 1.f));
+}
+
+void Menu::RefreshColors(bool force) {
+    if (!uiCreated) return;
+    Color acc = themeAccent, acc2 = themeAccent2;
+    float op = uiOpacity;
+    int st = uiStyleIdx;
+    bool galaxy = IsGalaxyStyle(st);
+    bool rounded = st == 2, glass = st == 3, minimal = st == 4, bold = st == 5, neon = st == 6;
+    float pulse = reduceMotion ? 0.f : std::sin(uiAccentPhase * 2.1f);
+    float pulse2 = reduceMotion ? 0.f : std::sin(uiAccentPhase * 3.0f);
+    float p1 = 0.5f + 0.5f * pulse, p2 = 0.5f + 0.5f * pulse2;
+    float np = (neon && !reduceMotion) ? (0.5f + 0.5f * std::sin(uiAccentPhase * 4.7f)) : 0.f;
+    float np2 = (neon && !reduceMotion) ? (0.5f + 0.5f * std::sin(uiAccentPhase * 6.3f)) : 0.f;
+
+    // ---- outer halo + panel + sidebar shell
+    if (minimal) {
+        SetUiImageColor(glowBg, Color(acc.r, acc.g, acc.b, 0.f), force);
+    } else if (galaxy) {
+        Color gc = ColLerp(acc, acc2, 0.28f + 0.30f * p2);
+        SetUiImageColor(glowBg, Color(gc.r, gc.g, gc.b, (0.20f + 0.12f * p1) * op), force);
+    } else {
+        float ga = neon ? (0.22f + 0.36f * np)
+                        : (glass ? 0.26f + 0.10f * p1 : (bold ? 0.22f + 0.14f * p1 : 0.20f + 0.16f * p1));
+        SetUiImageColor(glowBg, Color(acc.r, acc.g, acc.b, ga * op), force);
+    }
+    if (galaxy) {
+        SetUiImageColor(panelBg, Color(0.014f + acc.r * 0.014f, 0.016f + acc.g * 0.010f,
+                                       0.044f + acc.b * 0.020f, 0.985f * op), force);
+        SetUiImageColor(asciiBg, Color(1.f, 1.f, 1.f, op), force);
+    } else {
+        float panelA = glass ? 0.56f : (minimal ? 0.985f : (bold ? 0.985f : 0.95f));
+        Color panelCol = minimal ? Color(0.026f, 0.030f, 0.042f, panelA * op)
+                       : bold ? Color(0.020f + acc.r * 0.055f, 0.024f + acc.g * 0.055f,
+                                      0.045f + acc.b * 0.075f, panelA * op)
+                       : glass ? Color(0.030f + acc.r * 0.030f, 0.040f + acc.g * 0.030f,
+                                       0.080f + acc.b * 0.040f, panelA * op)
+                       : Color(0.032f + acc.r * 0.022f, 0.042f + acc.g * 0.022f,
+                               0.082f + acc.b * 0.028f, panelA * op);
+        SetUiImageColor(panelBg, panelCol, force);
+    }
+    if (galaxy) {
+        SetUiImageColor(sidebarBg, Color(0.024f + acc.r * 0.014f, 0.028f + acc.g * 0.012f,
+                                         0.072f + acc.b * 0.024f, 0.66f * op), force);
+    } else {
+        float sideA = glass ? 0.38f : (minimal ? 0.94f : (bold ? 0.96f : 0.93f));
+        SetUiImageColor(sidebarBg, bold ? Color(0.012f + acc.r * 0.018f, 0.016f + acc.g * 0.018f,
+                                                0.034f + acc.b * 0.025f, sideA * op)
+                                        : Color(0.020f, 0.026f, 0.052f, sideA * op), force);
+    }
+    float saA = galaxy ? (0.74f + 0.26f * p2)
+             : minimal ? 0.55f : neon ? (0.68f + 0.32f * np2)
+             : glass ? (0.66f + 0.20f * p2) : bold ? (0.86f + 0.14f * p2) : (0.62f + 0.26f * p2);
+    Color saCol = galaxy ? ColLerp(acc2, Color(0.45f, 0.85f, 1.0f, 1.f), 0.25f + 0.25f * p1)
+                         : Color(acc2.r, acc2.g, acc2.b, 1.f);
+    SetUiImageColor(sidebarAccent, Color(saCol.r, saCol.g, saCol.b, saA * op), force);
+    float tbA = galaxy ? (0.78f + 0.22f * p1)
+             : minimal ? 0.72f : neon ? (0.66f + 0.34f * np)
+             : bold ? (0.86f + 0.14f * p1) : (0.78f + 0.20f * p1);
+    Color tbCol = galaxy ? ColLerp(acc, acc2, 0.35f + 0.35f * p2) : Color(acc.r, acc.g, acc.b, 1.f);
+    SetUiImageColor(topBar, Color(tbCol.r, tbCol.g, tbCol.b, tbA * op), force);
+
+    // ---- sidebar divider + controls/status card
+    SetUiImageColor(sideRule, Color(acc.r, acc.g, acc.b, 0.30f * op), force);
+    float cardPanelA = glass ? 0.34f : (minimal ? 0.88f : (bold ? 0.72f : 0.56f));
+    SetUiImageColor(sideInfoBg, Color(0.020f + acc.r * 0.020f, 0.028f + acc.g * 0.020f,
+                                      0.060f + acc.b * 0.040f, cardPanelA * op), force);
+    SetUiTextColor(catTitleT, Color(acc2.r, acc2.g, acc2.b, 0.88f * op), force);
+
+    // ---- header: brand tile, title/subtitle, active chip
+    {
+        Color bc = ColLerp(acc, acc2, 0.30f + 0.25f * p1);
+        SetUiImageColor(brandBg, Color(bc.r, bc.g, bc.b, 0.94f * op), force);
+        SetUiTextColor(brandT, Color(1.f, 1.f, 1.f, op), force);
+        float hdrBlend = galaxy ? (0.26f + 0.20f * p1) : minimal ? 0.20f : (neon ? 0.20f + 0.34f * np : 0.20f + 0.20f * p1);
+        Color hdr = ColLerp(Color(1, 1, 1, 1), galaxy ? ColLerp(acc2, Color(0.50f, 0.86f, 1.f, 1.f), 0.30f + 0.30f * p2) : acc2, hdrBlend);
+        hdr = ColLerp(hdr, acc, galaxy ? 0.10f : 0.14f);
+        hdr.a = op;
+        SetUiTextColor(headerT, hdr, force);
+        SetUiTextColor(headerSubT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.92f * op), force);
+        bool hasActive = !activeT.last.empty() && activeT.last[0] != '0';
+        if (hasActive) {
+            float ap = galaxy ? (0.86f + 0.12f * p2) : 0.92f;
+            SetUiImageColor(activeBg, Color(0.055f, 0.25f + acc.g * 0.05f, 0.18f + acc.b * 0.04f, ap * op), force);
+            SetUiTextColor(activeT, Color(0.72f, 1.f, 0.86f, op), force);
+        } else {
+            SetUiImageColor(activeBg, Color(0.07f + acc.r * 0.03f, 0.09f + acc.g * 0.03f,
+                                            0.17f + acc.b * 0.04f, 0.72f * op), force);
+            SetUiTextColor(activeT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.88f * op), force);
+        }
+    }
+
+    // ---- toast / notification pill
+    bool notifActive = pendingBind || (notifications && !notif.empty() && realNow < notifUntil);
+    Color nbg = pendingBind ? Color(1.f, 0.72f, 0.22f, 1.f) : (galaxy ? ColLerp(acc, acc2, 0.35f + 0.25f * p2) : acc);
+    float nA = notifActive ? (galaxy ? 0.34f + 0.12f * uiToastT
+                           : glass ? 0.32f + 0.10f * uiToastT
+                           : minimal ? 0.20f + 0.06f * uiToastT
+                           : bold ? 0.28f + 0.10f * uiToastT
+                           : neon ? 0.22f + 0.12f * np + 0.10f * uiToastT : 0.20f + 0.08f * uiToastT)
+                           : (galaxy ? 0.07f : (glass ? 0.09f : (minimal ? 0.05f : (bold ? 0.06f : 0.04f))));
+    SetUiImageColor(notifBg, Color(nbg.r, nbg.g, nbg.b, nA * op), force);
+    Color nt = pendingBind ? Color(1.f, 0.86f, 0.32f, 1.f)
+                           : (notifActive ? Color(1.f, 0.98f, 0.92f, 1.f) : Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.72f * op));
+    nt.a = op;
+    SetUiTextColor(notifT, nt, force);
+
+    // ---- description card
+    float descA = glass ? 0.44f : (minimal ? 0.92f : (bold ? 0.82f : 0.72f));
+    SetUiImageColor(descBg, Color(0.026f + acc.r * 0.020f, 0.032f + acc.g * 0.020f,
+                                  0.070f + acc.b * 0.032f, descA * op), force);
+    Color da = ColLerp(acc, acc2, 0.35f + 0.25f * p1);
+    SetUiImageColor(descAccent, Color(da.r, da.g, da.b, 0.95f * op), force);
+    Color dtc = ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.30f + 0.15f * p1);
+    dtc.a = op;
+    SetUiTextColor(descTitleT, dtc, force);
+    SetUiTextColor(descT, Color(kColText.r * 0.92f, kColText.g * 0.95f, kColText.b, 0.96f * op), force);
+    SetUiTextColor(sideInfoT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.94f * op), force);
+
+    // ---- scrollbar
+    SetUiImageColor(pageTrackBg, Color(1.f, 1.f, 1.f, 0.09f * op), force);
+    {
+        Color tc = ColLerp(acc, acc2, 0.30f + 0.30f * p1);
+        SetUiImageColor(pageThumbBg, Color(tc.r, tc.g, tc.b, (0.78f + 0.16f * p1) * op), force);
+    }
+
+    // ---- sidebar category rail
+    int nCats = std::min((int) cats.size(), MAX_CATS);
+    for (int i = 0; i < nCats; i++) {
+        float h = uiHoverT[i], p = uiPressT[i];
+        bool sel = i == catIndex;
+        bool hasActive = false;
+        for (const Mod& m : cats[i].mods) {
+            if ((m.type == ModType::Toggle && m.enabled) || (m.type == ModType::Cycle && m.cycleIndex > 0)) {
+                hasActive = true;
+                break;
+            }
+        }
+        Color base, hov;
+        if (galaxy) {
+            base = sel ? ColLerp(ColScale(acc, 0.46f), acc, 0.32f) : Color(0.050f, 0.066f, 0.165f, 1.f);
+            hov = sel ? ColLerp(ColScale(acc, 0.70f), ColLerp(acc, acc2, 0.35f), 0.58f)
+                      : Color(0.12f, 0.16f, 0.38f, 1.f);
+        } else if (minimal) {
+            base = sel ? ColLerp(Color(0.075f, 0.085f, 0.11f, 1.f), acc, 0.10f)
+                       : Color(0.046f, 0.052f, 0.068f, 1.f);
+            hov = sel ? ColLerp(Color(0.11f, 0.13f, 0.17f, 1.f), acc, 0.20f)
+                      : Color(0.085f, 0.10f, 0.135f, 1.f);
+        } else if (bold) {
+            base = sel ? ColLerp(ColScale(acc, 0.55f), acc, 0.36f) : ColLerp(kColBtn, Color(1, 1, 1, 1), 0.05f);
+            hov = sel ? ColLerp(ColScale(acc, 0.75f), acc, 0.70f) : ColLerp(kColBtnHover, acc, 0.26f);
+        } else if (neon) {
+            base = sel ? ColLerp(ColScale(acc, 0.34f), acc, 0.20f + 0.18f * np)
+                       : ColLerp(kColBtn, acc, 0.05f);
+            hov = sel ? ColLerp(ColScale(acc, 0.58f), acc, 0.45f + 0.25f * np)
+                      : ColLerp(kColBtnHover, acc, 0.22f + 0.12f * np);
+        } else if (glass) {
+            base = sel ? ColLerp(ColScale(acc, 0.42f), acc, 0.24f) : ColLerp(kColBtn, kColSidebar, 0.45f);
+            hov = sel ? ColLerp(ColScale(acc, 0.66f), acc, 0.60f) : ColLerp(kColBtnHover, acc, 0.22f);
+        } else {
+            base = sel ? ColLerp(ColScale(acc, 0.42f), acc, 0.24f) : ColLerp(kColBtn, Color(1, 1, 1, 1), 0.025f);
+            hov = sel ? ColLerp(ColScale(acc, 0.66f), acc, 0.58f) : ColLerp(kColBtnHover, acc, 0.20f);
+        }
+        Color c = ColLerp(base, hov, h);
+        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.55f), p * 0.7f);
+        c.a = (galaxy ? (sel ? 0.90f : 0.58f) + 0.16f * h
+                      : glass ? (sel ? 0.72f : 0.50f) + 0.14f * h
+                      : (minimal ? (sel ? 0.97f : 0.93f) : (sel ? 0.98f : 0.95f))) * op;
+        SetUiImageColor(catBg[i], c, force);
+
+        // Soft halo behind the selected or hovered tab.
+        Color glowC = ColLerp(acc, acc2, 0.35f + 0.25f * p1);
+        float glowA = sel ? (0.30f + 0.14f * p2) : (h * 0.22f);
+        if (p > 0.f) glowA += p * 0.12f;
+        SetUiImageColor(catGlow[i], Color(glowC.r, glowC.g, glowC.b, glowA * op), force);
+
+        Color ca;
+        Color gca = sel ? (galaxy ? ColLerp(acc2, Color(1.f, 0.78f, 0.95f, 1.f), 0.25f) : Color(acc2.r, acc2.g, acc2.b, 1.f))
+                        : (galaxy ? ColLerp(acc2, Color(0.45f, 0.85f, 1.0f, 1.f), 0.20f + 0.25f * p2)
+                                  : Color(acc.r, acc.g, acc.b, 1.f));
+        if (sel) {
+            float caA = galaxy ? 0.88f + 0.12f * p2
+                      : minimal ? 0.95f : neon ? 0.68f + 0.32f * np2
+                      : glass ? 0.82f + 0.16f * p2 : 0.82f + 0.18f * p2;
+            ca = Color(gca.r, gca.g, gca.b, caA * op);
+        } else {
+            float caA = galaxy ? 0.14f + 0.68f * h
+                      : minimal ? 0.14f + 0.60f * h : bold ? 0.16f + 0.66f * h
+                      : neon ? (0.12f + 0.72f * h) * (0.62f + 0.38f * np2) : 0.08f + 0.62f * h;
+            ca = Color(gca.r, gca.g, gca.b, caA * op);
+        }
+        SetUiImageColor(catAccent[i], ca, force);
+
+        Color nc = sel ? Color(ColLerp(acc2, Color(1, 1, 1, 1), 0.35f).r,
+                               ColLerp(acc2, Color(1, 1, 1, 1), 0.35f).g,
+                               ColLerp(acc2, Color(1, 1, 1, 1), 0.35f).b, 0.94f * op)
+                       : Color(acc2.r, acc2.g, acc2.b, (0.42f + 0.42f * h) * op);
+        SetUiTextColor(catNumT[i], nc, force);
+        Color tc = sel ? Color(1, 1, 1, op)
+                       : Color(kColText.r, kColText.g, kColText.b,
+                               (galaxy ? 0.90f : (glass ? 0.95f : 0.84f)) * op + 0.14f * h * op);
+        SetUiTextColor(catT[i], tc, force);
+        Color dotC;
+        float dotA;
+        if (sel) {
+            dotC = ColLerp(acc2, Color(1, 1, 1, 1), 0.35f);
+            dotA = 0.92f;
+        } else if (hasActive) {
+            dotC = Color(0.36f, 1.0f, 0.62f, 1.f);
+            dotA = 0.82f + 0.16f * p2;
+        } else {
+            dotC = gca;
+            dotA = 0.16f + 0.28f * h;
+        }
+        SetUiImageColor(catDot[i], Color(dotC.r, dotC.g, dotC.b, dotA * op), force);
+    }
+
+    // ---- sub-tab strip (per-category mod groups)
+    {
+        auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+        int nGroups = (int) gnames.size();
+        int selG = catGroup[catIndex];
+        for (int g = 0; g < MAX_GROUPS; g++) {
+            bool active = nGroups > 1 && g < nGroups && g == selG;
+            bool vis = nGroups > 1 && g < nGroups;
+            if (!vis) { SetUiImageColor(grpBg[g], Color(0, 0, 0, 0), force); continue; }
+            float h = uiGrpHoverT[g], p = uiGrpPressT[g];
+            Color base, hov;
+            if (galaxy) {
+                base = active ? ColLerp(ColScale(acc, 0.46f), acc, 0.34f) : Color(0.045f, 0.060f, 0.150f, 1.f);
+                hov = active ? ColLerp(ColScale(acc, 0.72f), ColLerp(acc, acc2, 0.35f), 0.58f)
+                             : Color(0.12f, 0.16f, 0.38f, 1.f);
+            } else if (minimal) {
+                base = active ? ColLerp(Color(0.075f, 0.085f, 0.11f, 1.f), acc, 0.14f)
+                              : Color(0.040f, 0.046f, 0.060f, 1.f);
+                hov = active ? ColLerp(Color(0.11f, 0.13f, 0.17f, 1.f), acc, 0.24f)
+                             : Color(0.080f, 0.095f, 0.130f, 1.f);
+            } else if (bold) {
+                base = active ? ColLerp(ColScale(acc, 0.55f), acc, 0.36f) : ColLerp(kColBtn, Color(1, 1, 1, 1), 0.05f);
+                hov = active ? ColLerp(ColScale(acc, 0.75f), acc, 0.70f) : ColLerp(kColBtnHover, acc, 0.26f);
+            } else if (neon) {
+                base = active ? ColLerp(ColScale(acc, 0.34f), acc, 0.20f + 0.18f * np)
+                              : ColLerp(kColBtn, acc, 0.05f);
+                hov = active ? ColLerp(ColScale(acc, 0.58f), acc, 0.45f + 0.25f * np)
+                             : ColLerp(kColBtnHover, acc, 0.22f + 0.12f * np);
+            } else if (glass) {
+                base = active ? ColLerp(ColScale(acc, 0.42f), acc, 0.24f) : ColLerp(kColBtn, kColSidebar, 0.45f);
+                hov = active ? ColLerp(ColScale(acc, 0.66f), acc, 0.60f) : ColLerp(kColBtnHover, acc, 0.22f);
+            } else {
+                base = active ? ColLerp(ColScale(acc, 0.42f), acc, 0.24f) : ColLerp(kColBtn, Color(1, 1, 1, 1), 0.025f);
+                hov = active ? ColLerp(ColScale(acc, 0.66f), acc, 0.58f) : ColLerp(kColBtnHover, acc, 0.20f);
+            }
+            Color c = ColLerp(base, hov, h);
+            if (p > 0.f) c = ColLerp(c, ColScale(c, 0.55f), p * 0.7f);
+            c.a = (active ? (galaxy ? 0.90f : 0.96f) : (galaxy ? 0.58f : 0.84f) + 0.12f * h) * op;
+            SetUiImageColor(grpBg[g], c, force);
+            Color ac = active ? ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.30f) : Color(acc.r, acc.g, acc.b, 1.f);
+            float acA = active ? (0.86f + 0.14f * p2) : (0.18f + 0.55f * h);
+            SetUiImageColor(grpAccent[g], Color(ac.r, ac.g, ac.b, acA * op), force);
+            Color tc = active ? Color(1.f, 1.f, 1.f, op)
+                              : Color(kColText.r, kColText.g, kColText.b, (0.78f + 0.18f * h) * op);
+            SetUiTextColor(grpT[g], tc, force);
+        }
+    }
+
+    // ---- content rows
+    int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
+        if (!mp) continue;
+        const Mod& m = *mp;
+        int ai = MAX_CATS + i;
+        float h = uiHoverT[ai], p = uiPressT[ai], fl = uiFlashT[i];
+        bool on = m.type == ModType::Toggle && m.enabled;
+        bool isSlider = m.type == ModType::Slider;
+        bool cyc = m.type == ModType::Cycle && m.cycleIndex > 0;
+        bool activeKind = on || cyc;
+        Color base = kColBtn, hov = ColLerp(kColBtnHover, acc, 0.16f);
+        if (on) { base = kColOn; hov = ColLerp(kColOnHover, acc, 0.12f); }
+        else if (isSlider) { base = ColLerp(kColCycle, kColBtn, 0.35f); hov = ColLerp(kColCycleHover, kColBtnHover, 0.25f); }
+        else if (cyc) { base = kColCycle; hov = ColLerp(kColCycleHover, acc, 0.18f); }
+        else if (m.danger) { base = kColDanger; hov = kColDangerHover; }
+        if (galaxy) {
+            if (on) { base = Color(0.028f, 0.225f, 0.235f, 1.f); hov = Color(0.050f, 0.395f, 0.360f, 1.f); }
+            else if (isSlider) { base = Color(0.060f, 0.090f, 0.285f, 1.f); hov = Color(0.130f, 0.190f, 0.500f, 1.f); }
+            else if (cyc) { base = Color(0.110f, 0.130f, 0.400f, 1.f); hov = Color(0.190f, 0.230f, 0.620f, 1.f); }
+            else if (m.danger) { base = Color(0.320f, 0.068f, 0.185f, 1.f); hov = Color(0.530f, 0.120f, 0.285f, 1.f); }
+            else { base = Color(0.040f, 0.056f, 0.155f, 1.f); hov = Color(0.115f, 0.165f, 0.400f, 1.f); }
+        } else if (minimal) {
+            Color nb = on ? Color(0.058f, 0.09f, 0.075f, 1.f)
+                      : cyc ? Color(0.055f, 0.070f, 0.10f, 1.f)
+                      : m.danger ? Color(0.17f, 0.045f, 0.045f, 1.f)
+                      : Color(0.048f, 0.054f, 0.068f, 1.f);
+            base = nb;
+            hov = ColLerp(nb, on ? Color(0.10f, 0.18f, 0.135f, 1.f) : Color(0.11f, 0.13f, 0.175f, 1.f), 1.f);
+        } else if (bold) {
+            base = ColLerp(base, acc, 0.12f);
+            hov = ColLerp(hov, acc2, 0.15f);
+        } else if (neon) {
+            base = ColLerp(base, Color(0.02f, 0.02f, 0.05f, 1.f), 0.32f);
+            base = ColLerp(base, acc, 0.08f + 0.12f * np);
+            hov = ColLerp(hov, acc, 0.18f + 0.26f * np);
+        } else if (glass) {
+            base = ColLerp(base, Color(0.08f, 0.10f, 0.16f, 1.f), 0.25f);
+            hov = ColLerp(hov, Color(0.16f, 0.20f, 0.30f, 1.f), 0.25f);
+        } else if (rounded) {
+            base = ColLerp(base, Color(1, 1, 1, 1), 0.035f);
+            hov = ColLerp(hov, Color(1, 1, 1, 1), 0.05f);
+        }
+        Color c = ColLerp(base, hov, h);
+        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.60f), p * 0.75f);
+        c.a = (galaxy ? (isSlider ? 0.68f : (activeKind ? 0.78f : 0.60f)) + 0.16f * h
+                     : glass ? (activeKind ? 0.62f : 0.50f) + 0.18f * h
+                     : (minimal ? 0.94f + 0.04f * h : (activeKind ? 0.97f : 0.95f))) * op;
+        SetUiImageColor(itemBg[i], c, force);
+
+        // Halo behind the row for hover / active / press feedback.
+        Color glowC = m.danger ? Color(1.f, 0.30f, 0.30f, 1.f)
+                    : on ? Color(0.30f, 1.f, 0.72f, 1.f)
+                    : (isSlider || cyc) ? ColLerp(acc, acc2, 0.42f + 0.20f * p1)
+                    : ColLerp(acc, acc2, 0.15f + 0.20f * p1);
+        float glowA = h * 0.30f + fl * 0.28f + p * 0.16f;
+        if (activeKind || isSlider) glowA += 0.08f + 0.05f * p1;
+        if (galaxy && !(activeKind || isSlider || h > 0.01f || fl > 0.01f)) glowA = 0.f;
+        SetUiImageColor(itemGlow[i], Color(glowC.r, glowC.g, glowC.b, glowA * op), force);
+
+        // Left accent bar.
+        Color barCol = m.danger ? Color(1.0f, 0.38f, 0.42f, 1.f)
+                     : on ? Color(0.34f, 1.0f, 0.76f, 1.f)
+                     : isSlider ? ColLerp(acc2, Color(0.55f, 0.92f, 1.f, 1.f), 0.35f)
+                     : cyc ? ColLerp(acc, Color(0.45f, 0.90f, 1.0f, 1.f), 0.30f + 0.25f * p2)
+                     : ColLerp(acc2, acc, 0.40f + 0.30f * p1);
+        float barA = (activeKind || isSlider || isSlider) ? (0.80f + 0.20f * p2) : (0.18f + 0.66f * h);
+        if (m.type == ModType::Action && !m.danger) barA = std::max(barA, 0.30f + 0.55f * h);
+        if (cyc) barA = 0.82f + 0.18f * p2;
+        if (minimal) barA = (m.danger || activeKind || isSlider) ? 0.90f : 0.14f + 0.72f * h;
+        else if (bold) barA = (m.danger || activeKind || isSlider) ? 0.96f : 0.18f + 0.65f * h;
+        else if (neon) barA = (m.danger || activeKind || isSlider) ? (0.58f + 0.42f * np2) : (0.12f + 0.75f * h) * (0.65f + 0.35f * np2);
+        SetUiImageColor(itemAccent[i], Color(barCol.r, barCol.g, barCol.b, barA * op), force);
+
+        // Right-hand value / state pill.
+        Color pill;
+        if (m.type == ModType::Toggle) {
+            pill = on ? Color(0.055f, 0.285f, 0.205f, 0.94f) : Color(0.055f, 0.070f, 0.13f, 0.78f);
+        } else if (m.type == ModType::Cycle) {
+            pill = cyc ? Color(0.13f, 0.20f, 0.50f, 0.92f) : Color(0.070f, 0.090f, 0.175f, 0.78f);
+            if (galaxy && cyc) pill = Color(0.14f, 0.22f, 0.52f, 0.88f);
+        } else if (m.type == ModType::Slider) {
+            pill = Color(0.095f, 0.125f, 0.32f, 0.88f);
+            if (galaxy) pill = Color(0.10f, 0.14f, 0.36f, 0.84f);
+        } else {
+            pill = m.danger ? Color(0.34f, 0.075f, 0.085f, 0.92f) : Color(0.070f, 0.095f, 0.205f, 0.86f);
+        }
+        if (h > 0.f) pill = ColLerp(pill, Color(1.f, 1.f, 1.f, 1.f), h * 0.12f);
+        if (p > 0.f) pill = ColLerp(pill, ColScale(pill, 0.55f), p * 0.5f);
+        pill.a = op * (0.86f + 0.10f * h);
+        SetUiImageColor(itemValBg[i], pill, force);
+
+        Color vtc;
+        if (m.type == ModType::Toggle) {
+            vtc = on ? Color(0.72f, 1.f, 0.86f, 1.f) : Color(0.68f, 0.75f, 0.90f, 1.f);
+        } else if (m.type == ModType::Cycle) {
+            vtc = cyc ? Color(0.88f, 0.94f, 1.f, 1.f) : Color(0.74f, 0.80f, 0.94f, 1.f);
+        } else if (m.type == ModType::Slider) {
+            vtc = Color(0.84f, 0.95f, 1.f, 1.f);
+        } else {
+            vtc = m.danger ? Color(1.f, 0.82f, 0.80f, 1.f) : Color(0.86f, 0.92f, 1.f, 1.f);
+        }
+        vtc = ColLerp(vtc, Color(1, 1, 1, 1), h * 0.5f);
+        vtc.a = op;
+        SetUiTextColor(itemValT[i], vtc, force);
+
+        // Main label.
+        Color tc = kColText;
+        if (m.type == ModType::Toggle && on) tc = Color(0.88f, 1.f, 0.93f, 1.f);
+        else if (m.danger) tc = Color(1.f, 0.88f, 0.86f, 1.f);
+        else if (isSlider) tc = Color(0.93f, 0.96f, 1.f, 1.f);
+        tc = ColLerp(tc, Color(1, 1, 1, 1), h * 0.6f);
+        if (p > 0.f) tc = ColLerp(tc, ColScale(tc, 0.75f), p * 0.45f);
+        tc.a = op;
+        SetUiTextColor(itemT[i], tc, force);
+
+        if (isSlider) {
+            Color trackC = Color(1.f, 1.f, 1.f, (0.10f + 0.05f * h) * op);
+            SetUiImageColor(itemTrack[i], trackC, force);
+            Color fc = ColLerp(acc, acc2, 0.25f + 0.30f * (neon ? np : p1));
+            fc.a = (glass ? 0.72f : 0.88f) * op;
+            SetUiImageColor(itemFill[i], fc, force);
+            Color thc = ColLerp(Color(1.f, 1.f, 1.f, 1.f), acc, neon ? 0.24f + 0.52f * np : 0.20f + 0.30f * fl);
+            thc.a = (0.88f + 0.12f * h) * op;
+            SetUiImageColor(itemThumb[i], thc, force);
+        }
+    }
+
+    // ---- bottom navigation + close buttons
+    auto btnColor = [&](int ai, Color base, Color hov) {
+        float h = uiHoverT[ai], p = uiPressT[ai];
+        if (galaxy) {
+            if (base.r > base.g + 0.15f) {
+                base = Color(0.38f, 0.08f, 0.20f, 1.f);
+                hov = Color(0.62f, 0.14f, 0.32f, 1.f);
+            } else {
+                base = Color(0.055f, 0.075f, 0.21f, 1.f);
+                hov = ColLerp(Color(0.16f, 0.21f, 0.50f, 1.f), acc, 0.28f);
+            }
+        } else if (minimal) {
+            Color nb = base.r > base.g + 0.15f ? Color(0.19f, 0.045f, 0.05f, 1.f) : Color(0.048f, 0.054f, 0.07f, 1.f);
+            Color nh = base.r > base.g + 0.15f ? Color(0.32f, 0.085f, 0.09f, 1.f) : Color(0.10f, 0.12f, 0.16f, 1.f);
+            base = nb; hov = nh;
+        } else if (neon) {
+            hov = ColLerp(hov, acc2, 0.18f + 0.18f * np);
+        }
+        Color c = ColLerp(base, hov, h);
+        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.6f), p * 0.75f);
+        c.a = ((galaxy ? (0.64f + 0.22f * h) : glass ? 0.56f + 0.18f * h : 0.97f) * op);
+        return c;
+    };
+    int bPrev = MAX_CATS + ITEM_SLOTS, bNext = bPrev + 1, bClose = bPrev + 2;
+    SetUiImageColor(prevBg, btnColor(bPrev, kColBtn, kColBtnHover), force);
+    SetUiImageColor(nextBg, btnColor(bNext, kColBtn, kColBtnHover), force);
+    SetUiImageColor(closeBg, btnColor(bClose, kColDanger, kColDangerHover), force);
+    SetUiTextColor(prevT, Color(kColText.r, kColText.g, kColText.b, op), force);
+    SetUiTextColor(nextT, Color(kColText.r, kColText.g, kColText.b, op), force);
+    SetUiTextColor(closeT, Color(1, 1, 1, op), force);
+    SetUiTextColor(pageT, Color(kColText.r, kColText.g, kColText.b, 0.86f * op), force);
+    SetUiTextColor(footerT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.72f * op), force);
+}
+
+int Menu::HitTestUI(float px, float py) const {
+    int nCats = std::min((int) cats.size(), MAX_CATS);
+    if (!cats.empty() && catIndex >= 0 && catIndex < (int) cats.size()) {
+        auto gnames = GroupNames(catIndex);
+        int nGroups = (int) gnames.size();
+        if (nGroups > 1) {
+            for (int g = 0; g < nGroups && g < MAX_GROUPS; g++)
+                if (GroupTabRect(g, nGroups).contains(px, py)) return 300 + g;
+        }
+    }
+    for (int i = 0; i < nCats; i++)
+        if (CatRect(i).contains(px, py)) return i;
+    if (PrevRect().contains(px, py)) return 200;
+    if (NextRect().contains(px, py)) return 201;
+    if (CloseRect().contains(px, py)) return 202;
+    int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
+    int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+    if (pages > 1 && ScrollTrackRect().contains(px, py)) return 203;
+    for (int i = 0; i < ITEM_SLOTS && page * ITEM_SLOTS + i < nMods; i++)
+        if (ItemRect(i).contains(px, py)) return 100 + i;
+    return -1;
+}
+
+void Menu::SetCategory(int idx) {
+    int nCats = std::min((int) cats.size(), MAX_CATS);
+    if (idx < 0 || idx >= nCats) return;
+    if (catIndex == idx) { PlayUiSound(SFX_CLICK, 0.7f); return; }
+    if (catIndex >= 0 && catIndex < MAX_CATS) catLastPage[catIndex] = page;
+    catIndex = idx;
+    int nMods = VisibleModCount(catIndex);
+    int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+    int want = (idx >= 0 && idx < MAX_CATS) ? catLastPage[idx] : 0;
+    if (want < 0) want = 0;
+    if (want >= pages) want = pages - 1;
+    page = want;
+    uiCatPulse = 1.f;
+    uiPageSlide = 1.f;
+    uiPageBounce = 1.f;
+    uiPageDir = 1;
+    hoverSlot = -1;
+    dragSliderSlot = -1;
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    PlayUiSound(SFX_PAGE, 0.85f);
+}
+
+void Menu::SetGroup(int g) {
+    if (cats.empty() || catIndex < 0 || catIndex >= (int) cats.size()) return;
+    auto gnames = GroupNames(catIndex);
+    int nGroups = (int) gnames.size();
+    if (nGroups <= 1 || g < 0 || g >= nGroups) return;
+    if (catGroup[catIndex] == g) { PlayUiSound(SFX_CLICK, 0.7f); return; }
+    catGroup[catIndex] = g;
+    page = 0;
+    uiPageSlide = 1.f;
+    uiPageBounce = 1.f;
+    uiPageDir = 1;
+    hoverSlot = -1;
+    dragSliderSlot = -1;
+    for (int i = 0; i < MAX_GROUPS; i++) { uiGrpHoverT[i] = 0.f; uiGrpPressT[i] = 0.f; }
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    PlayUiSound(SFX_PAGE, 0.8f);
+}
+
+void Menu::SetPage(int p, int dir) {
+    if (cats.empty()) return;
+    int nMods = VisibleModCount(catIndex);
+    int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+    if (pages <= 1) return;
+    p %= pages;
+    if (p < 0) p += pages;
+    if (p == page) return;
+    if (dir == 0) dir = (p > page) ? 1 : -1;
+    page = p;
+    uiPageSlide = 1.f;
+    uiPageBounce = 1.f;
+    uiPageDir = dir;
+    dragSliderSlot = -1;
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    PlayUiSound(SFX_PAGE);
+}
+
+void Menu::ScrubPageFromY(float py, bool finish) {
+    if (cats.empty()) return;
+    int nMods = VisibleModCount(catIndex);
+    int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+    if (pages <= 1) return;
+    float trackH = kScrollTopY - kScrollBotY;
+    float vis = std::max(1.f, (float) ITEM_SLOTS / (float) std::max(1, nMods));
+    float th = std::max(28.f, trackH * std::min(1.f, vis));
+    float centerY = py - pageBarDragOffset;
+    float frac = (kScrollTopY - th * 0.5f - centerY) / std::max(1.f, trackH - th);
+    if (frac < 0.f) frac = 0.f;
+    if (frac > 1.f) frac = 1.f;
+    int p = (int) std::floor(frac * (float) (pages - 1) + 0.5f);
+    if (p < 0) p = 0;
+    if (p >= pages) p = pages - 1;
+    if (p != page) {
+        uiPageDir = p > page ? 1 : -1;
+        page = p;
+        uiPageSlide = 0.55f;
+        uiDirtyLayout = true;
+        uiDirtyText = true;
+    }
+    if (finish) {
+        PlayUiSound(SFX_PAGE);
+        Notify("Page " + std::to_string(page + 1) + " / " + std::to_string(pages), 1.2f);
+    }
+}
+
+void Menu::SetSliderValue(Mod& m, float v, bool notifyChange) {
+    if (m.type != ModType::Slider) return;
+    if (v < m.sliderMin) v = m.sliderMin;
+    if (v > m.sliderMax) v = m.sliderMax;
+    if (m.sliderStep > 1e-6f) {
+        float steps = std::round((v - m.sliderMin) / m.sliderStep);
+        v = m.sliderMin + steps * m.sliderStep;
+        if (v < m.sliderMin) v = m.sliderMin;
+        if (v > m.sliderMax) v = m.sliderMax;
+    }
+    if (std::fabs(v - m.sliderVal) < 1e-5f) return;
+    m.sliderVal = v;
+    if (m.onSlide) m.onSlide(v);
+    uiDirtyText = true;
+    uiAnimActive = true;
+    if (notifyChange) {
+        PlayUiSound(SFX_CYCLE, 0.7f);
+        Haptic(0.3f, 0.025f);
+        Notify(ModLabel(m), 1.3f);
+    }
+}
+
+void Menu::HandleSlotClick(int slot) {
+    int ai = AnimIndexForSlot(slot);
+    if (ai >= 0 && ai < MAX_CATS + ITEM_SLOTS + 3) uiPressT[ai] = 1.f;
+    if (uiHaptics) Haptic(0.22f, 0.02f);
+    uiAnimActive = true;
+    dragSliderSlot = -1;
+    if (slot >= 0 && slot < MAX_CATS) {
+        SetCategory(slot);
+        return;
+    }
+    if (slot >= 300 && slot < 300 + MAX_GROUPS) {
+        int g = slot - 300;
+        if (g >= 0 && g < MAX_GROUPS) uiGrpPressT[g] = 1.f;
+        SetGroup(g);
+        return;
+    }
+    if (slot >= 100 && slot < 100 + ITEM_SLOTS) {
+        int i = slot - 100;
+        if (!cats.empty()) {
+            Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
+            if (!mp) return;
+            Mod& m = *mp;
+            ActivateMod(m);
+            uiCatPulse = std::max(uiCatPulse, 0.35f);
+            uiFlashT[i] = 1.f;
+            uiDirtyText = true;
+            if (m.type == ModType::Toggle) PlayUiSound(m.enabled ? SFX_ON : SFX_OFF);
+            else if (m.type == ModType::Cycle) {
+                if (m.id == "theme") PlayUiSound(SFX_THEME);
+                else PlayUiSound(SFX_CYCLE);
+            } else if (m.type == ModType::Slider) {
+                PlayUiSound(SFX_CYCLE);
+            } else {
+                if (m.id == "close") PlayUiSound(SFX_CLOSE);
+                else if (m.id == "panic") PlayUiSound(SFX_ERROR, 0.9f);
+                else if (m.id == "resetall") PlayUiSound(SFX_OFF, 0.9f);
+                else if (m.id == "reloadui" || m.id == "recenter") PlayUiSound(SFX_THEME, 0.8f);
+                else PlayUiSound(SFX_ACTION);
+            }
+        }
+        return;
+    }
+    if (slot == 200) {
+        int before = page;
+        SetPage(page - 1, -1);
+        if (page != before) uiPageBounce = 1.f;
+    } else if (slot == 201) {
+        int before = page;
+        SetPage(page + 1, 1);
+        if (page != before) uiPageBounce = 1.f;
+    } else if (slot == 202) {
+        open = false;
+        uiOpenTarget = 0.f;
+        uiAnimActive = true;
+        uiDirtyText = true;
+        PlayUiSound(SFX_CLOSE);
+    } else if (slot == 203) {
+        dragSliderSlot = 203;
+        pageBarDragOffset = 0.f;
+    }
+}
+
+bool Menu::MenuPointerLocal(Vector3& outPx, bool& inside) {
+    inside = false;
+    if (!uiRootTr || !input.hasRay) return false;
+    Ray r = input.ray;
+    Vector3 lo = InverseTransformPoint(uiRootTr, r.origin);
+    Vector3 lt = InverseTransformPoint(uiRootTr, r.origin + r.direction * 10.f);
+    Vector3 ld = lt - lo;
+    if (std::fabs(ld.z) < 1e-9f) return false;
+    float t = (-kPointerPlaneZ - lo.z) / ld.z;
+    if (t < 0.f || t > 1.f) return false;
+    Vector3 p = lo + ld * t;
+    outPx = p;
+    inside = std::fabs(p.x) <= PANEL_W * 0.5f && std::fabs(p.y) <= PANEL_H * 0.5f;
+    return true;
+}
+
+void Menu::EnsurePointerDot() {
+    if (pointerDotGo && !IsAlive(pointerDotGo)) {
+        pointerDotGo = nullptr;
+        pointerDotRend = nullptr;
+        pointerDotMat = nullptr;
+    }
+    if (pointerDotGo) return;
+    void* go = CreatePrimitive(0);
+    if (!go) return;
+    if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_Pointer"));
+    void* col = GOGetComponent(go, cCollider);
+    if (col) Destroy(col);
+    void* t = GOTransform(go);
+    if (t) SetLocalScale(t, Vector3(0.022f, 0.022f, 0.022f));
+    pointerDotGo = go;
+    pointerDotRend = GOGetComponent(go, cRenderer);
+    pointerDotMat = AssignOverlayMaterial(pointerDotRend, Color(1.f, 0.55f, 0.3f, 1.f));
+    SetActive(go, false);
+}
+
+void Menu::EnsurePointerLine() {
+    if (pointerLineGo && !IsAlive(pointerLineGo)) {
+        pointerLineGo = nullptr;
+        pointerLineLr = nullptr;
+        pointerLineMat = nullptr;
+        pointerLineActive = false;
+    }
+    if (pointerLineGo) return;
+    void* mat = CreateLineMaterial();
+    if (!mat) return;
+    void* go = CreatePrimitive(0);
+    if (!go) return;
+    if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_PointerLine"));
+    void* col = GOGetComponent(go, cCollider);
+    if (col) Destroy(col);
+    void* rend = GOGetComponent(go, cRenderer);
+    if (rend) Destroy(rend);
+    void* lr = AddComponent(go, cLineRenderer);
+    if (!lr) { Destroy(go); return; }
+    CallI<void>(LR_set_useWorldSpace, lr, true);
+    CallI<void>(LR_set_positionCount, lr, 2);
+    CallI<void>(LR_set_startWidth, lr, 0.008f);
+    CallI<void>(LR_set_endWidth, lr, 0.003f);
+    CallI<void>(LR_set_material, lr, mat);
+    pointerLineGo = go;
+    pointerLineLr = lr;
+    pointerLineMat = mat;
+    pointerLineActive = false;
+    SetActive(go, false);
+}
+
+void Menu::UpdatePointerLine(Vector3 from, Vector3 to, bool visible, Color c) {
+    if (!visible) {
+        if (pointerLineGo && IsAlive(pointerLineGo) && pointerLineActive) {
+            SetActive(pointerLineGo, false);
+            pointerLineActive = false;
+        }
+        return;
+    }
+    EnsurePointerLine();
+    if (!pointerLineGo || !pointerLineLr) return;
+    if (!pointerLineActive) {
+        SetActive(pointerLineGo, true);
+        pointerLineActive = true;
+    }
+    CallI<void>(LR_set_positionCount, pointerLineLr, 2);
+    CallI<void>(LR_SetPosition, pointerLineLr, 0, from);
+    CallI<void>(LR_SetPosition, pointerLineLr, 1, to);
+    Color c0(c.r, c.g, c.b, c.a * 0.22f);
+    CallI<void>(LR_set_startColor, pointerLineLr, c0);
+    CallI<void>(LR_set_endColor, pointerLineLr, c);
+    if (pointerLineMat && IsAlive(pointerLineMat)) SetMatColor(pointerLineMat, c);
+}
+
+void Menu::UpdatePointerDot(Vector3 worldPos, bool visible, Color c) {
+    if (!input.xrActive && !pointerDotGo) return;
+    if (!visible) {
+        if (pointerDotGo && IsAlive(pointerDotGo)) SetActive(pointerDotGo, false);
+        return;
+    }
+    EnsurePointerDot();
+    if (!pointerDotGo) return;
+    SetActive(pointerDotGo, true);
+    void* t = GOTransform(pointerDotGo);
+    if (t) SetPosition(t, worldPos);
+    if (pointerDotMat && IsAlive(pointerDotMat)) SetMatColor(pointerDotMat, c);
+    else if (pointerDotRend) SetRendererColor(pointerDotRend, c);
+}
+
+void Menu::ApplyTheme(int idx) {
+    if (idx < 0 || idx >= THEME_COUNT) idx = 0;
+    themeIdx = idx;
+    themeAccent = kThemes[idx].a;
+    themeAccent2 = kThemes[idx].b;
+    if (uiCreated) {
+        RefreshColors(true);
+        uiDirtyText = true;
+    }
+}
+
+void Menu::ApplyUiStyle(int idx) {
+    if (idx < 0 || idx >= UI_STYLE_COUNT) idx = 0;
+    uiStyleIdx = idx;
+    int st = idx;
+    bool galaxy = IsGalaxyStyle(st);
+    bool rounded = StyleUsesRounded(st);
+    void* sprite = rounded ? GetRoundedSprite() : nullptr;
+    // Galaxy uses a big 18px-radius rounded look (ppu 0.78) for pills/cards. The other
+    // rounded styles keep the radii verified in v3.2: Rounded 1.0, Glass 0.90, Neon 0.85, Compact 1.15.
+    float ppu = st == 0 ? 0.78f : (st == 2 ? 1.0f : (st == 3 ? 0.90f : (st == 6 ? 0.85f : (st == 7 ? 1.15f : 1.0f))));
+    auto slice = [&](UiImage& im) {
+        if (rounded) SetImageSliced(im, sprite, ppu);
+        else SetImageSliced(im, nullptr, 0.f);
+    };
+    slice(glowBg);
+    slice(panelBg);
+    slice(sidebarBg);
+    slice(notifBg);
+    slice(brandBg);
+    slice(activeBg);
+    slice(descBg);
+    slice(sideInfoBg);
+    slice(pageThumbBg);
+    slice(prevBg);
+    slice(nextBg);
+    slice(closeBg);
+    for (int i = 0; i < MAX_CATS; i++) {
+        slice(catGlow[i]);
+        slice(catBg[i]);
+        if (catAccent[i].img) {
+            if (galaxy) SetImageSliced(catAccent[i], sprite, ppu);
+            else SetImageSliced(catAccent[i], nullptr, 0.f);
+        }
+    }
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        slice(itemGlow[i]);
+        slice(itemBg[i]);
+        slice(itemValBg[i]);
+        slice(itemFill[i]);
+        slice(itemThumb[i]);
+        if (itemAccent[i].img) {
+            if (galaxy) SetImageSliced(itemAccent[i], sprite, ppu);
+            else SetImageSliced(itemAccent[i], nullptr, 0.f);
+        }
+    }
+    if (topBar.rt) {
+        float topH = st == 5 ? 8.f : (st == 4 ? 2.f : (st == 7 ? 3.f : (st == 0 ? 3.f : 4.f)));
+        PositionUiImage(topBar, 138.f, 331.f, 856.f, topH);
+    }
+    if (sidebarBg.rt) {
+        PositionUiImage(sidebarBg, kSidebarCx, 0.f, kSidebarW, PANEL_H - 28.f);
+    }
+    if (sidebarAccent.rt) {
+        float sw = st == 5 ? 8.f : (st == 4 ? 2.f : (st == 3 ? 3.f : 4.f));
+        PositionUiImage(sidebarAccent, -578.f + sw * 0.5f, 0.f, sw, 720.f);
+    }
+    RefreshAsciiVisibility();
+    if (uiRootTr && IsAlive(uiRootTr)) ApplyUiScale();
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    if (uiCreated) {
+        RefreshLayout();
+        RefreshColors(true);
+        if (started) Notify(std::string("Menu Style: ") + kStyleNames[idx], 1.6f);
+    }
+    Log("ui style: %s (idx=%d rounded=%d galaxy=%d ascii=%d ppu=%.2f sprite=%p)", kStyleNames[idx], idx,
+        rounded ? 1 : 0, galaxy ? 1 : 0, (galaxy && asciiBgOn && asciiReady) ? 1 : 0, ppu, sprite);
+}
+
+Color Menu::Accent(float a) const { Color c = themeAccent; c.a = a; return c; }
+Color Menu::Accent2(float a) const { Color c = themeAccent2; c.a = a; return c; }
+
+// ---------------------------------------------------------------------------
+// Procedural UI sound effects (synthesized AudioClips, zero bundled assets)
+// ---------------------------------------------------------------------------
+static void SfxAddTone(std::vector<float>& buf, int sr, float start, float dur, float f0, float f1,
+                       float vol, float harm, float decay) {
+    int s0 = (int) (start * (float) sr);
+    int n = (int) (dur * (float) sr);
+    if (s0 < 0) s0 = 0;
+    if (s0 + n > (int) buf.size()) n = (int) buf.size() - s0;
+    if (n <= 0) return;
+    double phase = 0.0;
+    const double kTwoPi = 6.283185307179586;
+    for (int i = 0; i < n; i++) {
+        float u = (float) i / (float) n;
+        float t = (float) i / (float) sr;
+        float f = f0 + (f1 - f0) * u;
+        phase += kTwoPi * (double) f / (double) sr;
+        float env = std::pow(1.f - u, decay);
+        float att = std::min(1.f, t * 180.f);
+        float w = (float) std::sin(phase) + harm * (float) std::sin(phase * 2.0) +
+                  0.28f * harm * (float) std::sin(phase * 3.0);
+        buf[s0 + i] += vol * env * att * w;
+    }
+}
+
+static void SfxAddNoise(std::vector<float>& buf, int sr, float start, float dur, float vol, float decay,
+                        unsigned seed) {
+    int s0 = (int) (start * (float) sr);
+    int n = (int) (dur * (float) sr);
+    if (s0 < 0) s0 = 0;
+    if (s0 + n > (int) buf.size()) n = (int) buf.size() - s0;
+    if (n <= 0) return;
+    unsigned s = seed ? seed : 1u;
+    float lp = 0.f;
+    for (int i = 0; i < n; i++) {
+        s = s * 1664525u + 1013904223u;
+        float white = (float) ((s >> 8) & 0xFFFF) / 32768.f - 1.f;
+        lp += (white - lp) * 0.16f;
+        float u = (float) i / (float) n;
+        float env = std::pow(1.f - u, decay);
+        float att = std::min(1.f, (float) i / (float) sr * 220.f);
+        buf[s0 + i] += vol * env * att * lp * 2.2f;
+    }
+}
+
+void Menu::InitUiSounds() {
+    // The SFX object lives in the active scene. A scene unload destroys it, which used to leave
+    // stale managed pointers in uiSfxGo/uiSfxSource; IsAlive() on that reused GC memory could
+    // report true and then SetPitch/PlayOneShot crashed inside libunity (Kord). Keep the wrappers
+    // GC-rooted, persist the object with DontDestroyOnLoad, and rebuild cleanly if it ever dies.
+    if (uiSfxGo && !IsAlive(uiSfxGo)) {
+        if (UR::api.gchandle_free) {
+            if (uiSfxSourceHandle) UR::api.gchandle_free(uiSfxSourceHandle);
+            if (uiSfxGoHandle) UR::api.gchandle_free(uiSfxGoHandle);
+        }
+        uiSfxSourceHandle = 0;
+        uiSfxGoHandle = 0;
+        uiSfxSource = nullptr;
+        uiSfxGo = nullptr;
+        uiSoundOk = false;
+        uiSoundInitTried = false;
+    } else if (uiSfxSource && !IsAlive(uiSfxSource)) {
+        if (uiSfxGo && IsAlive(uiSfxGo)) Destroy(uiSfxGo);
+        if (UR::api.gchandle_free) {
+            if (uiSfxSourceHandle) UR::api.gchandle_free(uiSfxSourceHandle);
+            if (uiSfxGoHandle) UR::api.gchandle_free(uiSfxGoHandle);
+        }
+        uiSfxSourceHandle = 0;
+        uiSfxGoHandle = 0;
+        uiSfxSource = nullptr;
+        uiSfxGo = nullptr;
+        uiSoundOk = false;
+        uiSoundInitTried = false;
+    }
+    if (uiSoundOk && uiSfxSource && IsAlive(uiSfxSource)) return;
+    if (uiSoundInitTried) return;
+    uiSoundInitTried = true;
+    if (!cAudioSource || !cAudioClip || !AC_Create.valid() || !AC_SetData.valid() || !AS_PlayOneShot.valid()) {
+        Log("ui sfx unavailable (srcCls=%p clipCls=%p create=%d setData=%d oneShot=%d)",
+            cAudioSource, cAudioClip, AC_Create.valid() ? 1 : 0, AC_SetData.valid() ? 1 : 0,
+            AS_PlayOneShot.valid() ? 1 : 0);
+        return;
+    }
+    void* go = CreatePrimitive(3);
+    if (!go) { Log("ui sfx: CreatePrimitive failed"); return; }
+    if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_Sfx"));
+    void* col = GOGetComponent(go, cCollider);
+    if (col) Destroy(col);
+    void* rend = GOGetComponent(go, cRenderer);
+    if (rend) Destroy(rend);
+    void* src = AddComponent(go, cAudioSource);
+    if (!src) { Destroy(go); Log("ui sfx: AddComponent(AudioSource) failed"); return; }
+    if (Obj_DontDestroyOnLoad.valid()) CallS<void>(Obj_DontDestroyOnLoad, go);
+    if (AS_set_playOnAwake.valid()) CallI<void>(AS_set_playOnAwake, src, false);
+    if (AS_set_spatialBlend.valid()) CallI<void>(AS_set_spatialBlend, src, 0.f);
+    if (AS_set_loop.valid()) CallI<void>(AS_set_loop, src, false);
+    if (AS_set_volume.valid()) CallI<void>(AS_set_volume, src, 1.f);
+    if (AS_set_priority.valid()) CallI<void>(AS_set_priority, src, 0);
+    uiSfxGo = go;
+    uiSfxSource = src;
+    if (UR::api.gchandle_new) {
+        uiSfxGoHandle = UR::api.gchandle_new(go, true);
+        uiSfxSourceHandle = UR::api.gchandle_new(src, true);
+    }
+
+    const int sr = 44100;
+    static const float kDur[SFX_COUNT] = {
+        0.20f, 0.17f, 0.045f, 0.07f, 0.17f, 0.16f, 0.07f, 0.11f, 0.22f, 0.20f, 0.17f, 0.10f
+    };
+    int made = 0;
+    for (int c = 0; c < SFX_COUNT; c++) {
+        int n = (int) (kDur[c] * (float) sr);
+        std::vector<float> buf((size_t) n, 0.f);
+        switch (c) {
+            case SFX_OPEN:
+                SfxAddTone(buf, sr, 0.f, 0.19f, 420.f, 980.f, 0.34f, 0.25f, 1.7f);
+                SfxAddTone(buf, sr, 0.05f, 0.12f, 980.f, 1320.f, 0.18f, 0.2f, 1.9f);
+                break;
+            case SFX_CLOSE:
+                SfxAddTone(buf, sr, 0.f, 0.17f, 780.f, 320.f, 0.32f, 0.25f, 1.6f);
+                break;
+            case SFX_HOVER:
+                SfxAddTone(buf, sr, 0.f, 0.045f, 1500.f, 1700.f, 0.17f, 0.12f, 2.2f);
+                break;
+            case SFX_CLICK:
+                SfxAddTone(buf, sr, 0.f, 0.065f, 720.f, 520.f, 0.30f, 0.35f, 2.0f);
+                break;
+            case SFX_ON:
+                SfxAddTone(buf, sr, 0.f, 0.075f, 660.f, 680.f, 0.26f, 0.30f, 1.8f);
+                SfxAddTone(buf, sr, 0.055f, 0.11f, 990.f, 1180.f, 0.26f, 0.25f, 1.8f);
+                break;
+            case SFX_OFF:
+                SfxAddTone(buf, sr, 0.f, 0.075f, 880.f, 800.f, 0.26f, 0.25f, 1.8f);
+                SfxAddTone(buf, sr, 0.055f, 0.10f, 500.f, 300.f, 0.26f, 0.20f, 1.8f);
+                break;
+            case SFX_CYCLE:
+                SfxAddTone(buf, sr, 0.f, 0.07f, 1100.f, 1400.f, 0.26f, 0.25f, 1.9f);
+                break;
+            case SFX_PAGE:
+                SfxAddNoise(buf, sr, 0.f, 0.10f, 0.34f, 1.7f, 0x51u + (unsigned) tickCount);
+                SfxAddTone(buf, sr, 0.f, 0.08f, 520.f, 760.f, 0.18f, 0.18f, 2.1f);
+                break;
+            case SFX_THEME:
+                SfxAddTone(buf, sr, 0.00f, 0.06f, 523.f, 523.f, 0.24f, 0.3f, 2.0f);
+                SfxAddTone(buf, sr, 0.045f, 0.06f, 659.f, 659.f, 0.24f, 0.3f, 2.0f);
+                SfxAddTone(buf, sr, 0.09f, 0.06f, 784.f, 784.f, 0.24f, 0.3f, 2.0f);
+                SfxAddTone(buf, sr, 0.135f, 0.085f, 1046.f, 1046.f, 0.26f, 0.25f, 1.8f);
+                break;
+            case SFX_NOTIFY:
+                SfxAddTone(buf, sr, 0.f, 0.075f, 880.f, 880.f, 0.22f, 0.28f, 1.8f);
+                SfxAddTone(buf, sr, 0.07f, 0.125f, 1320.f, 1320.f, 0.24f, 0.22f, 1.7f);
+                break;
+            case SFX_ERROR:
+                SfxAddTone(buf, sr, 0.f, 0.17f, 185.f, 140.f, 0.30f, 0.55f, 1.3f);
+                break;
+            case SFX_ACTION:
+            default:
+                SfxAddTone(buf, sr, 0.f, 0.095f, 500.f, 1200.f, 0.28f, 0.22f, 1.9f);
+                SfxAddTone(buf, sr, 0.06f, 0.045f, 1400.f, 1600.f, 0.16f, 0.2f, 2.0f);
+                break;
+        }
+        for (float& v : buf) {
+            if (v > 0.92f) v = 0.92f;
+            if (v < -0.92f) v = -0.92f;
+        }
+        void* arr = NewFloatArray(buf);
+        if (!arr) continue;
+        char nm[32];
+        snprintf(nm, sizeof(nm), "ii_sfx_%d", c);
+        void* clip = CallS<void*>(AC_Create, NewStringRaw(nm), n, 1, sr, false);
+        if (!clip) continue;
+        bool ok = CallI<bool>(AC_SetData, clip, arr, 0);
+        if (!ok) { Log("ui sfx: SetData failed clip=%d", c); continue; }
+        if (api.gchandle_new) api.gchandle_new(clip, true);
+        uiSfxClips[c] = clip;
+        made++;
+    }
+    uiSoundOk = (made == SFX_COUNT);
+    Log("ui sfx init: clips=%d/%d src=%p go=%p ddol=%d rooted=%d/%u,%u", made, SFX_COUNT, src, go,
+        Obj_DontDestroyOnLoad.valid() ? 1 : 0, (uiSfxGoHandle && uiSfxSourceHandle) ? 1 : 0,
+        uiSfxGoHandle, uiSfxSourceHandle);
+}
+
+void Menu::PlayUiSound(int id, float vol) {
+    if (!uiSoundOn) return;
+    if (id < 0 || id >= SFX_COUNT) return;
+    if (!uiSoundOk || !uiSfxSource || !IsAlive(uiSfxSource)) {
+        InitUiSounds();
+        if (!uiSoundOk || !uiSfxSource || !IsAlive(uiSfxSource)) return;
+    }
+    void* clip = uiSfxClips[id];
+    if (!clip || !AS_PlayOneShot.valid()) return;
+    static const float kPitch[4] = {1.0f, 1.22f, 0.82f, 1.14f};
+    int pi = uiSoundPackIdx < 0 ? 0 : (uiSoundPackIdx > 3 ? 3 : uiSoundPackIdx);
+    if (AS_set_pitch.valid()) CallI<void>(AS_set_pitch, uiSfxSource, kPitch[pi]);
+    float sv = uiSoundVolume < 0.f ? 0.f : (uiSoundVolume > 1.f ? 1.f : uiSoundVolume);
+    float v = vol * sv;
+    if (v < 0.01f) return;
+    CallI<void>(AS_PlayOneShot, uiSfxSource, clip, v);
+}
+
+// ---------------------------------------------------------------------------
+// Soundboard: 12 synthesized UI-style clips played on a dedicated 2D source.
+// Clips and the source GameObject are GC-rooted and marked DontDestroyOnLoad,
+// with the same stale-object recovery as InitUiSounds (Kord scene unloads).
+// ---------------------------------------------------------------------------
+void Menu::InitSoundboard() {
+    if (sbGo && !IsAlive(sbGo)) {
+        if (api.gchandle_free) {
+            if (sbSourceHandle) SafeGcHandleFree(sbSourceHandle);
+            if (sbGoHandle) SafeGcHandleFree(sbGoHandle);
+        }
+        sbSourceHandle = sbGoHandle = 0;
+        sbSource = nullptr;
+        sbGo = nullptr;
+        sbOk = false;
+        sbInitTried = false;
+        sbLoopOn = false;
+    } else if (sbSource && !IsAlive(sbSource)) {
+        if (sbGo && IsAlive(sbGo)) Destroy(sbGo);
+        if (api.gchandle_free) {
+            if (sbSourceHandle) SafeGcHandleFree(sbSourceHandle);
+            if (sbGoHandle) SafeGcHandleFree(sbGoHandle);
+        }
+        sbSourceHandle = sbGoHandle = 0;
+        sbSource = nullptr;
+        sbGo = nullptr;
+        sbOk = false;
+        sbInitTried = false;
+        sbLoopOn = false;
+    }
+    if (sbOk && sbSource && IsAlive(sbSource)) return;
+    if (sbInitTried) return;
+    sbInitTried = true;
+    if (!cAudioSource || !cAudioClip || !AC_Create.valid() || !AC_SetData.valid() || !AS_PlayOneShot.valid()) {
+        Log("soundboard unavailable (srcCls=%p clipCls=%p create=%d setData=%d oneShot=%d)",
+            cAudioSource, cAudioClip, AC_Create.valid() ? 1 : 0, AC_SetData.valid() ? 1 : 0,
+            AS_PlayOneShot.valid() ? 1 : 0);
+        return;
+    }
+    void* go = CreatePrimitive(3);
+    if (!go) { Log("soundboard: CreatePrimitive failed"); return; }
+    if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_SfxBoard"));
+    void* col = GOGetComponent(go, cCollider);
+    if (col) Destroy(col);
+    void* rend = GOGetComponent(go, cRenderer);
+    if (rend) Destroy(rend);
+    void* src = AddComponent(go, cAudioSource);
+    if (!src) { Destroy(go); Log("soundboard: AddComponent(AudioSource) failed"); return; }
+    if (Obj_DontDestroyOnLoad.valid()) CallS<void>(Obj_DontDestroyOnLoad, go);
+    if (AS_set_playOnAwake.valid()) CallI<void>(AS_set_playOnAwake, src, false);
+    if (AS_set_spatialBlend.valid()) CallI<void>(AS_set_spatialBlend, src, 0.f);
+    if (AS_set_loop.valid()) CallI<void>(AS_set_loop, src, false);
+    if (AS_set_volume.valid()) CallI<void>(AS_set_volume, src, sbVolume < 0.f ? 0.f : (sbVolume > 1.f ? 1.f : sbVolume));
+    if (AS_set_priority.valid()) CallI<void>(AS_set_priority, src, 0);
+    sbGo = go;
+    sbSource = src;
+    if (api.gchandle_new) {
+        sbGoHandle = api.gchandle_new(go, true);
+        sbSourceHandle = api.gchandle_new(src, true);
+    }
+
+    const int sr = 44100;
+    static const char* kNames[SB_COUNT] = {
+        "sb_airhorn", "sb_bell", "sb_coin", "sb_laser", "sb_boing", "sb_alarm",
+        "sb_drum", "sb_chime", "sb_trombone", "sb_powerup", "sb_quack", "sb_fanfare"
+    };
+    static const float kDur[SB_COUNT] = {
+        0.85f, 0.80f, 0.32f, 0.30f, 0.55f, 0.65f, 0.35f, 0.95f, 0.95f, 0.50f, 0.42f, 0.90f
+    };
+    int made = 0;
+    for (int c = 0; c < SB_COUNT; c++) {
+        if (sbClips[c] && IsAlive(sbClips[c])) { made++; continue; }
+        if (sbClips[c] && !IsAlive(sbClips[c])) {
+            if (sbClipHandles[c]) SafeGcHandleFree(sbClipHandles[c]);
+            sbClipHandles[c] = 0;
+            sbClips[c] = nullptr;
+        }
+        int n = (int) (kDur[c] * (float) sr);
+        std::vector<float> buf((size_t) n, 0.f);
+        switch (c) {
+            case 0: // Airhorn
+                SfxAddTone(buf, sr, 0.f, 0.80f, 460.f, 425.f, 0.30f, 0.85f, 0.45f);
+                SfxAddTone(buf, sr, 0.f, 0.80f, 578.f, 540.f, 0.20f, 0.70f, 0.45f);
+                SfxAddTone(buf, sr, 0.f, 0.30f, 520.f, 660.f, 0.16f, 0.50f, 1.2f);
+                SfxAddNoise(buf, sr, 0.f, 0.08f, 0.14f, 1.5f, 0x71u);
+                break;
+            case 1: // Bell
+                SfxAddTone(buf, sr, 0.f, 0.80f, 1318.f, 1318.f, 0.26f, 0.40f, 3.0f);
+                SfxAddTone(buf, sr, 0.f, 0.55f, 1976.f, 1976.f, 0.15f, 0.20f, 3.5f);
+                SfxAddTone(buf, sr, 0.12f, 0.45f, 1318.f, 1318.f, 0.13f, 0.30f, 3.0f);
+                break;
+            case 2: // Coin
+                SfxAddTone(buf, sr, 0.f, 0.10f, 988.f, 988.f, 0.30f, 0.15f, 1.2f);
+                SfxAddTone(buf, sr, 0.07f, 0.24f, 1319.f, 1319.f, 0.30f, 0.15f, 2.2f);
+                break;
+            case 3: // Laser
+                SfxAddTone(buf, sr, 0.f, 0.28f, 1800.f, 220.f, 0.32f, 0.55f, 1.4f);
+                SfxAddTone(buf, sr, 0.f, 0.10f, 2400.f, 1200.f, 0.12f, 0.20f, 2.0f);
+                break;
+            case 4: // Boing
+                for (int k = 0; k < 4; k++) {
+                    float t0 = (float) k * 0.10f;
+                    float f0 = 420.f - (float) k * 55.f;
+                    SfxAddTone(buf, sr, t0, 0.24f, f0, f0 * 0.72f, 0.28f, 0.50f, 1.8f);
+                }
+                break;
+            case 5: // Alarm
+                for (int k = 0; k < 3; k++) {
+                    SfxAddTone(buf, sr, (float) k * 0.20f, 0.09f, 880.f, 880.f, 0.26f, 0.35f, 1.0f);
+                    SfxAddTone(buf, sr, (float) k * 0.20f + 0.09f, 0.09f, 660.f, 660.f, 0.26f, 0.35f, 1.0f);
+                }
+                break;
+            case 6: // Drum
+                SfxAddTone(buf, sr, 0.f, 0.30f, 140.f, 48.f, 0.45f, 0.35f, 2.3f);
+                SfxAddNoise(buf, sr, 0.f, 0.08f, 0.26f, 1.8f, 0x3C1Du);
+                break;
+            case 7: // Chime
+                {
+                    static const float f[] = {523.25f, 659.25f, 783.99f, 1046.5f};
+                    for (int k = 0; k < 4; k++)
+                        SfxAddTone(buf, sr, (float) k * 0.11f, 0.55f, f[k], f[k], 0.22f, 0.25f, 2.4f);
+                }
+                break;
+            case 8: // Trombone
+                {
+                    static const float f[] = {329.63f, 293.66f, 261.63f, 220.f, 174.61f};
+                    for (int k = 0; k < 5; k++)
+                        SfxAddTone(buf, sr, (float) k * 0.16f, 0.18f, f[k], f[k] * 0.96f, 0.25f, 0.75f, 0.8f);
+                    SfxAddTone(buf, sr, 0.80f, 0.13f, 155.56f, 116.54f, 0.22f, 0.70f, 0.9f);
+                }
+                break;
+            case 9: // Power Up
+                for (int k = 0; k < 6; k++) {
+                    float f0 = 320.f + (float) k * 150.f;
+                    SfxAddTone(buf, sr, (float) k * 0.07f, 0.09f, f0, f0 * 1.15f, 0.24f, 0.35f, 1.4f);
+                }
+                break;
+            case 10: // Quack
+                SfxAddTone(buf, sr, 0.f, 0.12f, 260.f, 520.f, 0.30f, 0.85f, 1.2f);
+                SfxAddTone(buf, sr, 0.11f, 0.22f, 520.f, 220.f, 0.28f, 0.85f, 1.6f);
+                SfxAddNoise(buf, sr, 0.f, 0.05f, 0.10f, 1.4f, 0x1234u);
+                break;
+            case 11: // Fanfare
+            default:
+                SfxAddTone(buf, sr, 0.00f, 0.16f, 392.00f, 392.00f, 0.22f, 0.45f, 0.9f);
+                SfxAddTone(buf, sr, 0.12f, 0.16f, 523.25f, 523.25f, 0.22f, 0.45f, 0.9f);
+                SfxAddTone(buf, sr, 0.24f, 0.16f, 659.25f, 659.25f, 0.22f, 0.45f, 0.9f);
+                SfxAddTone(buf, sr, 0.36f, 0.45f, 783.99f, 783.99f, 0.26f, 0.45f, 2.0f);
+                SfxAddTone(buf, sr, 0.36f, 0.45f, 1046.5f, 1046.5f, 0.14f, 0.30f, 2.0f);
+                break;
+        }
+        for (float& v : buf) {
+            if (v > 0.92f) v = 0.92f;
+            if (v < -0.92f) v = -0.92f;
+        }
+        void* arr = NewFloatArray(buf);
+        if (!arr) continue;
+        void* clip = CallS<void*>(AC_Create, NewStringRaw(kNames[c]), n, 1, sr, false);
+        if (!clip) continue;
+        if (!CallI<bool>(AC_SetData, clip, arr, 0)) { Log("soundboard: SetData failed clip=%d", c); continue; }
+        if (api.gchandle_new) sbClipHandles[c] = api.gchandle_new(clip, true);
+        sbClips[c] = clip;
+        made++;
+    }
+    sbOk = (made == SB_COUNT);
+    Log("soundboard init: clips=%d/%d src=%p go=%p ddol=%d rooted=%d/%u,%u",
+        made, SB_COUNT, src, go, Obj_DontDestroyOnLoad.valid() ? 1 : 0,
+        (sbGoHandle && sbSourceHandle) ? 1 : 0, sbGoHandle, sbSourceHandle);
+}
+
+void Menu::StopSoundboardLoop() {
+    if (sbSource && IsAlive(sbSource)) {
+        if (AS_Stop.valid()) CallI<void>(AS_Stop, sbSource);
+        if (AS_set_loop.valid()) CallI<void>(AS_set_loop, sbSource, false);
+    }
+    sbLoopOn = false;
+}
+
+void Menu::PlaySoundboard(int idx, float vol) {
+    if (idx < 0 || idx >= SB_COUNT) return;
+    if (!sbOk || !sbSource || !IsAlive(sbSource)) {
+        InitSoundboard();
+        if (!sbOk || !sbSource || !IsAlive(sbSource)) { Notify("Soundboard unavailable", 1.8f); return; }
+    }
+    void* clip = sbClips[idx];
+    if (!clip || !AS_PlayOneShot.valid()) return;
+    float sv = sbVolume < 0.f ? 0.f : (sbVolume > 1.f ? 1.f : sbVolume);
+    float v = vol < 0.f ? 0.f : (vol > 1.f ? 1.f : vol);
+    if (sv <= 0.001f || v <= 0.001f) return;
+    if (AS_set_volume.valid()) CallI<void>(AS_set_volume, sbSource, sv);
+    if (AS_set_pitch.valid()) CallI<void>(AS_set_pitch, sbSource, 1.f);
+    CallI<void>(AS_PlayOneShot, sbSource, clip, v);
+}
+
+int Menu::AnimIndexForSlot(int slot) const {
+    if (slot >= 0 && slot < MAX_CATS) return slot;
+    if (slot >= 100 && slot < 100 + ITEM_SLOTS) return MAX_CATS + (slot - 100);
+    if (slot == 200) return MAX_CATS + ITEM_SLOTS;
+    if (slot == 201) return MAX_CATS + ITEM_SLOTS + 1;
+    if (slot == 202) return MAX_CATS + ITEM_SLOTS + 2;
+    return -1;
+}
+
+void Menu::ResetAnimatedPositions() {
+    if (!uiCreated || !uiRoot) return;
+    int nCats = std::min((int) cats.size(), MAX_CATS);
+    int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
+    int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+    int st = uiStyleIdx;
+    float catH = StyleCatH(st), catAW = StyleCatAccentW(st);
+    float itemH = StyleItemH(st), itemAW = StyleItemAccentW(st);
+    auto scale1 = [](void* go) {
+        if (go && IsAlive(go)) if (void* t = GOTransform(go)) SetLocalScale(t, Vector3(1, 1, 1));
+    };
+
+    // ---- header / brand / chip / close / sidebar chrome
+    PositionUiImage(brandBg, -262.f, 362.f, 46.f, 46.f);
+    PositionUiText(brandT, -262.f, 362.f, 44.f, 40.f);
+    PositionUiText(headerT, -102.f, 372.f, 260.f, 28.f);
+    PositionUiText(headerSubT, -42.f, 346.f, 380.f, 20.f);
+    PositionUiImage(activeBg, 412.f, 362.f, 116.f, 30.f);
+    PositionUiText(activeT, 412.f, 362.f, 108.f, 26.f);
+    PositionUiImage(closeBg, 530.f, 362.f, 76.f, 34.f);
+    PositionUiText(closeT, 530.f, 362.f, 72.f, 32.f);
+    PositionUiImage(sideRule, -438.f, 338.f, 240.f, 2.f);
+    PositionUiText(catTitleT, -452.f, 356.f, 200.f, 22.f);
+    Rect sir = SideInfoRect();
+    PositionUiImage(sideInfoBg, sir.cx(), sir.cy(), sir.w(), sir.h());
+    PositionUiText(sideInfoT, -438.f, -315.f, 226.f, 92.f);
+    scale1(brandBg.go); scale1(activeBg.go); scale1(closeBg.go);
+    scale1(brandT.go); scale1(activeT.go); scale1(closeT.go);
+
+    // ---- category rail
+    for (int i = 0; i < nCats; i++) {
+        Rect r = CatRect(i);
+        PositionUiImage(catGlow[i], r.cx(), r.cy(), r.w() + 8.f, catH + 8.f);
+        PositionUiImage(catBg[i], r.cx(), r.cy(), r.w(), catH);
+        PositionUiImage(catAccent[i], r.x0 + 8.f + catAW * 0.5f, r.cy(), catAW, catH - 14.f);
+        PositionUiImage(catDot[i], r.x1 - 15.f, r.cy(), 7.f, 7.f);
+        PositionUiText(catNumT[i], r.x0 + 22.f, r.cy(), 26.f, 26.f);
+        PositionUiText(catT[i], r.cx() + 12.f, r.cy(), r.w() - 72.f, 28.f);
+        scale1(catGlow[i].go); scale1(catBg[i].go); scale1(catAccent[i].go);
+        scale1(catDot[i].go); scale1(catNumT[i].go); scale1(catT[i].go);
+    }
+
+    // ---- sub-tab strip
+    {
+        auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+        int nGroups = (int) gnames.size();
+        for (int g = 0; g < MAX_GROUPS; g++) {
+            uiGrpHoverT[g] = 0.f;
+            uiGrpPressT[g] = 0.f;
+            if (nGroups > 1 && g < nGroups) {
+                Rect gr = GroupTabRect(g, nGroups);
+                PositionUiImage(grpBg[g], gr.cx(), gr.cy(), gr.w(), kGrpH);
+                PositionUiImage(grpAccent[g], gr.cx(), gr.y0 + 2.f, gr.w(), 3.f);
+                PositionUiText(grpT[g], gr.cx(), gr.cy(), gr.w() - 8.f, kGrpH - 2.f);
+                scale1(grpBg[g].go); scale1(grpAccent[g].go); scale1(grpT[g].go);
+            }
+        }
+    }
+
+    // ---- mod rows + sliders
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        Rect r = ItemRect(i);
+        float valX = r.x1 - 14.f - kValPillW * 0.5f;
+        PositionUiImage(itemGlow[i], r.cx(), r.cy(), r.w() + 8.f, itemH + 8.f);
+        PositionUiImage(itemBg[i], r.cx(), r.cy(), r.w(), itemH);
+        PositionUiImage(itemAccent[i], r.x0 + 12.f + itemAW * 0.5f, r.cy(), itemAW, itemH - 16.f);
+        PositionUiText(itemT[i], r.cx() - 50.f, r.cy(), 668.f, itemH - 8.f);
+        PositionUiImage(itemValBg[i], valX, r.cy(), kValPillW, 26.f);
+        PositionUiText(itemValT[i], valX, r.cy(), kValPillW - 10.f, 24.f);
+        scale1(itemGlow[i].go); scale1(itemBg[i].go); scale1(itemAccent[i].go);
+        scale1(itemT[i].go); scale1(itemValBg[i].go); scale1(itemValT[i].go);
+        scale1(itemTrack[i].go); scale1(itemFill[i].go); scale1(itemThumb[i].go);
+        PositionSliderSlot(i, r.cx(), r.cy(), 1.f);
+    }
+
+    // ---- toast
+    Rect nr = NotifRect();
+    PositionUiImage(notifBg, nr.cx(), nr.cy(), nr.w(), nr.h());
+    PositionUiText(notifT, 138.f, 308.f, 830.f, 26.f);
+    scale1(notifBg.go);
+    scale1(notifT.go);
+
+    // ---- description card + footer
+    Rect dr = DescRect();
+    PositionUiImage(descBg, dr.cx(), dr.cy(), dr.w(), dr.h());
+    PositionUiImage(descAccent, dr.x0 + 12.f, dr.cy(), 4.f, dr.h() - 24.f);
+    PositionUiText(descTitleT, 134.f, -250.f, 760.f, 22.f);
+    PositionUiText(descT, 134.f, -296.f, 760.f, 64.f);
+    PositionUiText(footerT, 138.f, -366.f, 856.f, 22.f);
+
+    // ---- page nav + scrollbar
+    PositionUiText(pageT, 138.f, -196.f, 380.f, 36.f);
+    Rect pr = PrevRect(), nx = NextRect(), cr = CloseRect();
+    PositionUiImage(prevBg, pr.cx(), pr.cy(), pr.w(), pr.h());
+    PositionUiImage(nextBg, nx.cx(), nx.cy(), nx.w(), nx.h());
+    PositionUiText(prevT, pr.cx(), pr.cy(), pr.w() - 8.f, 38.f);
+    PositionUiText(nextT, nx.cx(), nx.cy(), nx.w() - 8.f, 38.f);
+    scale1(prevBg.go); scale1(nextBg.go); scale1(prevT.go); scale1(nextT.go);
+    PositionUiImage(pageTrackBg, 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 6.f, kScrollTopY - kScrollBotY);
+    {
+        float trackH = kScrollTopY - kScrollBotY;
+        float frac = pages > 1 ? (float) page / (float) (pages - 1) : 0.f;
+        float vis = std::max(1.f, (float) ITEM_SLOTS / (float) std::max(1, nMods));
+        float th = std::max(28.f, trackH * std::min(1.f, vis));
+        float cy = kScrollTopY - th * 0.5f - frac * (trackH - th);
+        PositionUiImage(pageThumbBg, 574.f, cy, 12.f, th);
+    }
+    scale1(pageThumbBg.go);
+
+    for (int i = 0; i < ITEM_SLOTS; i++) uiFlashT[i] = 0.f;
+    uiPageBounce = 0.f;
+}
+
+void Menu::AnimateUI(float rd) {
+    if (!uiCreated || !uiRoot) return;
+    if (rd > 0.1f) rd = 0.1f;
+    float sp = reduceMotion ? 0.f : animSpeed;
+    uiAccentPhase += rd * (0.35f + sp * 1.15f);
+    UpdateAsciiBackground(rd);
+
+    // ---- open / close spring
+    float kOpen = reduceMotion ? 1.f : 1.f - std::exp(-rd * 15.f * animSpeed);
+    uiOpenT += (uiOpenTarget - uiOpenT) * kOpen;
+    if (std::fabs(uiOpenT - uiOpenTarget) < 0.002f) uiOpenT = uiOpenTarget;
+
+    float t = std::max(0.f, std::min(1.f, uiOpenT));
+    float e;
+    if (reduceMotion) e = t;
+    else {
+        const float c1 = 1.70158f, c3 = c1 + 1.f;
+        float x = t - 1.f;
+        e = 1.f + c3 * x * x * x + c1 * x * x;
+    }
+    float sf = 0.86f + 0.14f * e;
+    if (uiRootTr && IsAlive(uiRootTr)) {
+        float s = uiBaseScale * sf;
+        SetLocalScale(uiRootTr, Vector3(s, s, s));
+    }
+    if (uiCanvasGroup) {
+        float al = reduceMotion ? t : std::min(1.f, t * 1.5f);
+        SetCanvasGroupAlpha(uiCanvasGroup, al);
+    }
+    static bool dbgSettleLogged = false;
+    if (uiOpenTarget <= 0.f) dbgSettleLogged = false;
+    if (open && !dbgSettleLogged && uiOpenT > 0.985f) {
+        dbgSettleLogged = true;
+        float cgA = (uiCanvasGroup && CG_get_alpha.valid()) ? CallI<float>(CG_get_alpha, uiCanvasGroup) : -1.f;
+        Vector3 rs = (uiRootTr && IsAlive(uiRootTr)) ? GetLocalScale(uiRootTr) : Vector3(0, 0, 0);
+        Log("anim settled: openT=%.3f opacity=%.2f baseScale=%.4f cg=%.3f panelA=%.2f rootScale=%.4f",
+            uiOpenT, uiOpacity, uiBaseScale, cgA, panelBg.color.a, rs.x);
+    }
+    if (uiOpenTarget <= 0.f && uiOpenT <= 0.02f) {
+        if (uiRoot && IsAlive(uiRoot)) SetActive(uiRoot, false);
+        wasOpen = false;
+        uiAnimActive = false;
+        uiHoverT[0] = 0.f;
+        return;
+    }
+    if (!open) return;
+
+    int nCats = std::min((int) cats.size(), MAX_CATS);
+    int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
+    auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+    int nGroups = (int) gnames.size();
+    float kH = reduceMotion ? 1.f : 1.f - std::exp(-rd * 19.f * animSpeed);
+    float kP = reduceMotion ? 1.f : std::exp(-rd * 9.5f * animSpeed);
+
+    for (int i = 0; i < MAX_CATS; i++) {
+        float target = (hoverSlot == i) ? 1.f : 0.f;
+        uiHoverT[i] += (target - uiHoverT[i]) * kH;
+        if (std::fabs(target - uiHoverT[i]) < 0.002f) uiHoverT[i] = target;
+    }
+    for (int g = 0; g < MAX_GROUPS; g++) {
+        float target = (nGroups > 1 && g < nGroups && hoverSlot == 300 + g) ? 1.f : 0.f;
+        uiGrpHoverT[g] += (target - uiGrpHoverT[g]) * kH;
+        if (std::fabs(target - uiGrpHoverT[g]) < 0.002f) uiGrpHoverT[g] = target;
+        uiGrpPressT[g] *= kP;
+        if (uiGrpPressT[g] < 0.008f) uiGrpPressT[g] = 0.f;
+    }
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        int ai = MAX_CATS + i;
+        float target = (hoverSlot == 100 + i && page * ITEM_SLOTS + i < nMods) ? 1.f : 0.f;
+        uiHoverT[ai] += (target - uiHoverT[ai]) * kH;
+        if (std::fabs(target - uiHoverT[ai]) < 0.002f) uiHoverT[ai] = target;
+    }
+    int bBase = MAX_CATS + ITEM_SLOTS;
+    for (int b = 0; b < 3; b++) {
+        int ai = bBase + b;
+        int slot = 200 + b;
+        float target = (hoverSlot == slot) ? 1.f : 0.f;
+        uiHoverT[ai] += (target - uiHoverT[ai]) * kH;
+        if (std::fabs(target - uiHoverT[ai]) < 0.002f) uiHoverT[ai] = target;
+    }
+    for (int i = 0; i < MAX_CATS + ITEM_SLOTS + 3; i++) {
+        uiPressT[i] *= kP;
+        if (uiPressT[i] < 0.008f) uiPressT[i] = 0.f;
+    }
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        uiFlashT[i] *= reduceMotion ? 0.f : std::exp(-rd * 4.2f * animSpeed);
+        if (uiFlashT[i] < 0.006f) uiFlashT[i] = 0.f;
+    }
+    uiPageBounce *= reduceMotion ? 0.f : std::exp(-rd * 7.5f * animSpeed);
+    if (uiPageBounce < 0.006f) uiPageBounce = 0.f;
+
+    // ---- page / category / toast timers
+    uiPageSlide *= reduceMotion ? 0.f : std::exp(-rd * 11.f * animSpeed);
+    if (uiPageSlide < 0.003f) uiPageSlide = 0.f;
+    uiCatPulse *= reduceMotion ? 0.f : std::exp(-rd * 9.f * animSpeed);
+    if (uiCatPulse < 0.008f) uiCatPulse = 0.f;
+    bool notifActive = pendingBind || (notifications && !notif.empty() && realNow < notifUntil);
+    float toastTarget = notifActive ? 1.f : 0.f;
+    float kT = reduceMotion ? 1.f : 1.f - std::exp(-rd * 14.f * animSpeed);
+    uiToastT += (toastTarget - uiToastT) * kT;
+    if (std::fabs(toastTarget - uiToastT) < 0.002f) uiToastT = toastTarget;
+
+    // ---- pointer pulse
+    if (pointerDotGo && IsAlive(pointerDotGo) && ActiveSelf(pointerDotGo)) {
+        void* pt = GOTransform(pointerDotGo);
+        if (pt) {
+            float ps = 0.022f * (1.f + (reduceMotion ? 0.f : 0.16f * std::sin(uiAccentPhase * 4.2f)));
+            SetLocalScale(pt, Vector3(ps, ps, ps));
+        }
+    }
+
+    bool anim = std::fabs(uiOpenT - uiOpenTarget) > 0.003f || uiPageSlide > 0.f || uiCatPulse > 0.f ||
+                std::fabs(uiToastT - toastTarget) > 0.003f || uiPageBounce > 0.f;
+    for (int i = 0; i < MAX_CATS + ITEM_SLOTS + 3; i++) {
+        if (uiHoverT[i] > 0.001f && uiHoverT[i] < 0.999f) anim = true;
+        if (uiPressT[i] > 0.f) anim = true;
+    }
+    for (int g = 0; g < MAX_GROUPS; g++) {
+        if (uiGrpHoverT[g] > 0.001f && uiGrpHoverT[g] < 0.999f) anim = true;
+        if (uiGrpPressT[g] > 0.f) anim = true;
+    }
+    for (int i = 0; i < ITEM_SLOTS; i++)
+        if (uiFlashT[i] > 0.f) anim = true;
+    if (!anim) {
+        if (uiAnimActive) {
+            ResetAnimatedPositions();
+            uiAnimActive = false;
+        }
+        return;
+    }
+    uiAnimActive = true;
+
+    auto easeOut = [](float x) {
+        if (x < 0.f) x = 0.f;
+        if (x > 1.f) x = 1.f;
+        return 1.f - (1.f - x) * (1.f - x);
+    };
+    auto setScale = [](void* go, float sc) {
+        if (go && IsAlive(go)) if (void* gt = GOTransform(go)) SetLocalScale(gt, Vector3(sc, sc, 1.f));
+    };
+
+    // ---- staggered open + page slide for category rail
+    float catH = StyleCatH(uiStyleIdx), catAW = StyleCatAccentW(uiStyleIdx);
+    float catDen = std::max(0.05f, 1.f - (float) (MAX_CATS - 1) * 0.022f);
+    for (int i = 0; i < nCats; i++) {
+        Rect r = CatRect(i);
+        float st = easeOut((uiOpenT - i * 0.022f) / catDen);
+        float ox = -(1.f - st) * 16.f;
+        float sc = 1.f + (i == catIndex ? 0.045f * uiCatPulse : 0.f);
+        PositionUiImage(catGlow[i], r.cx() + ox, r.cy(), r.w() + 8.f, catH + 8.f);
+        PositionUiImage(catBg[i], r.cx() + ox, r.cy(), r.w(), catH);
+        PositionUiImage(catAccent[i], r.x0 + 8.f + catAW * 0.5f + ox, r.cy(), catAW, catH - 14.f);
+        PositionUiImage(catDot[i], r.x1 - 15.f + ox, r.cy(), 7.f, 7.f);
+        PositionUiText(catNumT[i], r.x0 + 22.f + ox, r.cy(), 26.f, 26.f);
+        PositionUiText(catT[i], r.cx() + 12.f + ox, r.cy(), r.w() - 72.f, 28.f);
+        setScale(catGlow[i].go, sc);
+        setScale(catBg[i].go, sc);
+        setScale(catAccent[i].go, sc);
+        setScale(catDot[i].go, sc);
+        setScale(catNumT[i].go, sc);
+        setScale(catT[i].go, sc);
+    }
+
+    // ---- sub-tab strip hover / press feedback
+    if (nGroups > 1) {
+        for (int g = 0; g < nGroups && g < MAX_GROUPS; g++) {
+            Rect r = GroupTabRect(g, nGroups);
+            float h = uiGrpHoverT[g], p = uiGrpPressT[g];
+            float sc = 1.f + h * 0.035f - p * 0.06f;
+            float oy = h * 1.5f;
+            PositionUiImage(grpBg[g], r.cx(), r.cy() + oy, r.w(), kGrpH);
+            PositionUiImage(grpAccent[g], r.cx(), r.y0 + 2.f + oy, r.w(), 3.f);
+            PositionUiText(grpT[g], r.cx(), r.cy() + oy, r.w() - 8.f, kGrpH - 2.f);
+            setScale(grpBg[g].go, sc);
+            setScale(grpAccent[g].go, sc);
+            setScale(grpT[g].go, sc);
+        }
+    }
+
+    // ---- staggered open + page slide + hover/press pop for item rows
+    float itemH = StyleItemH(uiStyleIdx), itemAW = StyleItemAccentW(uiStyleIdx);
+    float itemDen = std::max(0.05f, 1.f - 7.f * 0.035f);
+    float slide = reduceMotion ? 0.f : uiPageDir * 82.f * uiPageSlide;
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
+        if (!mp) continue;
+        const Mod& m = *mp;
+        Rect r = ItemRect(i);
+        float st = easeOut((uiOpenT - i * 0.035f) / itemDen);
+        float oy = (1.f - st) * 20.f;
+        int ai = MAX_CATS + i;
+        float h = uiHoverT[ai], p = uiPressT[ai], f = uiFlashT[i];
+        float sc = 1.f + h * 0.012f - p * 0.022f + f * 0.055f;
+        bool active = (m.type == ModType::Toggle && m.enabled) || (m.type == ModType::Cycle && m.cycleIndex > 0);
+        float accentW = itemAW + f * (uiStyleIdx == 5 ? 10.f : 12.f) +
+                        (active ? 1.5f + 1.5f * (0.5f + 0.5f * std::sin(uiAccentPhase * 3.f)) : 0.f);
+        float x = r.cx() + slide;
+        float y = r.cy() - oy;
+        float valX = r.x1 - 14.f - kValPillW * 0.5f + slide;
+        PositionUiImage(itemGlow[i], x, y, r.w() + 8.f, itemH + 8.f);
+        PositionUiImage(itemBg[i], x, y, r.w(), itemH);
+        PositionUiImage(itemAccent[i], r.x0 + 12.f + accentW * 0.5f + slide, y, accentW, itemH - 16.f);
+        PositionUiText(itemT[i], x - 50.f, y, 668.f, itemH - 8.f);
+        PositionUiImage(itemValBg[i], valX, y, kValPillW, 26.f);
+        PositionUiText(itemValT[i], valX, y, kValPillW - 10.f, 24.f);
+        setScale(itemGlow[i].go, sc);
+        setScale(itemBg[i].go, sc);
+        setScale(itemAccent[i].go, sc);
+        setScale(itemT[i].go, sc);
+        setScale(itemValBg[i].go, sc);
+        setScale(itemValT[i].go, sc);
+        PositionSliderSlot(i, x, y, sc);
+    }
+
+    // ---- toast slide / pop
+    float toastOff = (1.f - uiToastT) * 12.f;
+    Rect nr = NotifRect();
+    PositionUiImage(notifBg, nr.cx(), nr.cy() + toastOff, nr.w(), nr.h());
+    PositionUiText(notifT, 138.f, 308.f + toastOff, 830.f, 26.f);
+    setScale(notifBg.go, 0.92f + 0.08f * uiToastT);
+    setScale(notifT.go, 0.94f + 0.06f * uiToastT);
+
+    // ---- bottom buttons: hover lift, press sink, page bounce
+    {
+        Rect br[3] = {PrevRect(), NextRect(), CloseRect()};
+        UiImage* bi[3] = {&prevBg, &nextBg, &closeBg};
+        UiText* bt[3] = {&prevT, &nextT, &closeT};
+        float bh[3] = {38.f, 38.f, 32.f};
+        float bpad[3] = {8.f, 8.f, 4.f};
+        float bounce = uiPageBounce > 0.f ? std::sin(uiPageBounce * 3.14159265f) * 9.f : 0.f;
+        for (int b = 0; b < 3; b++) {
+            int ai = bBase + b;
+            float h = uiHoverT[ai], p = uiPressT[ai];
+            float sc = 1.f + h * 0.05f - p * 0.085f;
+            float dx = 0.f;
+            if (b == 0) dx = -bounce;
+            else if (b == 1) dx = bounce;
+            float cx = br[b].cx() + dx, cy = br[b].cy();
+            PositionUiImage(*bi[b], cx, cy, br[b].w(), br[b].h());
+            PositionUiText(*bt[b], cx, cy, br[b].w() - bpad[b], bh[b]);
+            setScale(bi[b]->go, sc);
+            setScale(bt[b]->go, sc);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// In-menu robot voice keyboard (UGUI overlay on the menu panel)
+// ---------------------------------------------------------------------------
+void Menu::BuildKeyboardUI() {
+    kbKeys.clear();
+    if (!uiUseUGUI || !uiRootTr) return;
+
+    BuildUiImage(kbPanel, "IIUniKbPanel", 136.f, -41.f, 860.f, 654.f);
+    BuildUiImage(kbPreviewBg, "IIUniKbPreviewBg", 136.f, 236.f, 832.f, 58.f);
+    BuildUiText(kbPreviewT, "IIUniKbPreviewT", 136.f, 236.f, 800.f, 46.f, 19, 3, false);
+    if (kbPreviewT.text) {
+        if (Text_set_resizeTextForBestFit.valid()) CallI<void>(Text_set_resizeTextForBestFit, kbPreviewT.text, true);
+        if (Text_set_resizeTextMinSize.valid()) CallI<void>(Text_set_resizeTextMinSize, kbPreviewT.text, 11);
+        if (Text_set_resizeTextMaxSize.valid()) CallI<void>(Text_set_resizeTextMaxSize, kbPreviewT.text, 19);
+    }
+    BuildUiText(kbHintT, "IIUniKbHintT", 136.f, -272.f, 800.f, 28.f, 13, 4, false);
+
+    auto addKey = [&](float x0, float x1, float cy, const char* label, const char* out, int action, int fontSize) {
+        KbKey k;
+        k.rect = Rect{x0, cy - 37.f, x1, cy + 37.f};
+        if (out) k.out = out;
+        k.action = action;
+        BuildUiImage(k.bg, "IIUniKbKey", k.rect.cx(), k.rect.cy(), k.rect.w(), k.rect.h());
+        BuildUiText(k.label, "IIUniKbKeyT", k.rect.cx(), k.rect.cy(), std::max(24.f, k.rect.w() - 10.f), 64.f,
+                    fontSize, 4, true);
+        SetUiTextString(k.label, label);
+        if (k.label.text && (k.rect.w() > 100.f || fontSize <= 15)) {
+            if (Text_set_resizeTextForBestFit.valid()) CallI<void>(Text_set_resizeTextForBestFit, k.label.text, true);
+            if (Text_set_resizeTextMinSize.valid()) CallI<void>(Text_set_resizeTextMinSize, k.label.text, 10);
+            if (Text_set_resizeTextMaxSize.valid()) CallI<void>(Text_set_resizeTextMaxSize, k.label.text, fontSize);
+        }
+        kbKeys.push_back(k);
+    };
+
+    const char* r1[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
+    for (int c = 0; c < 10; c++) {
+        float x0 = -280.f + (float) c * 84.f;
+        addKey(x0, x0 + 76.f, 160.f, r1[c], r1[c], 0, 22);
+    }
+    const char* r2[] = {"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"};
+    const char* r2o[] = {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"};
+    for (int c = 0; c < 10; c++) {
+        float x0 = -280.f + (float) c * 84.f;
+        addKey(x0, x0 + 76.f, 72.f, r2[c], r2o[c], 0, 22);
+    }
+    const char* r3[] = {"A", "S", "D", "F", "G", "H", "J", "K", "L"};
+    const char* r3o[] = {"a", "s", "d", "f", "g", "h", "j", "k", "l"};
+    for (int c = 0; c < 9; c++) {
+        float x0 = -238.f + (float) c * 84.f;
+        addKey(x0, x0 + 76.f, -16.f, r3[c], r3o[c], 0, 22);
+    }
+    const char* r4[] = {"Z", "X", "C", "V", "B", "N", "M", ",", ".", "?"};
+    const char* r4o[] = {"z", "x", "c", "v", "b", "n", "m", ",", ".", "?"};
+    for (int c = 0; c < 10; c++) {
+        float x0 = -280.f + (float) c * 84.f;
+        addKey(x0, x0 + 76.f, -104.f, r4[c], r4o[c], 0, 22);
+    }
+    addKey(-280.f, -36.f, -196.f, "SPACE", " ", 0, 15);
+    addKey(-28.f, 132.f, -196.f, "BACKSPACE", nullptr, 2, 14);
+    addKey(140.f, 216.f, -196.f, "CLEAR", nullptr, 3, 14);
+    addKey(224.f, 384.f, -196.f, "CANCEL", nullptr, 4, 15);
+    addKey(392.f, 552.f, -196.f, "DONE", nullptr, 5, 17);
+
+    kbHoverT.assign(kbKeys.size(), 0.f);
+    kbPressT.assign(kbKeys.size(), 0.f);
+    SetGoActive(kbPanel.go, false);
+    SetGoActive(kbPreviewBg.go, false);
+    SetGoActive(kbPreviewT.go, false);
+    SetGoActive(kbHintT.go, false);
+    for (auto& k : kbKeys) {
+        SetGoActive(k.bg.go, false);
+        SetGoActive(k.label.go, false);
+    }
+}
+
+void Menu::HideNormalContentForKeyboard() {
+    if (!uiCreated) return;
+    for (int i = 0; i < ITEM_SLOTS; i++) {
+        SetGoActive(itemGlow[i].go, false);
+        SetGoActive(itemBg[i].go, false);
+        SetGoActive(itemTrack[i].go, false);
+        SetGoActive(itemFill[i].go, false);
+        SetGoActive(itemThumb[i].go, false);
+        SetGoActive(itemAccent[i].go, false);
+        SetGoActive(itemValBg[i].go, false);
+        SetGoActive(itemT[i].go, false);
+        SetGoActive(itemValT[i].go, false);
+    }
+    SetGoActive(descBg.go, false);
+    SetGoActive(descAccent.go, false);
+    SetGoActive(descTitleT.go, false);
+    SetGoActive(descT.go, false);
+    SetGoActive(footerT.go, false);
+    SetGoActive(pageT.go, false);
+    SetGoActive(prevBg.go, false);
+    SetGoActive(nextBg.go, false);
+    SetGoActive(prevT.go, false);
+    SetGoActive(nextT.go, false);
+    SetGoActive(closeBg.go, false);
+    SetGoActive(closeT.go, false);
+    SetGoActive(pageTrackBg.go, false);
+    SetGoActive(pageThumbBg.go, false);
+    for (int g = 0; g < MAX_GROUPS; g++) {
+        SetGoActive(grpBg[g].go, false);
+        SetGoActive(grpAccent[g].go, false);
+        SetGoActive(grpT[g].go, false);
+    }
+}
+
+void Menu::SetKeyboardUiVisible(bool on) {
+    if (kbUiShown == on) return;
+    if (on) {
+        if (!uiCreated || !uiRoot) return;
+        if (kbKeys.empty()) BuildKeyboardUI();
+        if (kbKeys.empty()) return;
+        kbUiShown = true;
+        kbHover = -1;
+        kbLastHover = -2;
+        hoverSlot = -1;
+        dragSliderSlot = -1;
+        kbHoverT.assign(kbKeys.size(), 0.f);
+        kbPressT.assign(kbKeys.size(), 0.f);
+        HideNormalContentForKeyboard();
+        SetUiImageColor(kbPanel, Color(0.030f, 0.040f, 0.075f, 0.985f), true);
+        SetUiImageColor(kbPreviewBg, Color(0.050f, 0.070f, 0.130f, 0.98f), true);
+        SetUiTextColor(kbPreviewT, Color(0.92f, 0.97f, 1.f, 1.f), true);
+        SetUiTextColor(kbHintT, Color(0.62f, 0.72f, 0.88f, 1.f), true);
+        SetGoActive(kbPanel.go, true);
+        SetGoActive(kbPreviewBg.go, true);
+        SetGoActive(kbPreviewT.go, true);
+        SetGoActive(kbHintT.go, true);
+        for (auto& k : kbKeys) {
+            SetGoActive(k.bg.go, true);
+            SetGoActive(k.label.go, true);
+        }
+        uiDirtyText = true;
+        RefreshKeyboard(0.f);
+    } else {
+        kbUiShown = false;
+        kbHover = -1;
+        kbLastHover = -2;
+        SetGoActive(kbPanel.go, false);
+        SetGoActive(kbPreviewBg.go, false);
+        SetGoActive(kbPreviewT.go, false);
+        SetGoActive(kbHintT.go, false);
+        for (auto& k : kbKeys) {
+            SetGoActive(k.bg.go, false);
+            SetGoActive(k.label.go, false);
+            if (void* tr = GOTransform(k.bg.go)) SetLocalScale(tr, Vector3(1.f, 1.f, 1.f));
+            if (void* tr = GOTransform(k.label.go)) SetLocalScale(tr, Vector3(1.f, 1.f, 1.f));
+        }
+        kbHoverT.clear();
+        kbPressT.clear();
+        if (uiCreated) {
+            RefreshLayout();
+            uiDirtyText = true;
+        }
+    }
+}
+
+int Menu::HitTestKeyboard(float px, float py) const {
+    for (int i = (int) kbKeys.size() - 1; i >= 0; i--) {
+        if (kbKeys[(size_t) i].rect.contains(px, py)) return i;
+    }
+    return -1;
+}
+
+void Menu::RefreshKeyboard(float rd) {
+    if (!kbUiShown || !uiCreated || kbKeys.empty()) return;
+    Color acc = Accent(1.f);
+    SetUiImageColor(kbPanel, Color(0.030f, 0.040f, 0.075f, 0.985f));
+    SetUiImageColor(kbPreviewBg, Color(0.050f, 0.070f, 0.130f, 0.98f));
+
+    std::string typed = SB::TypedTtsText();
+    std::string pv;
+    if (typed.empty()) {
+        pv = "Robot Voice Text: point at keys and pull Trigger to type...";
+    } else {
+        std::string shown = typed;
+        if (shown.size() > 72) shown = "..." + shown.substr(shown.size() - 68);
+        pv = shown + "_";
+    }
+    SetUiTextString(kbPreviewT, pv);
+    char hint[256];
+    snprintf(hint, sizeof(hint),
+             "Robot Voice  |  %zu / %d chars  |  Trigger types  |  DONE saves  |  CANCEL restores",
+             typed.size(), SB::TtsMaxChars());
+    SetUiTextString(kbHintT, hint);
+
+    float kH = rd > 0.f ? 1.f - std::exp(-rd * 18.f) : 1.f;
+    float kP = rd > 0.f ? std::exp(-rd * 10.f) : 0.f;
+    for (size_t i = 0; i < kbKeys.size(); i++) {
+        KbKey& k = kbKeys[i];
+        float target = (kbHover == (int) i) ? 1.f : 0.f;
+        if (i < kbHoverT.size()) kbHoverT[i] += (target - kbHoverT[i]) * kH;
+        if (i < kbPressT.size()) {
+            if (rd > 0.f) kbPressT[i] *= kP;
+            if (kbPressT[i] < 0.01f) kbPressT[i] = 0.f;
+        }
+        float h = i < kbHoverT.size() ? kbHoverT[i] : 0.f;
+        float p = i < kbPressT.size() ? kbPressT[i] : 0.f;
+        Color base, hov, tcol(1.f, 1.f, 1.f, 1.f);
+        if (k.action == 4) {
+            base = Color(0.44f, 0.10f, 0.14f, 0.99f);
+            hov = Color(0.78f, 0.20f, 0.26f, 1.f);
+            tcol = Color(1.f, 0.94f, 0.94f, 1.f);
+        } else if (k.action == 5) {
+            base = Color(0.075f, 0.46f, 0.28f, 0.99f);
+            hov = Color(0.16f, 0.76f, 0.48f, 1.f);
+            tcol = Color(0.96f, 1.f, 0.98f, 1.f);
+        } else if (k.action == 3) {
+            base = Color(0.36f, 0.27f, 0.11f, 0.99f);
+            hov = Color(0.62f, 0.47f, 0.19f, 1.f);
+            tcol = Color(1.f, 0.97f, 0.88f, 1.f);
+        } else if (k.action == 2) {
+            base = Color(0.17f, 0.20f, 0.34f, 0.99f);
+            hov = Color(0.30f, 0.42f, 0.68f, 1.f);
+        } else {
+            base = Color(0.15f, 0.19f, 0.33f, 0.99f);
+            hov = ColLerp(Color(0.26f, 0.46f, 0.82f, 1.f), acc, 0.16f);
+        }
+        Color c = ColLerp(base, hov, h);
+        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.55f), p * 0.65f);
+        c.a = 1.f;
+        SetUiImageColor(k.bg, c);
+        Color tc = ColLerp(tcol, Color(1.f, 1.f, 1.f, 1.f), h * 0.35f);
+        tc.a = 1.f;
+        SetUiTextColor(k.label, tc);
+        float sc = 1.f + h * 0.045f - p * 0.06f;
+        if (void* tr = GOTransform(k.bg.go)) SetLocalScale(tr, Vector3(sc, sc, 1.f));
+        if (void* tr = GOTransform(k.label.go)) SetLocalScale(tr, Vector3(sc, sc, 1.f));
+    }
+}
+
+void Menu::HandleKeyboardPointer() {
+    kbHover = -1;
+    bool inside = false;
+    bool hitPlane = false;
+    Vector3 px{};
+    if (input.hasRay && uiRootTr) {
+        hitPlane = MenuPointerLocal(px, inside);
+        if (inside) kbHover = HitTestKeyboard(px.x, px.y);
+    }
+    Vector3 dotPos{};
+    Color dotCol = Color(1.f, 0.72f, 0.42f, 1.f);
+    if (hitPlane) {
+        dotPos = TransformPoint(uiRootTr, Vector3(px.x, px.y, kPointerPlaneZ));
+        if (inside) dotCol = kbHover >= 0 ? Accent(1.f) : Color(0.72f, 0.80f, 0.96f, 1.f);
+    }
+    if (input.xrActive) {
+        if (hitPlane) {
+            UpdatePointerDot(dotPos, true, dotCol);
+            UpdatePointerLine(input.ray.origin, dotPos, true, dotCol);
+        } else {
+            UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+            UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        }
+    } else {
+        UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+    }
+    if (input.xrActive && kbHover != kbLastHover) {
+        if (kbHover >= 0 && realNow - sfxLastHoverAt > 0.04f) {
+            PlayUiSound(SFX_HOVER, 0.65f);
+            sfxLastHoverAt = realNow;
+        }
+        kbLastHover = kbHover;
+    }
+    if (input.clickEdge) {
+        input.clickEdge = false;
+        if (kbHover >= 0 && kbHover < (int) kbKeys.size()) {
+            KbKey& k = kbKeys[(size_t) kbHover];
+            if ((size_t) kbHover < kbPressT.size()) kbPressT[(size_t) kbHover] = 1.f;
+            Haptic(0.32f, 0.025f);
+            if (k.action == 0) {
+                PlayUiSound(SFX_CLICK, 0.62f);
+                SB::TtsTypingAppend(k.out);
+                uiDirtyText = true;
+            } else if (k.action == 1) {
+                PlayUiSound(SFX_CLICK, 0.62f);
+                SB::TtsTypingAppend(" ");
+                uiDirtyText = true;
+            } else if (k.action == 2) {
+                PlayUiSound(SFX_CLICK, 0.52f);
+                SB::TtsTypingBackspace();
+                uiDirtyText = true;
+            } else if (k.action == 3) {
+                PlayUiSound(SFX_CYCLE, 0.6f);
+                SB::TtsTypingClear();
+                uiDirtyText = true;
+            } else if (k.action == 4) {
+                PlayUiSound(SFX_OFF, 0.8f);
+                kbHover = -1;
+                SB::CloseTtsKeyboard(false);
+                uiDirtyText = true;
+            } else if (k.action == 5) {
+                PlayUiSound(SFX_ON, 0.85f);
+                kbHover = -1;
+                SB::CloseTtsKeyboard(true);
+                uiDirtyText = true;
+            }
+        }
+    }
+}
+
+void Menu::HandleMenuPointer() {
+    hoverSlot = -1;
+    if (!open || !uiRoot) {
+        UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        dragSliderSlot = -1;
+        return;
+    }
+    if (SB::TtsKeyboardOpen() && !kbKeys.empty()) {
+        HandleKeyboardPointer();
+        return;
+    }
+
+    // ---- quick navigation: R-Stick pages, L-Stick categories, keyboard on desktop
+    if (dragSliderSlot < 0) {
+        int nCatsNav = std::min((int) cats.size(), MAX_CATS);
+        if (input.xrActive) {
+            int dir = input.rightStick.y < -0.55f ? 1 : (input.rightStick.y > 0.55f ? -1 : 0);
+            if (dir != 0) {
+                if (navPageDir != dir) {
+                    navPageDir = dir;
+                    int before = page;
+                    SetPage(page + dir, dir);
+                    navPageRepeatAt = realNow + 0.34f;
+                    if (page != before) uiPageBounce = 1.f;
+                } else if (realNow >= navPageRepeatAt) {
+                    navPageRepeatAt = realNow + 0.17f;
+                    int before = page;
+                    SetPage(page + dir, dir);
+                    if (page != before) uiPageBounce = 1.f;
+                }
+            } else {
+                navPageDir = 0;
+                navPageRepeatAt = 0.f;
+            }
+            int cdir = input.leftStick.x > 0.55f ? 1 : (input.leftStick.x < -0.55f ? -1 : 0);
+            if (cdir != 0) {
+                if (navCatDir != cdir) {
+                    navCatDir = cdir;
+                    if (nCatsNav > 0) SetCategory((catIndex + cdir + nCatsNav) % nCatsNav);
+                    navCatRepeatAt = realNow + 0.38f;
+                } else if (realNow >= navCatRepeatAt) {
+                    navCatRepeatAt = realNow + 0.20f;
+                    if (nCatsNav > 0) SetCategory((catIndex + cdir + nCatsNav) % nCatsNav);
+                }
+            } else {
+                navCatDir = 0;
+                navCatRepeatAt = 0.f;
+            }
+        } else {
+            navPageDir = 0;
+            navCatDir = 0;
+            auto keyDown = [](int code) {
+                bool b = false;
+                return InputKey(code, Input_GetKeyDown, b) && b;
+            };
+            bool nextPage = keyDown(281) || keyDown(274);   // PageDown / DownArrow
+            bool prevPage = keyDown(280) || keyDown(273);   // PageUp / UpArrow
+            bool nextCat = keyDown(275) || keyDown(9);      // RightArrow / Tab
+            bool prevCat = keyDown(276);                    // LeftArrow
+            if (nextPage) { int before = page; SetPage(page + 1, 1); if (page != before) uiPageBounce = 1.f; }
+            else if (prevPage) { int before = page; SetPage(page - 1, -1); if (page != before) uiPageBounce = 1.f; }
+            else if (nextCat) { if (nCatsNav > 0) SetCategory((catIndex + 1) % nCatsNav); }
+            else if (prevCat) { if (nCatsNav > 0) SetCategory((catIndex - 1 + nCatsNav) % nCatsNav); }
+        }
+    }
+
+    bool inside = false;
+    bool hitPlane = false;
+    Vector3 px{};
+    Vector3 dotPos{};
+    Color dotCol = Color(1.f, 0.55f, 0.3f, 1.f);
+    if (input.hasRay && uiRootTr) {
+        hitPlane = MenuPointerLocal(px, inside);
+        if (inside) {
+            int newHover = HitTestUI(px.x, px.y);
+            if (newHover != hoverSlot) {
+                hoverSlot = newHover;
+                uiDirtyText = true;
+            }
+        }
+        if (hitPlane) {
+            dotPos = TransformPoint(uiRootTr, Vector3(px.x, px.y, kPointerPlaneZ));
+            if (inside) dotCol = Accent(1.f);
+        }
+    }
+    if (input.xrActive) {
+        if (hitPlane) {
+            UpdatePointerDot(dotPos, true, dotCol);
+            UpdatePointerLine(input.ray.origin, dotPos, true, dotCol);
+        } else {
+            UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+            UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        }
+    } else {
+        UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+    }
+    if (input.xrActive && dragSliderSlot < 0) {
+        if (hoverSlot != sfxLastHoverSlot) {
+            if (hoverSlot >= 0 && realNow - sfxLastHoverAt > 0.045f) {
+                PlayUiSound(SFX_HOVER, 0.75f);
+                sfxLastHoverAt = realNow;
+            }
+            sfxLastHoverSlot = hoverSlot;
+        }
+    } else if (input.xrActive && dragSliderSlot >= 0) {
+        sfxLastHoverSlot = hoverSlot;
+    }
+
+    // ---- scrollbar drag: press & hold on the track, move up/down to scrub pages
+    if (dragSliderSlot == 203) {
+        int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
+        int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+        if (pages <= 1) {
+            dragSliderSlot = -1;
+        } else {
+            if (!input.clickHeld) {
+                input.clickEdge = false;
+                dragSliderSlot = -1;
+                if (hitPlane) ScrubPageFromY(px.y, true);
+                else {
+                    PlayUiSound(SFX_PAGE);
+                    Notify("Page " + std::to_string(page + 1) + " / " + std::to_string(pages), 1.2f);
+                }
+            } else if (hitPlane) {
+                ScrubPageFromY(px.y, false);
+            }
+            return;
+        }
+    }
+
+    // ---- slider drag: press & hold on a slider row, move pointer along it
+    if (dragSliderSlot >= 100 && dragSliderSlot < 100 + ITEM_SLOTS && !cats.empty()) {
+        int i = dragSliderSlot - 100;
+        Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
+        if (!mp || mp->type != ModType::Slider) {
+            dragSliderSlot = -1;
+        } else {
+            Mod& m = *mp;
+            if (hitPlane) {
+                Rect r = ItemRect(i);
+                float left = RowSliderLeft(r), right = RowSliderRight(r);
+                float t = (px.x - left) / std::max(1.f, right - left);
+                t = std::max(0.f, std::min(1.f, t));
+                float before = m.sliderVal;
+                SetSliderValue(m, m.sliderMin + t * (m.sliderMax - m.sliderMin), false);
+                if (std::fabs(m.sliderVal - before) > 1e-6f) {
+                    if (i >= 0 && i < ITEM_SLOTS) {
+                        uiFlashT[i] = std::max(uiFlashT[i], 0.55f);
+                        uiPressT[MAX_CATS + i] = std::max(uiPressT[MAX_CATS + i], 0.5f);
+                    }
+                    if (realNow - sfxLastHoverAt > 0.055f) {
+                        PlayUiSound(SFX_HOVER, 0.5f);
+                        sfxLastHoverAt = realNow;
+                    }
+                }
+            }
+            if (!input.clickHeld) {
+                input.clickEdge = false;
+                dragSliderSlot = -1;
+                PlayUiSound(SFX_CYCLE, 0.8f);
+                Haptic(0.35f, 0.03f);
+                Notify(ModLabel(m), 1.3f);
+            } else if (i >= 0 && i < ITEM_SLOTS) {
+                uiPressT[MAX_CATS + i] = std::max(uiPressT[MAX_CATS + i], 0.45f);
+            }
+            return;
+        }
+    }
+
+    if (input.clickEdge) {
+        input.clickEdge = false;
+        if (hoverSlot >= 100 && hoverSlot < 100 + ITEM_SLOTS && !cats.empty()) {
+            int i = hoverSlot - 100;
+            Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
+            if (mp && mp->type == ModType::Slider) {
+                Mod& m = *mp;
+                if (hitPlane) {
+                    dragSliderSlot = hoverSlot;
+                    Rect r = ItemRect(i);
+                    float left = RowSliderLeft(r), right = RowSliderRight(r);
+                    float t = (px.x - left) / std::max(1.f, right - left);
+                    t = std::max(0.f, std::min(1.f, t));
+                    float before = m.sliderVal;
+                    SetSliderValue(m, m.sliderMin + t * (m.sliderMax - m.sliderMin), false);
+                    uiPressT[MAX_CATS + i] = 1.f;
+                    uiFlashT[i] = 1.f;
+                    uiAnimActive = true;
+                    if (realNow - sfxLastHoverAt > 0.03f) {
+                        PlayUiSound(SFX_CLICK, 0.72f);
+                        sfxLastHoverAt = realNow;
+                    }
+                    Haptic(0.35f, 0.03f);
+                    if (std::fabs(m.sliderVal - before) > 1e-6f) uiDirtyText = true;
+                }
+                return;
+            }
+        }
+        if (hoverSlot == 203 && !cats.empty()) {
+            int nMods = VisibleModCount(catIndex);
+            int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+            if (pages > 1) {
+                float trackH = kScrollTopY - kScrollBotY;
+                float vis = std::max(1.f, (float) ITEM_SLOTS / (float) std::max(1, nMods));
+                float th = std::max(28.f, trackH * std::min(1.f, vis));
+                float frac = (float) page / (float) (pages - 1);
+                float thumbCy = kScrollTopY - th * 0.5f - frac * (trackH - th);
+                dragSliderSlot = 203;
+                if (hitPlane && std::fabs(px.y - thumbCy) <= th * 0.5f + 8.f) {
+                    pageBarDragOffset = px.y - thumbCy;
+                } else {
+                    pageBarDragOffset = 0.f;
+                    if (hitPlane) ScrubPageFromY(px.y, false);
+                }
+                PlayUiSound(SFX_CLICK, 0.7f);
+                if (uiHaptics) Haptic(0.3f, 0.03f);
+            }
+            return;
+        }
+        if (hoverSlot >= 0) {
+            HandleSlotClick(hoverSlot);
+            Haptic(0.45f, 0.05f);
+        }
+    }
+}
+
+} // namespace UM

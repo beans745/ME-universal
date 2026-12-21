@@ -1,0 +1,2087 @@
+﻿#include "UniversalMenu.hpp"
+#include <unordered_set>
+
+namespace UM {
+
+static Color DistColor(float d) {
+    float t = std::max(0.f, std::min(1.f, d / 90.f));
+    return Color(0.15f + 0.85f * t, 1.f - 0.72f * t, 0.25f + 0.1f * t, 1.f);
+}
+
+// ---------------------------------------------------------------------------
+// Net prefab scanner: finds every active networked prefab component in the
+// scene (PhotonView, with Unity.Netcode NetworkObject as a fallback), pins the
+// wrappers between scans, and draws through-wall markers + tracers. Purely
+// client-side: it never spawns or mutates networked objects.
+// ---------------------------------------------------------------------------
+struct NetPrefabTarget {
+    void* view = nullptr;
+    GcHandle viewHandle = 0;
+    void* go = nullptr;
+    GcHandle goHandle = 0;
+    Vector3 center{};
+    float dist = 0.f;
+    int viewId = 0;
+    bool mine = false;
+    std::string name;
+};
+
+static constexpr int kNetPrefabMaxTargets = 96;
+static std::vector<NetPrefabTarget> gNetPrefabs;
+static bool gNetScanOn = false;
+static float gNetScanNext = 0.f;
+static void* gNetViewCls = nullptr;
+static MethodRef gNetGetViewId, gNetGetIsMine;
+static int gNetLastViews = -1;
+static int gNetLastMarked = -1;
+static int gNetNoClassLogs = 0;
+
+// Network spawner state (PhotonNetwork.Instantiate / InstantiateRoomObject / InstantiateSceneObject).
+static std::vector<std::string> gNetSpawnNames;
+static int gNetSpawnIdx = 0;
+static std::vector<void*> gNetSpawned;
+
+static void ClearNetPrefabs() {
+    for (auto& t : gNetPrefabs) {
+        if (t.viewHandle) SafeGcHandleFree(t.viewHandle);
+        if (t.goHandle) SafeGcHandleFree(t.goHandle);
+    }
+    gNetPrefabs.clear();
+}
+
+static void* ResolveNetViewClass() {
+    if (gNetViewCls) return gNetViewCls;
+    void* cls = FindClass("Photon.Pun", "PhotonView");
+    if (!cls) cls = FindClass("", "PhotonView");
+    if (!cls) cls = FindClassAnywhere("PhotonView");
+    if (!cls) cls = FindClass("Unity.Netcode", "NetworkObject");
+    if (!cls) cls = FindClassAnywhere("NetworkObject");
+    if (!cls) return nullptr;
+    gNetViewCls = cls;
+    gNetGetViewId = FindMethod(cls, "get_ViewID", {}, false);
+    if (!gNetGetViewId.valid()) gNetGetViewId = FindMethod(cls, "get_viewID", {}, false);
+    if (!gNetGetViewId.valid()) gNetGetViewId = FindMethod(cls, "get_NetworkObjectId", {}, false);
+    gNetGetIsMine = FindMethod(cls, "get_IsMine", {}, false);
+    if (!gNetGetIsMine.valid()) gNetGetIsMine = FindMethod(cls, "get_IsOwner", {}, false);
+    if (!gNetGetIsMine.valid()) gNetGetIsMine = FindMethod(cls, "get_HasAuthority", {}, false);
+    const char* cn = (api.class_get_name) ? api.class_get_name(cls) : nullptr;
+    const char* nsn = (api.class_get_namespace) ? api.class_get_namespace(cls) : nullptr;
+    Log("net prefab scanner: class=%s ns=%s viewId=%d mine=%d",
+        cn ? cn : "?", nsn ? nsn : "", gNetGetViewId.valid() ? 1 : 0, gNetGetIsMine.valid() ? 1 : 0);
+    return cls;
+}
+
+static Color NetPrefabColor(size_t idx, bool mine, float alpha) {
+    static const Color pal[6] = {
+            Color(0.20f, 0.95f, 1.00f), Color(1.00f, 0.55f, 0.12f),
+            Color(1.00f, 0.30f, 0.85f), Color(0.55f, 1.00f, 0.30f),
+            Color(0.65f, 0.55f, 1.00f), Color(1.00f, 0.90f, 0.20f)
+    };
+    Color c = mine ? Color(0.20f, 1.00f, 0.55f) : pal[idx % 6];
+    c.a = alpha;
+    return c;
+}
+
+static void ScanNetPrefabs(Menu& menu, float now) {
+    ClearNetPrefabs();
+    gNetScanNext = now + 0.5f;
+    void* cls = ResolveNetViewClass();
+    if (!cls) {
+        gNetScanNext = now + 2.f;
+        if (gNetNoClassLogs++ < 2)
+            Log("net prefab scanner: PhotonView / NetworkObject class not found");
+        return;
+    }
+    std::vector<void*> views = FindObjectsOfType(cls);
+    Vector3 camPos = (menu.camT && IsAlive(menu.camT)) ? GetPosition(menu.camT) : menu.PlayerPos();
+    float range = menu.espRange > 1.f ? menu.espRange : 90.f;
+    std::unordered_set<void*> seen;
+    std::vector<NetPrefabTarget> found;
+    found.reserve(std::min<size_t>(views.size(), (size_t) kNetPrefabMaxTargets * 2));
+    int skippedInactive = 0, skippedRange = 0, skippedBad = 0;
+    for (void* pv : views) {
+        if (!pv || !IsAlive(pv)) { skippedBad++; continue; }
+        void* go = CompGameObject(pv);
+        if (!go || !IsAlive(go) || !ActiveSelf(go)) { skippedInactive++; continue; }
+        if (!seen.insert(go).second) continue;
+        std::string nm = NameOf(go);
+        if (nm.rfind("IIUni_", 0) == 0) continue;
+        void* tr = CompTransform(pv);
+        if (!tr || !IsAlive(tr)) tr = GOTransform(go);
+        if (!tr || !IsAlive(tr)) { skippedBad++; continue; }
+        Vector3 pos = GetPosition(tr);
+        if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) {
+            skippedBad++;
+            continue;
+        }
+        float dist = Distance(pos, camPos);
+        if (dist > range) { skippedRange++; continue; }
+        NetPrefabTarget t;
+        t.view = pv;
+        t.go = go;
+        t.center = pos;
+        t.dist = dist;
+        t.name = nm.empty() ? std::string("NetPrefab") : nm;
+        if (gNetGetViewId.valid()) t.viewId = CallI<int>(gNetGetViewId, pv);
+        else t.viewId = GetInstInt(pv, cls, "viewIdField", 0);
+        if (gNetGetIsMine.valid()) t.mine = CallI<bool>(gNetGetIsMine, pv);
+        t.viewHandle = api.gchandle_new ? api.gchandle_new(pv, true) : 0;
+        t.goHandle = api.gchandle_new ? api.gchandle_new(go, true) : 0;
+        found.push_back(std::move(t));
+        if (found.size() >= (size_t) kNetPrefabMaxTargets * 4) break;
+    }
+    std::sort(found.begin(), found.end(), [](const NetPrefabTarget& a, const NetPrefabTarget& b) {
+        return a.dist < b.dist;
+    });
+    if ((int) found.size() > kNetPrefabMaxTargets) {
+        for (size_t i = kNetPrefabMaxTargets; i < found.size(); i++) {
+            if (found[i].viewHandle) SafeGcHandleFree(found[i].viewHandle);
+            if (found[i].goHandle) SafeGcHandleFree(found[i].goHandle);
+        }
+        found.resize(kNetPrefabMaxTargets);
+    }
+    gNetPrefabs = std::move(found);
+    int marked = (int) gNetPrefabs.size();
+    int viewsN = (int) views.size();
+    if (viewsN != gNetLastViews || marked != gNetLastMarked) {
+        gNetLastViews = viewsN;
+        gNetLastMarked = marked;
+        Log("net prefab scan: views=%d marked=%d inactive=%d out_of_range=%d bad=%d range=%.0f",
+            viewsN, marked, skippedInactive, skippedRange, skippedBad, range);
+    }
+}
+
+void* Menu::EnsureMarker(int idx) {
+    if (idx < 0) return nullptr;
+    while ((int) markerPool.size() <= idx) {
+        markerPool.push_back(nullptr);
+        markerMat.push_back(nullptr);
+        markerActive.push_back(0);
+        markerHandles.push_back(0);
+        markerMatHandles.push_back(0);
+    }
+    if (markerPool[idx] && !IsAlive(markerPool[idx])) {
+        SafeGcHandleFree(markerHandles[idx]);
+        SafeGcHandleFree(markerMatHandles[idx]);
+        markerPool[idx] = nullptr;
+        markerMat[idx] = nullptr;
+        markerActive[idx] = 0;
+        markerHandles[idx] = 0;
+        markerMatHandles[idx] = 0;
+    }
+    if (!markerPool[idx]) {
+        void* go = CreatePrimitive(0); // Sphere
+        if (!go) return nullptr;
+        if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_EspMarker"));
+        void* col = GOGetComponent(go, cCollider);
+        if (col) Destroy(col);
+        void* rend = GOGetComponent(go, cRenderer);
+        if (rend) {
+            void* mat = CreateChamMaterial();
+            if (mat) {
+                SetMatColor(mat, Color(1, 1, 1, 1));
+                if (Rend_set_sharedMaterial.valid()) CallI<void>(Rend_set_sharedMaterial, rend, mat);
+                else SetRendererColor(rend, Color(1, 1, 1, 1));
+                markerMat[idx] = mat;
+            } else {
+                markerMat[idx] = AssignOverlayMaterial(rend, Color(1, 1, 1, 1));
+            }
+        }
+        if (markerMat[idx] && api.gchandle_new)
+            markerMatHandles[idx] = api.gchandle_new(markerMat[idx], true);
+        SetActive(go, false);
+        markerPool[idx] = go;
+        if (api.gchandle_new) markerHandles[idx] = api.gchandle_new(go, true);
+        markerActive[idx] = 0;
+    }
+    return markerPool[idx];
+}
+
+Menu::LineObj* Menu::EnsureLine(int idx) {
+    if (idx < 0) return nullptr;
+    while ((int) linePool.size() <= idx) {
+        linePool.push_back({});
+        lineActive.push_back(0);
+    }
+    LineObj& e = linePool[idx];
+    if ((e.go && !IsAlive(e.go)) || (e.lr && !IsAlive(e.lr))) {
+        SafeGcHandleFree(e.goHandle);
+        SafeGcHandleFree(e.lrHandle);
+        SafeGcHandleFree(e.matHandle);
+        e = {};
+        lineActive[idx] = 0;
+    }
+    if (!e.go) {
+        // Use the through-wall cham shader when available so tracers stay visible
+        // behind geometry; otherwise use the proven URP Unlit / overlay material.
+        void* mat = CreateTracerMaterial();
+        bool tw = ChamMaterialThroughWall();
+        if (!mat) return nullptr;
+        void* go = CreatePrimitive(0);
+        if (!go) return nullptr;
+        if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_Tracer"));
+        void* col = GOGetComponent(go, cCollider);
+        if (col) Destroy(col);
+        void* rend = GOGetComponent(go, cRenderer);
+        if (rend) Destroy(rend);
+        void* lr = AddComponent(go, cLineRenderer);
+        if (!lr) { Destroy(go); return nullptr; }
+        CallI<void>(LR_set_useWorldSpace, lr, true);
+        CallI<void>(LR_set_positionCount, lr, 2);
+        CallI<void>(LR_set_startWidth, lr, 0.02f);
+        CallI<void>(LR_set_endWidth, lr, 0.02f);
+        CallI<void>(LR_set_material, lr, mat);
+        SetActive(go, false);
+        e = {go, lr, mat, tw};
+        if (api.gchandle_new) {
+            e.goHandle = api.gchandle_new(go, true);
+            e.lrHandle = api.gchandle_new(lr, true);
+            e.matHandle = api.gchandle_new(mat, true);
+        }
+        lineActive[idx] = 0;
+    }
+    return &linePool[idx];
+}
+
+void Menu::SetMarker(int idx, Vector3 pos, float scale, Color c) {
+    void* go = EnsureMarker(idx);
+    if (!go) return;
+    if (idx >= (int) markerActive.size()) return;
+    if (!markerActive[idx]) {
+        SetActive(go, true);
+        markerActive[idx] = 1;
+    }
+    void* t = GOTransform(go);
+    if (t) {
+        SetPosition(t, pos);
+        SetLocalScale(t, Vector3(scale, scale, scale));
+    }
+    if (idx < (int) markerMat.size() && markerMat[idx] && IsAlive(markerMat[idx])) {
+        SetMatColor(markerMat[idx], c);
+    } else {
+        void* rend = GOGetComponent(go, cRenderer);
+        if (rend) SetRendererColor(rend, c);
+    }
+}
+
+void Menu::HideMarker(int idx) {
+    if (idx < 0 || idx >= (int) markerPool.size()) return;
+    if (markerActive[idx]) {
+        if (IsAlive(markerPool[idx])) SetActive(markerPool[idx], false);
+        markerActive[idx] = 0;
+    }
+}
+
+void Menu::SetLine(int idx, Vector3 a, Vector3 b, Color c) {
+    LineObj* line = EnsureLine(idx);
+    if (!line) return;
+    if (!lineActive[idx]) {
+        SetActive(line->go, true);
+        lineActive[idx] = 1;
+    }
+    CallI<void>(LR_set_positionCount, line->lr, 2);
+    CallI<void>(LR_SetPosition, line->lr, 0, a);
+    CallI<void>(LR_SetPosition, line->lr, 1, b);
+    if (line->throughWall) {
+        // Cham shader multiplies vertex color by _Color: keep vertex color white
+        // and tint through _Color, preserving the tracers' alpha.
+        CallI<void>(LR_set_startColor, line->lr, Color(1.f, 1.f, 1.f, c.a));
+        CallI<void>(LR_set_endColor, line->lr, Color(1.f, 1.f, 1.f, c.a));
+        if (line->mat && IsAlive(line->mat)) SetMatColor(line->mat, c);
+    } else {
+        CallI<void>(LR_set_startColor, line->lr, c);
+        CallI<void>(LR_set_endColor, line->lr, c);
+        if (line->mat && IsAlive(line->mat)) SetMatColor(line->mat, c);
+    }
+    float lw = tracerWidth > 0.002f ? tracerWidth : 0.02f;
+    if (LR_set_startWidth.valid()) CallI<void>(LR_set_startWidth, line->lr, lw);
+    if (LR_set_endWidth.valid()) CallI<void>(LR_set_endWidth, line->lr, lw);
+}
+
+void Menu::HideLine(int idx) {
+    if (idx < 0 || idx >= (int) linePool.size()) return;
+    if (lineActive[idx]) {
+        if (IsAlive(linePool[idx].go)) SetActive(linePool[idx].go, false);
+        lineActive[idx] = 0;
+    }
+}
+
+void Menu::CleanupOverlayPools() {
+    for (int i = 0; i < (int) markerPool.size(); i++) HideMarker(i);
+    for (int i = 0; i < (int) linePool.size(); i++) HideLine(i);
+    RestoreEspChams();
+    ClearNetPrefabs();
+    gNetScanNext = 0.f;
+    gNetLastViews = gNetLastMarked = -1;
+    espTargets.clear();
+    espScanAt = 0.f;
+    espChamState = -1;
+    espChamLastRemote = -1;
+}
+
+Color Menu::EspColorFor(int bucket, float dist, float alpha) {
+    static const Color pal[8] = {
+            Color(1.00f, 0.18f, 0.18f), Color(1.00f, 0.55f, 0.10f), Color(1.00f, 0.92f, 0.18f),
+            Color(0.30f, 1.00f, 0.32f), Color(0.20f, 0.95f, 1.00f), Color(0.30f, 0.55f, 1.00f),
+            Color(0.75f, 0.35f, 1.00f), Color(1.00f, 0.35f, 0.78f)
+    };
+    Color c;
+    if (espColorMode == 1) {
+        c = pal[bucket & 7];
+    } else if (espColorMode == 2) {
+        c = HSVToRGB(espRainbowPhase + (float) (bucket & 7) * 0.125f, 0.9f, 1.f);
+    } else {
+        c = DistColor(dist);
+    }
+    c.a = alpha;
+    return c;
+}
+
+// Pinned GC handles for cached cham Material[] arrays, keyed like espChamArrayCache.
+// File-local so the Menu layout (and its DWARF offsets) stays unchanged.
+static std::unordered_map<long long, GcHandle> gEspChamArrayHandles;
+static void ClearEspChamArrayCache(std::unordered_map<long long, void*>& cache) {
+    for (auto& kv : gEspChamArrayHandles) SafeGcHandleFree(kv.second);
+    gEspChamArrayHandles.clear();
+    cache.clear();
+}
+
+void Menu::EnsureChamMaterials() {
+    void* wantShader = GetChamShader();
+    bool ok = !espChamMats.empty() && wantShader && espChamShaderUsed == wantShader;
+    if (ok) {
+        for (void* m : espChamMats) {
+            if (!m || !IsAlive(m)) { ok = false; break; }
+        }
+    }
+    if (ok) return;
+    static float nextRetry = 0.f;
+    if (espChamMats.empty() && nextRetry > 0.f && realNow < nextRetry) return;
+    if (!espChamMats.empty()) {
+        // Shader changed (e.g. fallback -> through-wall after gameplay shaders loaded):
+        // drop old buckets and force every tracked renderer to be reassigned.
+        espChamMats.clear();
+        ClearEspChamArrayCache(espChamArrayCache);
+        for (auto& s : espSavedMats) { s.lastBucket = -1; s.lastCount = -1; }
+    }
+    espChamShaderUsed = wantShader;
+    for (int i = 0; i < 8; i++) {
+        void* m = CreateChamMaterial();
+        if (!m) break;
+        espChamMats.push_back(m);
+    }
+    if (!espChamMats.empty()) espChamProbeLogged = false;
+    if (!espChamProbeLogged && !espChamMats.empty()) {
+        espChamProbeLogged = true;
+        LogChamMaterialProbe(espChamMats[0], "esp");
+        Log("esp chams: %zu bucket materials (shader='%s' throughWall=%d)",
+            espChamMats.size(), ChamShaderNameRef().c_str(), ChamMaterialThroughWall() ? 1 : 0);
+    }
+    if (espChamMats.empty()) {
+        nextRetry = realNow + 2.f;
+        Log("esp chams: material creation failed (retrying in 2s)");
+    }
+}
+
+void* Menu::GetChamArray(int bucket, int count) {
+    if (count <= 0 || espChamMats.empty()) return nullptr;
+    if (bucket < 0) bucket = 0;
+    bucket %= (int) espChamMats.size();
+    long long key = ((long long) bucket << 20) | (long long) count;
+    auto it = espChamArrayCache.find(key);
+    // Cached arrays are plain Il2CppArray (Material[]), not UnityEngine.Object; they are
+    // pinned with a gchandle, so never run them through Object.op_Equality/IsAlive.
+    if (it != espChamArrayCache.end() && it->second) return it->second;
+    void* arr = api.array_new ? api.array_new(cMaterial, (size_t) count) : nullptr;
+    if (!arr) return nullptr;
+    void** data = ArrayData(arr);
+    for (int i = 0; i < count; i++) data[i] = espChamMats[bucket];
+    GcHandle handle = api.gchandle_new ? api.gchandle_new(arr, true) : 0;
+    espChamArrayCache[key] = arr;
+    gEspChamArrayHandles[key] = handle;
+    return arr;
+}
+
+void Menu::RestoreEspChams() {
+    for (auto& s : espSavedMats) {
+        // origArr is a managed Material[] (not a UnityEngine.Object): never call IsAlive on it.
+        // The gchandle keeps it pinned until after the restore call.
+        if (s.rend && s.origArr && IsAlive(s.rend) && Rend_set_sharedMaterials.valid()) {
+            CallI<void>(Rend_set_sharedMaterials, s.rend, s.origArr);
+        }
+        if (s.origHandle && api.gchandle_free) SafeGcHandleFree(s.origHandle);
+        if (s.rendHandle) SafeGcHandleFree(s.rendHandle);
+    }
+    espSavedMats.clear();
+    ClearEspChamArrayCache(espChamArrayCache);
+    for (auto& t : espPlayers) {
+        if (t.rigHandle) SafeGcHandleFree(t.rigHandle);
+        if (t.rootGoHandle) SafeGcHandleFree(t.rootGoHandle);
+        for (GcHandle h : t.rendHandles) if (h) SafeGcHandleFree(h);
+    }
+    espPlayers.clear();
+    // Do NOT reset espNextScan here: ScanEspTargets() calls this and then sets the
+    // next scan time. Resetting it caused a full rescan + material swap every frame.
+}
+
+void Menu::ScanEspTargets(float now) {
+    // Renderer/GameObject wrappers from the previous scan are pinned with GC handles;
+    // release them before rebuilding so collected wrappers can never be dereferenced.
+    for (auto& t : espPlayers) {
+        if (t.rigHandle) SafeGcHandleFree(t.rigHandle);
+        if (t.rootGoHandle) SafeGcHandleFree(t.rootGoHandle);
+        for (GcHandle h : t.rendHandles) if (h) SafeGcHandleFree(h);
+    }
+    espPlayers.clear();
+    espNextScan = now + 0.35f;
+    if (!cRenderer) return;
+    if ((isGt && !gtRigCls) || (isAc && !acNetPlayerCls)) ScanAc();
+    if (isTdib && (!tdibRigCls || !tdibPvpCls || !tdibMgrCls)) {
+        if (realNow >= nextTdibScan) ScanTdib();
+    }
+    if (isDumb && (!dumbNpcCls || !dumbAvatarCls)) {
+        if (realNow >= nextDumbScan) ScanDumb();
+    }
+    if (isKord && realNow >= nextKordScan) ScanKord();
+    void* localRig = isGt ? GtLocalRig() : (isFg ? FgRig() :
+                     (isTdib ? TdibLocalRig() : (isDumb ? DumbPlayer() :
+                     (isKord ? (void*) KordLocalAvatar() :
+                     (isGeneric && playerGO && IsAlive(playerGO) ? GOTransform(playerGO) : nullptr)))));
+    if (isAc) localRig = AcLocalNetPlayer();
+    Vector3 camPos = (camT && IsAlive(camT)) ? GetPosition(camT) : PlayerPos();
+    float range = espRange > 1.f ? espRange : 90.f;
+    auto isLocal = [&](void* rig) -> bool {
+        if (!rig) return false;
+        if (rig == localRig) return true;
+        if (isAc) return AcNetIsLocal(rig);
+        if (isGt && gtRigCls) {
+            if (GetInstBool(rig, gtRigCls, "isOfflineVRRig", false)) return true;
+            if (GetInstBool(rig, gtRigCls, "isMyPlayer", false)) return true;
+        }
+        if (isFg && fgRigCls) {
+            if (GetInstBool(rig, fgRigCls, "isLocalRig", false)) return true;
+        }
+        if (isTdib) {
+            if (tdibRigCls && GetInstBool(rig, tdibRigCls, "isLocalPlayer", false)) return true;
+            void* mgr = TdibManager();
+            if (mgr && tdibMgrCls) {
+                void* lp = GetInstObject(mgr, tdibMgrCls, "LocalPlayer");
+                if (lp && lp == rig) return true;
+            }
+        }
+        if (isDumb) {
+            void* dp = DumbPlayer();
+            if (dp && rig == dp) return true;
+            void* go = CompGameObject(rig);
+            if (go) {
+                std::string nm = NameOf(go);
+                if (nm.find("Player Body") != std::string::npos ||
+                    nm.find("Offline Avatar") != std::string::npos) return true;
+            }
+        }
+        if (isKord) {
+            // Svyaz.RealtimeAvatar local flags: <bwp> true, <bwo> (LocalPlayer) non-null,
+            // or manager <bwt> pointing at this avatar. Only apply to actual avatar components.
+            void* klass = *reinterpret_cast<void**>(rig);
+            bool isAvatar = kordAvatarCls &&
+                            (klass == kordAvatarCls ||
+                             (api.class_is_assignable_from && api.class_is_assignable_from(kordAvatarCls, klass)));
+            if (isAvatar) {
+                if (rig == localRig) return true;
+                if (GetInstBool(rig, kordAvatarCls, "<bwp>k__BackingField", false)) return true;
+                void* lp = GetInstObject(rig, kordAvatarCls, "<bwo>k__BackingField");
+                if (lp && IsAlive(lp)) return true;
+                void* mgr = KordAvatarManager();
+                if (mgr && kordAvatarMgrCls &&
+                    GetInstObject(mgr, kordAvatarMgrCls, "<bwt>k__BackingField") == rig) return true;
+            }
+        }
+        if (isGeneric) {
+            void* g = CompGameObject(rig);
+            if (g) {
+                if (playerGO && IsAlive(playerGO)) {
+                    void* t = GOTransform(g);
+                    for (int d = 0; t && d < 16; d++) {
+                        if (CompGameObject(t) == playerGO) return true;
+                        t = GetParent(t);
+                    }
+                }
+                std::string low = NameOf(g);
+                for (char& ch : low) if (ch >= 'A' && ch <= 'Z') ch = (char) (ch - 'A' + 'a');
+                if (low.rfind("iiuni_", 0) == 0) return true;
+                if (low.find("localplayer") != std::string::npos ||
+                    low.find("local player") != std::string::npos ||
+                    low.find("localrig") != std::string::npos ||
+                    low.find("local rig") != std::string::npos ||
+                    low.find("myplayer") != std::string::npos ||
+                    low.find("offline avatar") != std::string::npos ||
+                    low.find("player body") != std::string::npos) return true;
+            }
+        }
+        return false;
+    };
+    struct RigCand { void* rig = nullptr; bool local = false; };
+    std::vector<RigCand> cands;
+    auto pushCand = [&](void* rig) {
+        if (!rig || !IsAlive(rig)) return;
+        for (auto& c : cands) if (c.rig == rig) return;
+        cands.push_back({rig, isLocal(rig)});
+    };
+    if (isGt && gtRigCls) {
+        for (void* rig : FindObjectsOfType(gtRigCls)) pushCand(rig);
+    } else if (isFg && fgRigCls) {
+        for (void* rig : FindObjectsOfType(fgRigCls)) pushCand(rig);
+    } else if (isAc && acNetPlayerCls) {
+        for (void* np : FindObjectsOfType(acNetPlayerCls)) pushCand(np);
+    } else if (isTdib) {
+        // Prefer the networked PhotonVRPlayer avatar roots; fall back to ApeHandRig
+        // components when the Photon player class is unavailable.
+        if (tdibPvpCls) {
+            for (void* pvp : FindObjectsOfType(tdibPvpCls)) pushCand(pvp);
+        }
+        if (cands.empty() && tdibRigCls) {
+            for (void* rig : FindObjectsOfType(tdibRigCls)) pushCand(rig);
+        }
+    } else if (isDumb) {
+        // GorillaNPC covers Capuchins / NPC bodies; NetAvatar covers networked players.
+        if (dumbNpcCls) {
+            for (void* npc : FindObjectsOfType(dumbNpcCls)) pushCand(npc);
+        }
+        if (dumbAvatarCls) {
+            for (void* av : FindObjectsOfType(dumbAvatarCls)) pushCand(av);
+        }
+    } else if (isKord) {
+        // Svyaz.RealtimeAvatar covers remote/local players; active Lurkers are also
+        // highlighted as hostile targets (non-local so remotes never get skipped).
+        if (kordAvatarCls) {
+            for (void* av : FindObjectsOfType(kordAvatarCls)) pushCand(av);
+        }
+        if (kordLurkerCls) {
+            for (void* lk : FindObjectsOfType(kordLurkerCls)) {
+                if (!lk || !IsAlive(lk)) continue;
+                void* lgo = CompGameObject(lk);
+                if (lgo && ActiveSelf(lgo)) pushCand(lk);
+            }
+        }
+    }
+    // Fetch the scene's renderers once per scan; GetComponentsInChildren falls back to a
+    // full scene scan per root on Unity 6 (no Type overload), which is O(rigs * renderers).
+    std::vector<void*> allRends = cRenderer ? FindObjectsOfType(cRenderer) : std::vector<void*>{};
+    if (isGeneric) {
+        // Generic Unity IL2CPP fallback: no known player/avatar component. Discover
+        // candidate character roots heuristically from the scene renderer list.
+        auto lowerOf = [](std::string s) {
+            for (char& ch : s) if (ch >= 'A' && ch <= 'Z') ch = (char) (ch - 'A' + 'a');
+            return s;
+        };
+        auto hasAny = [](const std::string& s, std::initializer_list<const char*> keys) {
+            for (const char* k : keys) if (s.find(k) != std::string::npos) return true;
+            return false;
+        };
+        auto isCharName = [&](const std::string& s) {
+            return hasAny(s, {"player", "character", "avatar", "humanoid", "enemy", "npc",
+                              "monster", "creature", "remote", "target", "agent", "gorilla",
+                              "soldier", "zombie", "guard", "citizen", "person", "goon",
+                              "bot", "rig"});
+        };
+        void* camGo = camT ? CompGameObject(camT) : nullptr;
+        auto isExcluded = [&](void* go) -> bool {
+            if (!go || !IsAlive(go)) return true;
+            if (playerGO && go == playerGO) return true;
+            if (camGo && go == camGo) return true;
+            std::string low = lowerOf(NameOf(go));
+            if (low.rfind("iiuni_", 0) == 0) return true;
+            if (hasAny(low, {"camera", "canvas", "hud", "ui_", "ui ", "uicanvas"})) return true;
+            if (camGo && cTransform) {
+                void* t = GOTransform(go);
+                for (int d = 0; t && d < 64; d++) {
+                    void* gg = CompGameObject(t);
+                    if (gg == camGo) return true;
+                    t = GetParent(t);
+                }
+            }
+            if (playerGO && IsAlive(playerGO)) {
+                void* t = GOTransform(go);
+                for (int d = 0; t && d < 16; d++) {
+                    void* gg = CompGameObject(t);
+                    if (gg == playerGO) return true;
+                    t = GetParent(t);
+                }
+            }
+            return false;
+        };
+        auto rootOf = [&](void* rend, bool requireCharName) -> void* {
+            if (!rend || !IsAlive(rend)) return nullptr;
+            void* rgo = CompGameObject(rend);
+            if (isExcluded(rgo)) return nullptr;
+            void* tr = GOTransform(rgo);
+            void* bestGo = nullptr;
+            for (int d = 0; tr && d < 5; d++) {
+                void* g = CompGameObject(tr);
+                if (!g) break;
+                if (g != rgo && isExcluded(g)) return nullptr;
+                std::string low = lowerOf(NameOf(g));
+                if (isCharName(low)) { bestGo = g; break; }
+                tr = GetParent(tr);
+            }
+            if (!bestGo && !requireCharName) bestGo = rgo;
+            return bestGo;
+        };
+        std::vector<void*> roots;
+        auto addRoot = [&](void* go) {
+            if (!go || !IsAlive(go) || roots.size() >= 256) return;
+            for (void* r : roots) if (r == go) return;
+            roots.push_back(go);
+        };
+        auto collectSkinned = [&](bool requireName) {
+            for (void* r : allRends) {
+                if (!r || !IsAlive(r) || !RendGetEnabled(r)) continue;
+                void* rk = *reinterpret_cast<void**>(r);
+                const char* rcn = (rk && api.class_get_name) ? api.class_get_name(rk) : nullptr;
+                if (!rcn || strcmp(rcn, "SkinnedMeshRenderer") != 0) continue;
+                void* go = rootOf(r, requireName);
+                if (go) addRoot(go);
+            }
+        };
+        auto collectNamedMeshes = [&]() {
+            for (void* r : allRends) {
+                if (!r || !IsAlive(r) || !RendGetEnabled(r)) continue;
+                void* rk = *reinterpret_cast<void**>(r);
+                const char* rcn = (rk && api.class_get_name) ? api.class_get_name(rk) : nullptr;
+                if (!rcn || strcmp(rcn, "MeshRenderer") != 0) continue;
+                void* go = rootOf(r, true);
+                if (go) addRoot(go);
+            }
+        };
+        if (genericEspMode == 1) {
+            // Slow mode: every non-UI/non-local mesh root becomes a target (capped).
+            for (void* r : allRends) {
+                if (!r || !IsAlive(r) || !RendGetEnabled(r)) continue;
+                void* rk = *reinterpret_cast<void**>(r);
+                const char* rcn = (rk && api.class_get_name) ? api.class_get_name(rk) : nullptr;
+                if (!rcn || (strcmp(rcn, "SkinnedMeshRenderer") != 0 && strcmp(rcn, "MeshRenderer") != 0)) continue;
+                void* go = rootOf(r, false);
+                if (go) addRoot(go);
+                if (roots.size() >= 256) break;
+            }
+        } else {
+            // Characters (Auto): skinned character roots with character-like names first,
+            // then character-named MeshRenderers as a fallback.
+            collectSkinned(true);
+            if (roots.empty()) collectNamedMeshes();
+        }
+        // Drop roots that are descendants of another collected root (avoids duplicate chams).
+        std::vector<void*> pruned;
+        for (void* g : roots) {
+            bool under = false;
+            void* t = GOTransform(g);
+            for (int d = 0; t && d < 32; d++) {
+                void* parent = GetParent(t);
+                if (!parent) break;
+                void* pg = CompGameObject(parent);
+                for (void* o : roots) if (o == pg) { under = true; break; }
+                if (under) break;
+                t = parent;
+            }
+            if (!under && pruned.size() < 256) pruned.push_back(g);
+        }
+        for (void* g : pruned) {
+            void* tr = GOTransform(g);
+            if (tr) pushCand(tr);
+        }
+        genericDiag.candidates = (int) cands.size();
+        int locals = 0;
+        for (auto& c : cands) if (c.local) locals++;
+        genericDiag.localTargets = locals;
+    }
+    bool hasRemote = false;
+    for (auto& c : cands) if (!c.local) { hasRemote = true; break; }
+    size_t rendRejected = 0;
+    auto addRig = [&](void* rig, bool local) {
+        if (!rig || !IsAlive(rig)) return;
+        // Animal Company's network player component lives on a different object than the
+        // rendered avatar; resolve the avatar root so renderers are collected from it.
+        void* go = (isAc && acNetPlayerCls) ? AcRigRootGo(rig) : nullptr;
+        if (!go || !IsAlive(go)) go = CompGameObject(rig);
+        if (!go || !IsAlive(go)) return;
+        for (auto& p : espPlayers) if (p.rig == rig) return;
+        EspPlayerTarget t;
+        t.rig = rig;
+        t.rootGo = go;
+        t.local = local;
+        auto dropT = [&]() {
+            for (GcHandle h : t.rendHandles) if (h) SafeGcHandleFree(h);
+            t.rendHandles.clear();
+        };
+        for (void* r : FilterInChildren(go, allRends)) {
+            if (!r || !IsAlive(r) || !RendGetEnabled(r)) continue;
+            void* rgo = CompGameObject(r);
+            if (rgo && NameOf(rgo).rfind("IIUni_", 0) == 0) continue;
+            // Only cham real body meshes; skip particle/line/text/trail renderers.
+            void* rklass = *reinterpret_cast<void**>(r);
+            const char* rcn = (rklass && api.class_get_name) ? api.class_get_name(rklass) : nullptr;
+            if (rcn && strcmp(rcn, "SkinnedMeshRenderer") != 0 && strcmp(rcn, "MeshRenderer") != 0) continue;
+            t.rends.push_back(r);
+            t.rendHandles.push_back(api.gchandle_new ? api.gchandle_new(r, true) : 0);
+        }
+        if (t.rends.empty()) { dropT(); rendRejected++; return; }
+        Vector3 sum(0, 0, 0);
+        int cnt = 0;
+        bool camInside = false;
+        for (void* r : t.rends) {
+            Bounds b = GetBounds(r);
+            if (!std::isfinite(b.center.x) || !std::isfinite(b.center.y) || !std::isfinite(b.center.z)) continue;
+            sum += b.center;
+            cnt++;
+            if (std::fabs(camPos.x - b.center.x) <= b.extents.x + 0.08f &&
+                std::fabs(camPos.y - b.center.y) <= b.extents.y + 0.08f &&
+                std::fabs(camPos.z - b.center.z) <= b.extents.z + 0.08f)
+                camInside = true;
+        }
+        void* tr = GOTransform(go);
+        Vector3 base = tr ? GetPosition(tr) : PlayerPos();
+        t.center = cnt ? sum / (float) cnt : base + Vector3(0, 1.15f, 0);
+        t.dist = Distance(t.center, camPos);
+        if (t.dist > range) { dropT(); rendRejected++; return; }
+        // Robust local-rig detection: the first-person rig can be missing its isLocalRig
+        // flag or sit right on top of the camera, and a ZTest-Always cham on it fills the
+        // whole screen. Treat a rig as local when the camera is inside its hierarchy or
+        // bounds, when its cam field points at the active camera, or when it is nearly
+        // on top of the camera.
+        bool localNow = t.local;
+        if (!localNow && camT) {
+            void* ctr = camT;
+            for (int d = 0; ctr && d < 64; d++) {
+                void* cgo = CompGameObject(ctr);
+                if (cgo == go) { localNow = true; break; }
+                ctr = GetParent(ctr);
+            }
+            if (!localNow && isFg && fgRigCls) {
+                void* rc = GetInstObject(rig, fgRigCls, "cam");
+                if (rc && (rc == camT || rc == cam)) localNow = true;
+            }
+        }
+        if (!localNow && isGeneric) {
+            std::string low = NameOf(go);
+            for (char& ch : low) if (ch >= 'A' && ch <= 'Z') ch = (char) (ch - 'A' + 'a');
+            if (low.find("localplayer") != std::string::npos ||
+                low.find("local player") != std::string::npos ||
+                low.find("localrig") != std::string::npos ||
+                low.find("local rig") != std::string::npos ||
+                low == "player" || low.find("player body") != std::string::npos ||
+                low.find("offline avatar") != std::string::npos) localNow = true;
+        }
+        if (!localNow && camInside) localNow = true;
+        if (!localNow && t.dist < 0.75f) localNow = true;
+        t.local = localNow;
+        if (localNow && !espSelfOn && hasRemote) { dropT(); rendRejected++; return; }
+        if (api.gchandle_new) {
+            t.rigHandle = api.gchandle_new(rig, true);
+            t.rootGoHandle = api.gchandle_new(go, true);
+        }
+        espPlayers.push_back(std::move(t));
+    };
+    for (auto& c : cands) {
+        if (c.local && !espSelfOn && hasRemote) continue;
+        addRig(c.rig, c.local);
+    }
+    // Solo / empty-lobby fallback: highlight the local rig so the feature stays visibly testable.
+    if (espPlayers.empty() && localRig) addRig(localRig, true);
+    static size_t lastPlayers = (size_t) -1;
+    static int lastRemote = -1;
+    static size_t lastRends = (size_t) -1;
+    static size_t lastCands = (size_t) -1;
+    if (espPlayers.size() != lastPlayers || (hasRemote ? 1 : 0) != lastRemote ||
+        allRends.size() != lastRends || cands.size() != lastCands) {
+        lastPlayers = espPlayers.size();
+        lastRemote = hasRemote ? 1 : 0;
+        lastRends = allRends.size();
+        lastCands = cands.size();
+        Log("esp scan: players=%zu local=%p self=%d remote=%d cands=%zu sceneRends=%zu rejected=%zu",
+            espPlayers.size(), localRig, espSelfOn ? 1 : 0, hasRemote ? 1 : 0, cands.size(),
+            allRends.size(), rendRejected);
+    }
+}
+
+void Menu::ApplyEspChams(float now) {
+    EnsureChamMaterials();
+    // Always keep the target list fresh even if no cham material could be built, so
+    // markers/tracers still work when all cham shaders are stripped.
+    if (now >= espNextScan) ScanEspTargets(now);
+    if (espChamMats.empty()) {
+        if (!espSavedMats.empty()) {
+            for (auto& s : espSavedMats) {
+                if (s.rend && s.origArr && IsAlive(s.rend) && Rend_set_sharedMaterials.valid())
+                    CallI<void>(Rend_set_sharedMaterials, s.rend, s.origArr);
+                if (s.origHandle) SafeGcHandleFree(s.origHandle);
+                if (s.rendHandle) SafeGcHandleFree(s.rendHandle);
+            }
+            espSavedMats.clear();
+        }
+        if (espChamState != 3) {
+            espChamState = 3;
+            Log("esp chams: no cham material available (markers/tracers only)");
+            Notify("ESP: cham material unavailable - markers/tracers only", 2.4f);
+        }
+        return;
+    }
+    Vector3 camPos = (camT && IsAlive(camT)) ? GetPosition(camT) : PlayerPos();
+    espRainbowPhase = std::fmod(now * 0.12f, 1.f);
+    float alpha = espAlpha < 0.05f ? 0.05f : (espAlpha > 1.f ? 1.f : espAlpha);
+    uint32_t gen = ++espChamGen;
+    if (!gen) gen = ++espChamGen;
+    int remoteTargets = 0, appliedRends = 0;
+    for (size_t i = 0; i < espPlayers.size(); i++) {
+        EspPlayerTarget& t = espPlayers[i];
+        if (!t.rig || !IsAlive(t.rig)) continue;
+        t.dist = Distance(t.center, camPos);
+        int bucket = (int) (i & 7);
+        Color c = EspColorFor(bucket, t.dist, alpha);
+        // Never cham the local rig (esp_self or solo fallback): its first-person meshes
+        // surround the camera, so a ZTest-Always material would fill the whole view with
+        // a solid color. Local targets still get markers/tracers in UpdateESP.
+        if (t.local) continue;
+        remoteTargets++;
+        if (bucket < (int) espChamMats.size()) SetMatColor(espChamMats[bucket], c);
+        if (!Rend_get_sharedMaterials.valid() || !Rend_set_sharedMaterials.valid()) continue;
+        for (void* r : t.rends) {
+            if (!r || !IsAlive(r)) continue;
+            void* arr = CallI<void*>(Rend_get_sharedMaterials, r);
+            uint32_t n = ArrayLength(arr);
+            if (!arr || n == 0) continue;
+            void* chamArr = GetChamArray(bucket, (int) n);
+            if (!chamArr) continue;
+            appliedRends++;
+            SavedRendMat* saved = nullptr;
+            for (auto& e : espSavedMats) if (e.rend == r) { saved = &e; break; }
+            if (!saved) {
+                SavedRendMat e;
+                e.rend = r;
+                e.rendHandle = api.gchandle_new ? api.gchandle_new(r, true) : 0;
+                e.origArr = arr;
+                e.origHandle = api.gchandle_new ? api.gchandle_new(arr, true) : 0;
+                e.lastBucket = -1;
+                e.lastCount = (int) n;
+                espSavedMats.push_back(e);
+                saved = &espSavedMats.back();
+            }
+            saved->lastGen = gen;
+            if (saved->lastBucket != bucket || saved->lastCount != (int) n) {
+                CallI<void>(Rend_set_sharedMaterials, r, chamArr);
+                saved->lastBucket = bucket;
+                saved->lastCount = (int) n;
+            }
+        }
+    }
+    // Renderers that were chammed earlier but are no longer targeted (player left,
+    // rig rebuilt, ESP range shrank) must be restored and their pinned array released.
+    for (size_t i = 0; i < espSavedMats.size();) {
+        SavedRendMat& s = espSavedMats[i];
+        if (s.lastGen == gen) { i++; continue; }
+        if (s.rend && s.origArr && IsAlive(s.rend) && Rend_set_sharedMaterials.valid())
+            CallI<void>(Rend_set_sharedMaterials, s.rend, s.origArr);
+        SafeGcHandleFree(s.origHandle);
+        if (s.rendHandle) SafeGcHandleFree(s.rendHandle);
+        s = espSavedMats.back();
+        espSavedMats.pop_back();
+    }
+    int st = remoteTargets == 0 ? 0 : (appliedRends > 0 ? 1 : 2);
+    if (st != espChamState || remoteTargets != espChamLastRemote) {
+        // Log state transitions; only notify for the no-target/no-renderer cases so we
+        // do not spam the notification every time a player walks in or out of range.
+        if (st != espChamState) {
+            Log("esp chams: state=%d remoteTargets=%d appliedRends=%d mats=%zu throughWall=%d shader='%s'",
+                st, remoteTargets, appliedRends, espChamMats.size(),
+                ChamMaterialThroughWall() ? 1 : 0, ChamShaderNameRef().c_str());
+            if (st == 0) Notify("ESP: no other players in range - solo markers/tracers only", 2.6f);
+            else if (st == 2) Notify("ESP: players found but no body renderers to cham", 2.6f);
+        }
+        espChamState = st;
+        espChamLastRemote = remoteTargets;
+    }
+}
+
+void Menu::UpdateESP(float now) {
+    if (!espEnabled && !tracersEnabled && !gNetScanOn) return;
+
+    Vector3 camPos(0, 0, 0), camFwd(0, 0, 1), camUp(0, 1, 0);
+    if (camT && IsAlive(camT)) {
+        camPos = GetPosition(camT);
+        camFwd = GetForward(camT);
+        camUp = GetUp(camT);
+    }
+
+    bool playersOn = espEnabled || tracersEnabled;
+    if (espEnabled) {
+        ApplyEspChams(now);
+    } else if (playersOn) {
+        if (!espSavedMats.empty()) RestoreEspChams();
+        if (tracersEnabled && now >= espNextScan) ScanEspTargets(now);
+    } else if (!espSavedMats.empty() || !espPlayers.empty()) {
+        RestoreEspChams();
+    }
+
+    if (gNetScanOn) {
+        if (now >= gNetScanNext) ScanNetPrefabs(*this, now);
+    } else if (!gNetPrefabs.empty()) {
+        ClearNetPrefabs();
+    }
+
+    Vector3 start = camPos + camFwd * 0.25f - camUp * 0.2f;
+    int usedM = 0, usedL = 0;
+    int nearestIdx = -1;
+    float sizeMul = espSizeMult > 0.05f ? espSizeMult : 1.f;
+    float alpha = espAlpha < 0.05f ? 0.05f : (espAlpha > 1.f ? 1.f : espAlpha);
+    if (playersOn) {
+        if (tracersEnabled && gtTracerNearest) {
+            float bestD = 1e30f;
+            for (size_t i = 0; i < espPlayers.size(); i++) {
+                EspPlayerTarget& t = espPlayers[i];
+                if (!t.rig || !IsAlive(t.rig) || t.local) continue;
+                if (t.dist < bestD) { bestD = t.dist; nearestIdx = (int) i; }
+            }
+            if (nearestIdx < 0) {
+                for (size_t i = 0; i < espPlayers.size(); i++) {
+                    EspPlayerTarget& t = espPlayers[i];
+                    if (!t.rig || !IsAlive(t.rig)) continue;
+                    if (t.dist < bestD) { bestD = t.dist; nearestIdx = (int) i; }
+                }
+            }
+        }
+        for (size_t i = 0; i < espPlayers.size(); i++) {
+            EspPlayerTarget& t = espPlayers[i];
+            if (!t.rig || !IsAlive(t.rig)) continue;
+            int bucket = (int) (i & 7);
+            Color c = EspColorFor(bucket, t.dist, alpha);
+            if (espEnabled) {
+                float s = std::max(0.06f, std::min(0.42f, t.dist * 0.014f)) * sizeMul;
+                SetMarker(usedM, t.center, s, c);
+                usedM++;
+            }
+            if (tracersEnabled && (!gtTracerNearest || (int) i == nearestIdx)) {
+                SetLine(usedL, start, t.center, c);
+                usedL++;
+            }
+            if (usedM >= 48 && usedL >= 48) break;
+        }
+    }
+    if (gNetScanOn) {
+        for (size_t i = 0; i < gNetPrefabs.size(); i++) {
+            NetPrefabTarget& t = gNetPrefabs[i];
+            if (!t.view || !IsAlive(t.view) || !t.go || !IsAlive(t.go)) continue;
+            void* tr = GOTransform(t.go);
+            if (tr && IsAlive(tr)) {
+                Vector3 p = GetPosition(tr);
+                if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+                    t.center = p;
+                    t.dist = Distance(p, camPos);
+                }
+            }
+            Color c = NetPrefabColor(i, t.mine, alpha);
+            float s = std::max(0.05f, std::min(0.38f, t.dist * 0.012f)) * sizeMul;
+            SetMarker(usedM, t.center, s, c);
+            usedM++;
+            SetLine(usedL, start, t.center, c);
+            usedL++;
+        }
+    }
+    for (int i = usedM; i < (int) markerPool.size(); i++) HideMarker(i);
+    for (int i = usedL; i < (int) linePool.size(); i++) HideLine(i);
+}
+
+void Menu::ReleaseGrab() {
+    if (grabbed.rb) {
+        if (IsAlive(grabbed.rb)) RBSetIsKinematic(grabbed.rb, grabbed.wasKinematic);
+        grabbed.rb = nullptr;
+    }
+}
+
+void Menu::ClearSpawned() {
+    for (void* go : spawnedObjs)
+        if (go && IsAlive(go)) Destroy(go);
+    spawnedObjs.clear();
+}
+
+void Menu::SpawnGunObject(bool platform, const RaycastHit* hit, Ray r) {
+    Vector3 pos;
+    if (hit) {
+        pos = platform ? hit->point + Vector3(0, 0.06f, 0)
+                       : hit->point + hit->normal * 0.4f;
+    } else {
+        pos = r.origin + r.direction * (platform ? 3.f : 4.f);
+    }
+    if (platform) {
+        float psz = gunPlatSize > 0.1f ? gunPlatSize : 1.6f;
+        SpawnCoolGunPlatform(pos, psz);
+        return;
+    }
+    float csz = gunCubeSize > 0.02f ? gunCubeSize : 0.4f;
+    Vector3 scale = Vector3(csz, csz, csz);
+    void* go = CreatePrimitive(3); // Cube
+    if (!go) return;
+    if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_Cube"));
+    void* t = GOTransform(go);
+    if (t) {
+        SetPosition(t, pos);
+        SetLocalScale(t, scale);
+    }
+    void* rend = GOGetComponent(go, cRenderer);
+    if (rend) {
+        Color c = HSVToRGB((float) ((tickCount * 37) % 360) / 360.f, 0.85f, 1.f);
+        AssignOverlayMaterial(rend, c);
+    }
+    if (cRigidbody) {
+        void* rb = AddComponent(go, cRigidbody);
+        if (rb) {
+            RBSetMass(rb, 1.f);
+            RBSetDrag(rb, 0.f);
+        }
+    }
+    spawnedObjs.push_back(go);
+}
+
+void Menu::EnsureGunLaser() {
+    if (gunLineGo && !IsAlive(gunLineGo)) {
+        gunLineGo = nullptr; gunLineLr = nullptr; gunLineMat = nullptr; gunLineActive = false;
+    }
+    if (!gunLineGo) {
+        void* mat = CreateLineMaterial();
+        if (mat) {
+            void* go = CreatePrimitive(0);
+            if (go) {
+                if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_GunLaser"));
+                void* col = GOGetComponent(go, cCollider);
+                if (col) Destroy(col);
+                void* rend = GOGetComponent(go, cRenderer);
+                if (rend) Destroy(rend);
+                void* lr = AddComponent(go, cLineRenderer);
+                if (lr) {
+                    CallI<void>(LR_set_useWorldSpace, lr, true);
+                    CallI<void>(LR_set_positionCount, lr, 2);
+                    CallI<void>(LR_set_startWidth, lr, 0.012f);
+                    CallI<void>(LR_set_endWidth, lr, 0.004f);
+                    CallI<void>(LR_set_material, lr, mat);
+                    SetActive(go, false);
+                    gunLineGo = go; gunLineLr = lr; gunLineMat = mat; gunLineActive = false;
+                } else Destroy(go);
+            }
+        }
+    }
+    if (gunDotGo && !IsAlive(gunDotGo)) {
+        gunDotGo = nullptr; gunDotRend = nullptr; gunDotMat = nullptr; gunDotActive = false;
+    }
+    if (!gunDotGo) {
+        void* go = CreatePrimitive(0);
+        if (go) {
+            if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_GunDot"));
+            void* col = GOGetComponent(go, cCollider);
+            if (col) Destroy(col);
+            if (void* t = GOTransform(go)) SetLocalScale(t, Vector3(0.035f, 0.035f, 0.035f));
+            gunDotGo = go;
+            gunDotRend = GOGetComponent(go, cRenderer);
+            gunDotMat = AssignOverlayMaterial(gunDotRend, Color(1.f, 0.25f, 0.15f, 1.f));
+            gunDotActive = false;
+            SetActive(go, false);
+        }
+    }
+}
+
+bool Menu::HasGunModOn() const {
+    return gunLaserOn || gunTeleport || gunPlatform || gunCube || gunGrab || gunFreeze || gunDelete ||
+           gunForce || gunExplode || gunScaleUp || gunScaleDown || gunPaint || gunDupe || gunLaunch ||
+           gunZeroG || gunMagnet || gunFreezeRot || gunHeavy ||
+           gunSpin || gunPull || gunPush || gunUnfreeze || gunAnchor || gunFlip || gunLevitate ||
+           gunResetVel || gunMassless || gunRotate || gunSpark || gunVibrate || gunShock || gunImplode ||
+           gunTrap || gunSmite;
+}
+
+// The blaster is only shown while at least one Gun mod is enabled. Opening the
+// menu by itself must not spawn a first-person gun.
+bool Menu::GunOutWanted() const { return HasGunModOn(); }
+
+void Menu::EnsureGunVisual() {
+    if (gunVisRoot && (!IsAlive(gunVisRoot) || !GOTransform(gunVisRoot))) {
+        gunVisRoot = nullptr;
+        gunFlashGo = nullptr;
+        gunFlashMat = nullptr;
+        gunFlashOn = false;
+        gunVisOut = false;
+        gunVisAccentMats.clear();
+        gunVisCoreMats.clear();
+    }
+    if (gunFlashGo && (!IsAlive(gunFlashGo) || !GOTransform(gunFlashGo))) {
+        gunFlashGo = nullptr;
+        gunFlashMat = nullptr;
+        gunFlashOn = false;
+    }
+    if (gunVisRoot) return;
+    void* root = CreateEmptyGameObject("IIUni_GunVisual");
+    if (!root) {
+        static bool logged = false;
+        if (!logged) { logged = true; Log("gun visual: CreateEmptyGameObject failed"); }
+        return;
+    }
+    void* rootTr = GOTransform(root);
+    if (!rootTr) { Destroy(root); return; }
+    gunVisRoot = root;
+    gunVisAccentMats.clear();
+    gunVisCoreMats.clear();
+    int parts = 0;
+    // Lit body materials give the blaster real 3D shading; fall back to the URP unlit
+    // overlay shader on builds that strip the lit shader. Accents stay unlit and pulse.
+    const char* bodyShaderName = "Unlit";
+    void* bodySh = nullptr;
+    if (Shader_Find.valid()) {
+        bodySh = CallS<void*>(Shader_Find, NewStringRaw("Universal Render Pipeline/Lit"));
+        if (bodySh) bodyShaderName = "URP/Lit";
+        if (!bodySh) {
+            bodySh = CallS<void*>(Shader_Find, NewStringRaw("Universal Render Pipeline/Simple Lit"));
+            if (bodySh) bodyShaderName = "URP/SimpleLit";
+        }
+    }
+    if (!bodySh) { bodySh = GetOverlayShader(); bodyShaderName = "URP/Unlit"; }
+
+    auto addPart = [&](int prim, Vector3 lpos, Vector3 lscale, Vector3 eulerDeg, Color col, int kind) {
+        void* go = CreatePrimitive(prim);
+        if (!go) return;
+        if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_GunPart"));
+        void* colc = GOGetComponent(go, cCollider);
+        if (colc) Destroy(colc);
+        void* tr = GOTransform(go);
+        if (tr) {
+            SetParent(tr, rootTr);
+            SetLocalPosition(tr, lpos);
+            SetLocalRotation(tr, Euler(eulerDeg.x, eulerDeg.y, eulerDeg.z));
+            SetLocalScale(tr, lscale);
+        }
+        void* rend = GOGetComponent(go, cRenderer);
+        if (rend) {
+            void* mat = nullptr;
+            void* sh = (kind == 0 && bodySh) ? bodySh : GetOverlayShader();
+            if (sh) {
+                mat = NewMaterialWithShader(sh);
+                if (mat) {
+                    if (api.gchandle_new) api.gchandle_new(mat, true);
+                    SetMatColor(mat, col);
+                    if (kind == 0 && Mat_HasProperty.valid()) {
+                        if (CallI<bool>(Mat_HasProperty, mat, PinnedString("_Metallic"))) SetMatFloat(mat, "_Metallic", 0.18f);
+                        if (CallI<bool>(Mat_HasProperty, mat, PinnedString("_Smoothness"))) SetMatFloat(mat, "_Smoothness", 0.46f);
+                    }
+                    if (Rend_set_sharedMaterial.valid()) CallI<void>(Rend_set_sharedMaterial, rend, mat);
+                    else { mat = nullptr; }
+                }
+            }
+            if (!mat) mat = AssignOverlayMaterial(rend, col);
+            if (kind == 1 && mat) gunVisAccentMats.push_back(mat);
+            else if (kind == 2 && mat) gunVisCoreMats.push_back(mat);
+        }
+        parts++;
+    };
+    const Color darkBody(0.10f, 0.115f, 0.16f, 1.f);
+    const Color body(0.15f, 0.175f, 0.24f, 1.f);
+    const Color shroud(0.22f, 0.255f, 0.34f, 1.f);
+    const Color metal(0.38f, 0.42f, 0.50f, 1.f);
+    const Color barrel(0.27f, 0.30f, 0.39f, 1.f);
+    const Color sight(0.48f, 0.52f, 0.62f, 1.f);
+    const Color accentInit(0.45f, 0.65f, 1.0f, 1.f);
+    const Color coreInit(0.85f, 0.93f, 1.f, 1.f);
+
+    // Receiver, shroud and rear cap
+    addPart(3, Vector3(0.f, 0.010f, 0.050f), Vector3(0.085f, 0.085f, 0.240f), Vector3(0, 0, 0), body, 0);
+    addPart(3, Vector3(0.f, 0.062f, 0.075f), Vector3(0.065f, 0.038f, 0.210f), Vector3(0, 0, 0), shroud, 0);
+    addPart(2, Vector3(0.f, 0.010f, -0.075f), Vector3(0.070f, 0.020f, 0.070f), Vector3(90, 0, 0), metal, 0);
+    addPart(2, Vector3(0.f, 0.010f, -0.090f), Vector3(0.036f, 0.008f, 0.036f), Vector3(90, 0, 0), accentInit, 1);
+
+    // Barrel stack + muzzle brake + glowing emitter
+    addPart(2, Vector3(0.f, 0.028f, 0.235f), Vector3(0.062f, 0.135f, 0.062f), Vector3(90, 0, 0), barrel, 0);
+    addPart(2, Vector3(0.f, 0.028f, 0.180f), Vector3(0.082f, 0.075f, 0.082f), Vector3(90, 0, 0), shroud, 0);
+    addPart(2, Vector3(0.f, 0.028f, 0.365f), Vector3(0.095f, 0.030f, 0.095f), Vector3(90, 0, 0), metal, 0);
+    addPart(2, Vector3(0.f, 0.028f, 0.397f), Vector3(0.050f, 0.008f, 0.050f), Vector3(90, 0, 0), coreInit, 2);
+
+    // Under-barrel module + energy lens
+    addPart(3, Vector3(0.f, -0.028f, 0.200f), Vector3(0.048f, 0.042f, 0.140f), Vector3(0, 0, 0), body, 0);
+    addPart(0, Vector3(0.f, -0.028f, 0.272f), Vector3(0.032f, 0.032f, 0.020f), Vector3(0, 0, 0), accentInit, 1);
+
+    // Energy strips along receiver sides + top rail + sights + side fins
+    addPart(3, Vector3(0.0445f, 0.020f, 0.080f), Vector3(0.010f, 0.028f, 0.160f), Vector3(0, 0, 0), accentInit, 1);
+    addPart(3, Vector3(-0.0445f, 0.020f, 0.080f), Vector3(0.010f, 0.028f, 0.160f), Vector3(0, 0, 0), accentInit, 1);
+    addPart(3, Vector3(0.f, 0.085f, 0.090f), Vector3(0.016f, 0.010f, 0.150f), Vector3(0, 0, 0), coreInit, 2);
+    addPart(3, Vector3(0.f, 0.095f, 0.170f), Vector3(0.012f, 0.026f, 0.018f), Vector3(0, 0, 0), sight, 0);
+    addPart(3, Vector3(0.f, 0.112f, 0.170f), Vector3(0.008f, 0.008f, 0.008f), Vector3(0, 0, 0), coreInit, 2);
+    addPart(3, Vector3(0.022f, 0.098f, -0.045f), Vector3(0.012f, 0.030f, 0.020f), Vector3(0, 0, 0), sight, 0);
+    addPart(3, Vector3(-0.022f, 0.098f, -0.045f), Vector3(0.012f, 0.030f, 0.020f), Vector3(0, 0, 0), sight, 0);
+    addPart(3, Vector3(0.047f, 0.058f, 0.020f), Vector3(0.012f, 0.030f, 0.060f), Vector3(0, 0, 0), metal, 0);
+    addPart(3, Vector3(-0.047f, 0.058f, 0.020f), Vector3(0.012f, 0.030f, 0.060f), Vector3(0, 0, 0), metal, 0);
+
+    // Grip, trigger guard, trigger, magazine with accent inlays
+    addPart(3, Vector3(0.f, -0.115f, -0.035f), Vector3(0.062f, 0.160f, 0.075f), Vector3(16, 0, 0), darkBody, 0);
+    addPart(3, Vector3(0.0325f, -0.105f, -0.052f), Vector3(0.008f, 0.090f, 0.030f), Vector3(16, 0, 0), accentInit, 1);
+    addPart(3, Vector3(-0.0325f, -0.105f, -0.052f), Vector3(0.008f, 0.090f, 0.030f), Vector3(16, 0, 0), accentInit, 1);
+    addPart(3, Vector3(0.f, -0.052f, 0.035f), Vector3(0.022f, 0.018f, 0.085f), Vector3(0, 0, 0), shroud, 0);
+    addPart(3, Vector3(0.f, -0.032f, 0.028f), Vector3(0.012f, 0.034f, 0.018f), Vector3(-14, 0, 0), metal, 0);
+    addPart(3, Vector3(0.f, -0.085f, 0.105f), Vector3(0.052f, 0.060f, 0.075f), Vector3(0, 0, 0), body, 0);
+    addPart(3, Vector3(0.f, -0.085f, 0.145f), Vector3(0.030f, 0.034f, 0.008f), Vector3(0, 0, 0), accentInit, 1);
+
+    // Muzzle flash (hidden until firing)
+    {
+        void* go = CreatePrimitive(0);
+        if (go) {
+            if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_GunFlash"));
+            void* colc = GOGetComponent(go, cCollider);
+            if (colc) Destroy(colc);
+            void* tr = GOTransform(go);
+            if (tr) {
+                SetParent(tr, rootTr);
+                SetLocalPosition(tr, Vector3(0.f, 0.028f, 0.410f));
+                SetLocalRotation(tr, Identity());
+                SetLocalScale(tr, Vector3(0.09f, 0.09f, 0.13f));
+            }
+            void* rend = GOGetComponent(go, cRenderer);
+            if (rend) gunFlashMat = AssignOverlayMaterial(rend, Color(1.f, 0.85f, 0.55f, 1.f));
+            SetActive(go, false);
+            gunFlashGo = go;
+            gunFlashOn = false;
+        }
+    }
+    SetActive(root, false);
+    gunVisOut = false;
+    gunVisBob = 0.f;
+    gunRecoil = 0.f;
+    Log("gun visual: built %d parts accent=%zu core=%zu flash=%p bodyShader=%s", parts,
+        gunVisAccentMats.size(), gunVisCoreMats.size(), gunFlashGo, bodyShaderName);
+}
+
+void Menu::UpdateGunVisual(float rd) {
+    if (rd < 0.f) rd = 0.f;
+    if (rd > 0.1f) rd = 0.1f;
+    bool want = GunOutWanted();
+    if (!want) {
+        if (gunVisOut) {
+            if (gunVisRoot && IsAlive(gunVisRoot)) SetActive(gunVisRoot, false);
+            gunVisOut = false;
+        }
+        gunRecoil = 0.f;
+        if (gunFlashOn && gunFlashGo && IsAlive(gunFlashGo)) {
+            SetActive(gunFlashGo, false);
+            gunFlashOn = false;
+        }
+        return;
+    }
+    EnsureGunVisual();
+    if (!gunVisRoot || !IsAlive(gunVisRoot)) return;
+    if (!gunVisOut) {
+        SetActive(gunVisRoot, true);
+        gunVisOut = true;
+        Log("gun visual: shown (open=%d mod=%d)", open ? 1 : 0, HasGunModOn() ? 1 : 0);
+    }
+    if (gunRecoil > 0.f) {
+        gunRecoil -= rd * 6.8f;
+        if (gunRecoil < 0.f) gunRecoil = 0.f;
+    }
+    gunVisBob += rd * (input.xrActive ? 1.9f : 2.6f);
+    if (gunVisBob > 62.831853f) gunVisBob -= 62.831853f;
+
+    Ray r = input.hasRay ? input.ray : CamRay();
+    Vector3 fwd = Normalized(r.direction);
+    if (Length(fwd) < 0.1f) fwd = (camT && IsAlive(camT)) ? Normalized(GetForward(camT)) : Vector3(0, 0, 1);
+    if (Length(fwd) < 0.1f) fwd = Vector3(0, 0, 1);
+    Vector3 upRef = (camT && IsAlive(camT)) ? GetUp(camT) : Vector3(0, 1, 0);
+    if (std::fabs(Dot(fwd, upRef)) > 0.97f) upRef = Vector3(0, 0, 1);
+    Quaternion aimQ = LookRotation(fwd, upRef);
+    Vector3 right = Normalized(Cross(upRef, fwd));
+    if (Length(right) < 0.1f) right = Vector3(1, 0, 0);
+    float bobX = std::sin(gunVisBob) * (input.xrActive ? 0.0035f : 0.006f);
+    float bobY = std::sin(gunVisBob * 2.f) * (input.xrActive ? 0.0025f : 0.004f);
+    float sc = input.xrActive ? 0.62f : 0.70f;
+    float recoilKick = gunRecoil * gunRecoil * (input.xrActive ? 0.045f : 0.075f);
+    Vector3 offset;
+    if (input.xrActive) {
+        offset = right * (0.030f + bobX) + upRef * (-0.050f + bobY) + fwd * (0.045f - recoilKick);
+    } else {
+        offset = right * (0.210f + bobX) + upRef * (-0.175f + bobY) + fwd * (0.560f - recoilKick);
+    }
+    Vector3 rootPos = r.origin + offset;
+    // Kick the muzzle up slightly while recoiling.
+    Quaternion q = Mul(aimQ, Euler(-gunRecoil * 5.5f, gunRecoil * 1.8f * std::sin(gunVisBob * 0.5f), 0.f));
+    void* tr = GOTransform(gunVisRoot);
+    if (tr) {
+        SetPosition(tr, rootPos);
+        SetRotation(tr, q);
+        SetLocalScale(tr, Vector3(sc, sc, sc));
+    }
+    gunMuzzlePos = rootPos + Rotate(q, Vector3(0.f, 0.028f * sc, 0.408f * sc));
+    // Pulse accent materials with the active menu theme.
+    float pulse = 0.78f + 0.22f * std::sin(realNow * 4.2f);
+    Color acc = ColLerp(themeAccent, themeAccent2, 0.45f + 0.35f * std::sin(realNow * 2.1f));
+    Color accOut(std::min(1.f, acc.r * pulse + 0.05f), std::min(1.f, acc.g * pulse + 0.05f),
+                 std::min(1.f, acc.b * pulse + 0.05f), 1.f);
+    Color coreOut(std::min(1.f, 0.72f + acc.r * 0.36f), std::min(1.f, 0.80f + acc.g * 0.30f),
+                  std::min(1.f, 0.88f + acc.b * 0.20f), 1.f);
+    for (void* m : gunVisAccentMats) if (m && IsAlive(m)) SetMatColor(m, accOut);
+    for (void* m : gunVisCoreMats) if (m && IsAlive(m)) SetMatColor(m, coreOut);
+    if (gunFlashGo && IsAlive(gunFlashGo)) {
+        bool show = gunRecoil > 0.42f;
+        if (show != gunFlashOn) {
+            SetActive(gunFlashGo, show);
+            gunFlashOn = show;
+        }
+        if (show) {
+            float fs = 0.55f + gunRecoil * 0.95f;
+            if (void* ft = GOTransform(gunFlashGo)) SetLocalScale(ft, Vector3(0.085f * fs, 0.085f * fs, 0.14f * fs));
+            if (gunFlashMat && IsAlive(gunFlashMat)) {
+                Color fc = ColLerp(Color(1.f, 0.92f, 0.62f, 1.f), accOut, 0.35f);
+                SetMatColor(gunFlashMat, fc);
+            }
+        }
+    }
+}
+
+void Menu::UpdateGunLaser() {
+    bool show = gunLaserOn && !open && input.hasRay && gunVisOut;
+    if (!show) {
+        if (gunLineActive && gunLineGo && IsAlive(gunLineGo)) { SetActive(gunLineGo, false); gunLineActive = false; }
+        if (gunDotActive && gunDotGo && IsAlive(gunDotGo)) { SetActive(gunDotGo, false); gunDotActive = false; }
+        return;
+    }
+    EnsureGunLaser();
+    if (!gunLineGo || !gunLineLr) return;
+    Ray r = input.ray;
+    RaycastHit hit{};
+    bool hasHit = RaycastWorld(r, hit);
+    Vector3 a = gunMuzzlePos;
+    if (Length(a) < 0.001f) a = r.origin + r.direction * 0.05f;
+    Vector3 b = hasHit ? hit.point : r.origin + r.direction * 8.f;
+    if (!gunLineActive) { SetActive(gunLineGo, true); gunLineActive = true; }
+    CallI<void>(LR_set_positionCount, gunLineLr, 2);
+    CallI<void>(LR_SetPosition, gunLineLr, 0, a);
+    CallI<void>(LR_SetPosition, gunLineLr, 1, b);
+    CallI<void>(LR_set_startColor, gunLineLr, Color(1.f, 0.40f, 0.20f, 0.35f));
+    CallI<void>(LR_set_endColor, gunLineLr, Color(1.f, 0.16f, 0.10f, 0.95f));
+    if (gunLineMat && IsAlive(gunLineMat)) SetMatColor(gunLineMat, Color(1.f, 0.22f, 0.12f, 0.95f));
+    if (gunDotGo) {
+        if (hasHit) {
+            if (!gunDotActive) { SetActive(gunDotGo, true); gunDotActive = true; }
+            if (void* t = GOTransform(gunDotGo)) SetPosition(t, hit.point);
+            if (gunDotMat && IsAlive(gunDotMat)) SetMatColor(gunDotMat, Color(1.f, 0.25f, 0.15f, 1.f));
+        } else if (gunDotActive) {
+            SetActive(gunDotGo, false);
+            gunDotActive = false;
+        }
+    }
+}
+
+void Menu::GunTick() {
+    if (gunMagnet) {
+        if (open || !input.clickHeld) {
+            gunMagnetRb = nullptr;
+        } else {
+            Ray r = input.hasRay ? input.ray : CamRay();
+            if (!gunMagnetRb || !IsAlive(gunMagnetRb)) {
+                gunMagnetRb = nullptr;
+                RaycastHit hit{};
+                if (RaycastWorld(r, hit)) {
+                    void* col = ColliderFromHit(hit);
+                    void* rb = col ? ColGetAttachedRigidbody(col) : nullptr;
+                    if (rb && IsAlive(rb) && !(playerRb && rb == playerRb) && !IsPlayerObject(CompGameObject(rb))) {
+                        gunMagnetRb = rb;
+                        gunMagnetDist = std::max(1.0f, std::min(hit.distance, gunMagnetRange > 0.5f ? gunMagnetRange : 8.f));
+                        RBSetIsKinematic(rb, false);
+                    }
+                }
+            }
+            if (gunMagnetRb && IsAlive(gunMagnetRb)) {
+                Vector3 target = r.origin + r.direction * gunMagnetDist;
+                Vector3 p = RBGetPosition(gunMagnetRb);
+                Vector3 d = target - p;
+                RBSetVelocity(gunMagnetRb, d * 9.f);
+                RBWakeUp(gunMagnetRb);
+            }
+        }
+    } else {
+        gunMagnetRb = nullptr;
+    }
+    if (!gunGrab) {
+        if (grabbed.rb) ReleaseGrab();
+        return;
+    }
+    if (open || !input.clickHeld) {
+        if (grabbed.rb) ReleaseGrab();
+        return;
+    }
+    Ray r = input.hasRay ? input.ray : CamRay();
+    if (!grabbed.rb) {
+        RaycastHit hit{};
+        if (RaycastWorld(r, hit)) {
+            void* col = ColliderFromHit(hit);
+            void* rb = col ? ColGetAttachedRigidbody(col) : nullptr;
+            if (rb && IsAlive(rb) && !(playerRb && rb == playerRb) && !IsPlayerObject(CompGameObject(rb))) {
+                grabbed.rb = rb;
+                grabbed.wasKinematic = RBGetIsKinematic(rb);
+                grabbed.dist = std::max(0.8f, std::min(hit.distance, 6.f));
+                RBSetIsKinematic(rb, true);
+            }
+        }
+    }
+    if (grabbed.rb) {
+        if (!IsAlive(grabbed.rb)) {
+            grabbed.rb = nullptr;
+            return;
+        }
+        Vector3 target = r.origin + r.direction * grabbed.dist;
+        RBSetVelocity(grabbed.rb, Vector3(0, 0, 0));
+        RBSetPosition(grabbed.rb, target);
+        void* t = CompTransform(grabbed.rb);
+        if (t) SetPosition(t, target);
+    }
+}
+
+void Menu::HandleWorldClick() {
+    Ray r = input.hasRay ? input.ray : CamRay();
+
+    if (pendingBind) {
+        if (!input.clickEdge) return;
+        RaycastHit hit{};
+        void* col = nullptr;
+        if (RaycastWorld(r, hit)) col = ColliderFromHit(hit);
+        if (col) {
+            input.clickEdge = false;
+            BindPlayerFromCollider(col);
+        } else {
+            Notify("Bind: point at a collider and click", 2.f);
+        }
+        return;
+    }
+
+    if (!input.clickEdge) return;
+    bool did = false;
+    gunLastDid = false;
+    RaycastHit hit{};
+    bool hasHit = RaycastWorld(r, hit);
+    void* col = hasHit ? ColliderFromHit(hit) : nullptr;
+    Log("world click: edge=1 o=(%.2f,%.2f,%.2f) d=(%.2f,%.2f,%.2f) hit=%d dist=%.2f col=%p",
+        r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z,
+        hasHit ? 1 : 0, hasHit ? hit.distance : -1.f, col);
+
+    if (gunTeleport) {
+        if (!playerGO || !IsAlive(playerGO)) {
+            Notify("No player detected", 2.f);
+        } else {
+            Vector3 dest = hasHit ? hit.point + Vector3(0, 0.25f, 0) : r.origin + r.direction * 5.f;
+            SetPlayerPos(dest);
+            ZeroPlayerVelocity();
+            hasLastPos = false;
+        }
+        did = true;
+    }
+    if (gunPlatform) {
+        SpawnGunObject(true, hasHit ? &hit : nullptr, r);
+        did = true;
+    }
+    if (gunCube) {
+        SpawnGunObject(false, hasHit ? &hit : nullptr, r);
+        did = true;
+    }
+    if (gunFreeze) {
+        void* rb = col ? ColGetAttachedRigidbody(col) : nullptr;
+        if (rb && IsAlive(rb) && !(playerRb && rb == playerRb) && !IsPlayerObject(CompGameObject(rb))) {
+            bool already = false;
+            for (auto& s : gunFrozenList) if (s.rb == rb) { already = true; break; }
+            if (!already) {
+                bool kin = RBGetIsKinematic(rb);
+                if (!kin) {
+                    RBSetVelocity(rb, Vector3(0, 0, 0));
+                    if (RB_set_angularVelocity.valid()) RBSetAngularVelocity(rb, Vector3(0, 0, 0));
+                    RBSetIsKinematic(rb, true);
+                    gunFrozenList.push_back({rb, kin});
+                }
+            }
+            did = true;
+        }
+    }
+    if (gunDelete && col) {
+        void* go = CompGameObject(col);
+        if (go && IsAlive(go) && !IsPlayerObject(go) && !IsOurObject(go)) {
+            Destroy(go);
+            did = true;
+        }
+    }
+    if (did) {
+        input.clickEdge = false;
+        gunLastDid = true;
+        gunRecoil = 1.f;
+        Haptic(0.35f, 0.04f);
+    }
+    if (input.clickEdge) GunModeClick(hasHit ? &hit : nullptr, (col && IsAlive(col)) ? col : nullptr, r);
+    if (input.clickEdge && PunchFallbackClick(r)) { gunLastDid = true; gunRecoil = 1.f; return; }
+}
+
+bool Menu::PunchFallbackClick(Ray r) {
+    bool active = fgPunchPowerMult > 1.001f || fgPunchRangeMult > 1.001f || fgPunchKnockdownMult > 1.001f ||
+                  fgPunchLaunchMult > 1.001f || fgPunchVibeMult > 1.001f || fgOnePunch;
+    if (!active) return false;
+    RaycastHit hit{};
+    if (!RaycastWorld(r, hit)) return false;
+    float reach = 2.6f * fgPunchRangeMult;
+    if (hit.distance > reach) return false;
+    void* col = ColliderFromHit(hit);
+    void* rb = col ? ColGetAttachedRigidbody(col) : nullptr;
+    if (!rb || !IsAlive(rb) || (playerRb && rb == playerRb) || IsPlayerObject(CompGameObject(rb))) return false;
+    RBSetIsKinematic(rb, false);
+    RBWakeUp(rb);
+    float mult = fgPunchPowerMult * fgPunchKnockdownMult * fgPunchLaunchMult;
+    if (fgOnePunch) mult *= 30.f;
+    Vector3 force = r.direction * (38.f * mult) + Vector3(0, 9.f * fgPunchLaunchMult, 0);
+    RBAddForce(rb, force, 1);
+    Haptic(std::min(1.f, 0.55f * fgPunchVibeMult), 0.06f);
+    input.clickEdge = false;
+    return true;
+}
+
+void Menu::GunModeClick(const RaycastHit* hit, void* col, Ray r) {
+    bool active = gunForce || gunExplode || gunScaleUp || gunScaleDown || gunPaint || gunDupe ||
+                  gunLaunch || gunZeroG || gunFreezeRot || gunHeavy ||
+                  gunSpin || gunPull || gunPush || gunUnfreeze || gunAnchor || gunFlip ||
+                  gunLevitate || gunResetVel || gunMassless || gunRotate || gunSpark || gunVibrate ||
+                  gunShock || gunImplode || gunTrap || gunSmite;
+    if (!active) return;
+    Vector3 point = hit ? hit->point : r.origin + r.direction * 4.f;
+    void* rb = col ? ColGetAttachedRigidbody(col) : nullptr;
+    if (rb && (!IsAlive(rb) || (playerRb && rb == playerRb) || IsPlayerObject(CompGameObject(rb)))) rb = nullptr;
+    bool did = false;
+
+    if (gunForce && rb) {
+        RBSetIsKinematic(rb, false);
+        RBWakeUp(rb);
+        float fm = (gunLaunchForce > 0.1f ? gunLaunchForce : 10.f) / 10.f;
+        RBAddForce(rb, r.direction * (70.f * fm) + Vector3(0, 6.f, 0), 1);
+        did = true;
+    }
+    if (gunExplode) {
+        int n = 0;
+        for (void* c : PhysicsOverlapSphere(point, 3.2f)) {
+            if (!c || !IsAlive(c)) continue;
+            void* erb = ColGetAttachedRigidbody(c);
+            if (!erb || !IsAlive(erb) || (playerRb && erb == playerRb) || IsPlayerObject(CompGameObject(erb))) continue;
+            RBSetIsKinematic(erb, false);
+            RBWakeUp(erb);
+            Vector3 d = RBGetPosition(erb) - point;
+            float dist = Length(d);
+            Vector3 dir = dist > 0.05f ? d / dist : Vector3(0, 1, 0);
+            RBAddForce(erb, dir * (22.f + (3.2f - std::min(dist, 3.2f)) * 18.f) + Vector3(0, 8.f, 0), 1);
+            if (++n >= 24) break;
+        }
+        did = true;
+    }
+    if ((gunScaleUp || gunScaleDown) && col) {
+        void* t = CompTransform(col);
+        if (t) {
+            Vector3 s = GetLocalScale(t);
+            float step = gunScaleStep > 1.01f ? gunScaleStep : 1.25f;
+            float m = gunScaleUp ? step : (1.f / step);
+            SetLocalScale(t, s * m);
+            did = true;
+        }
+    }
+    if (gunPaint && col) {
+        void* go = CompGameObject(col);
+        void* rend = go ? GOGetComponent(go, cRenderer) : nullptr;
+        if (rend) {
+            float h = (float) ((tickCount * 43) % 360) / 360.f;
+            SetRendererColor(rend, HSVToRGB(h, 0.92f, 1.f));
+            did = true;
+        }
+    }
+    if (gunDupe && col) {
+        void* go = CompGameObject(col);
+        void* t = go ? GOTransform(go) : nullptr;
+        if (go && t && IsAlive(go)) {
+            Vector3 p = GetPosition(t) + Vector3(0, 0.3f, 0);
+            int copies = gunDupeCount < 1 ? 1 : (gunDupeCount > 8 ? 8 : gunDupeCount);
+            for (int ci = 0; ci < copies; ci++) {
+                void* copy = InstantiateObjectAt(go, p + Vector3(0, 0.35f * (float) (ci & 1), 0.35f * (float) (ci >> 1)), GetRotation(t));
+                if (copy) {
+                    spawnedObjs.push_back(copy);
+                    did = true;
+                }
+            }
+        }
+    }
+    if (gunLaunch && rb) {
+        RBSetIsKinematic(rb, false);
+        RBWakeUp(rb);
+        float fm = (gunLaunchForce > 0.1f ? gunLaunchForce : 10.f) / 10.f;
+        RBAddForce(rb, r.direction * (55.f * fm) + Vector3(0, 45.f * fm, 0), 1);
+        did = true;
+    }
+    if (gunZeroG && rb) {
+        RBSetUseGravity(rb, false);
+        RBSetIsKinematic(rb, false);
+        RBWakeUp(rb);
+        RBSetVelocity(rb, Vector3(0, 0, 0));
+        did = true;
+    }
+    if (gunFreezeRot && rb) {
+        RBSetFreezeRotation(rb, true);
+        did = true;
+    }
+    if (gunHeavy && rb) {
+        float m = RBGetMass(rb);
+        RBSetMass(rb, (m > 0.01f ? m : 1.f) * 10.f);
+        did = true;
+    }
+    float gpf = gunPushForce > 1.f ? gunPushForce : 15.f;
+    if (gunSpin && rb) {
+        RBSetIsKinematic(rb, false);
+        RBWakeUp(rb);
+        float sp = gunSpinPower > 0.5f ? gunSpinPower : 6.f;
+        if (RB_set_angularVelocity.valid()) RBSetAngularVelocity(rb, Vector3(sp, sp * 0.7f, sp * 0.4f));
+        did = true;
+    }
+    if (gunPull && rb) {
+        RBSetIsKinematic(rb, false);
+        RBWakeUp(rb);
+        Vector3 d = (r.origin + r.direction * 2.5f) - RBGetPosition(rb);
+        float dist = Length(d);
+        Vector3 dir = dist > 0.05f ? d / dist : -r.direction;
+        RBSetVelocity(rb, dir * gpf);
+        did = true;
+    }
+    if (gunPush && rb) {
+        RBSetIsKinematic(rb, false);
+        RBWakeUp(rb);
+        Vector3 d = RBGetPosition(rb) - r.origin;
+        float dist = Length(d);
+        Vector3 dir = dist > 0.05f ? d / dist : r.direction;
+        RBSetVelocity(rb, dir * gpf);
+        did = true;
+    }
+    if (gunUnfreeze && rb) {
+        RBSetIsKinematic(rb, false);
+        RBSetUseGravity(rb, true);
+        RBWakeUp(rb);
+        for (size_t i = 0; i < gunFrozenList.size();) {
+            if (gunFrozenList[i].rb == rb) gunFrozenList.erase(gunFrozenList.begin() + (long) i);
+            else i++;
+        }
+        did = true;
+    }
+    if (gunAnchor && rb) {
+        RBSetVelocity(rb, Vector3(0, 0, 0));
+        if (RB_set_angularVelocity.valid()) RBSetAngularVelocity(rb, Vector3(0, 0, 0));
+        RBSetIsKinematic(rb, true);
+        RBSetUseGravity(rb, false);
+        RBSetFreezeRotation(rb, true);
+        did = true;
+    }
+    if (gunFlip && col) {
+        void* t = CompTransform(col);
+        if (t) {
+            Vector3 s = GetLocalScale(t);
+            SetLocalScale(t, Vector3(-s.x, s.y, s.z));
+            did = true;
+        }
+    }
+    if (gunLevitate && rb) {
+        RBSetIsKinematic(rb, false);
+        RBSetUseGravity(rb, false);
+        RBWakeUp(rb);
+        RBSetVelocity(rb, Vector3(0, std::max(1.f, gpf * 0.5f), 0));
+        did = true;
+    }
+    if (gunResetVel && rb) {
+        RBSetVelocity(rb, Vector3(0, 0, 0));
+        if (RB_set_angularVelocity.valid()) RBSetAngularVelocity(rb, Vector3(0, 0, 0));
+        RBWakeUp(rb);
+        did = true;
+    }
+    if (gunMassless && rb) {
+        RBSetMass(rb, 0.05f);
+        RBSetIsKinematic(rb, false);
+        RBWakeUp(rb);
+        did = true;
+    }
+    if (gunRotate && col) {
+        void* t = CompTransform(col);
+        if (t && Tr_get_eulerAngles.valid() && Tr_set_eulerAngles.valid()) {
+            Vector3 e = CallI<Vector3>(Tr_get_eulerAngles, t);
+            CallI<void>(Tr_set_eulerAngles, t, Vector3(e.x, e.y + 90.f, e.z));
+            did = true;
+        }
+    }
+    if (gunSpark) {
+        if (cRigidbody) {
+            int made = 0;
+            for (int i = 0; i < 6; i++) {
+                void* go = CreatePrimitive(0);
+                if (!go) break;
+                if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_GunSpark"));
+                void* t = GOTransform(go);
+                float sc = 0.10f + 0.03f * (float) (i & 1);
+                if (t) {
+                    SetPosition(t, point + Vector3(0, 0.08f, 0));
+                    SetLocalScale(t, Vector3(sc, sc, sc));
+                }
+                void* rend = GOGetComponent(go, cRenderer);
+                if (rend) AssignCachedOverlayMaterial(rend, 1 + (i % 15), HSVToRGB((float) ((tickCount * 17 + i * 53) % 360) / 360.f, 0.95f, 1.f));
+                void* srb = AddComponent(go, cRigidbody);
+                if (srb) {
+                    float a = (float) i * 1.047f;
+                    RBSetMass(srb, 0.2f);
+                    RBSetUseGravity(srb, false);
+                    RBSetVelocity(srb, Vector3(std::cos(a) * 3.f, 2.f, std::sin(a) * 3.f));
+                }
+                funObjs.push_back(go);
+                made++;
+            }
+            while (funObjs.size() > 70) {
+                void* old = funObjs.front();
+                funObjs.erase(funObjs.begin());
+                if (old && IsAlive(old)) Destroy(old);
+            }
+            did = did || made > 0;
+        }
+    }
+    if (gunVibrate && rb) {
+        RBSetIsKinematic(rb, false);
+        RBWakeUp(rb);
+        float t = (float) tickCount;
+        RBAddForce(rb, Vector3(std::sin(t * 12.9f) * gpf, std::cos(t * 7.3f) * gpf, std::sin(t * 3.7f) * gpf), 1);
+        did = true;
+    }
+    if ((gunShock || gunImplode) && cRigidbody) {
+        int n = 0;
+        for (void* orb : FindObjectsOfType(cRigidbody)) {
+            if (!orb || !IsAlive(orb) || RBGetIsKinematic(orb)) continue;
+            if (playerRb && orb == playerRb) continue;
+            void* go = CompGameObject(orb);
+            if (!go || IsOurObject(go) || IsPlayerObject(go)) continue;
+            Vector3 d = RBGetPosition(orb) - point;
+            float dist = Length(d);
+            if (dist > 5.f) continue;
+            Vector3 dir = dist > 0.05f ? d / dist : Vector3(0, 1, 0);
+            if (gunImplode) dir = dir * -0.6f;
+            RBWakeUp(orb);
+            RBAddForce(orb, dir * (gpf * (gunImplode ? 1.5f : 2.f)) + Vector3(0, 2.f, 0), 1);
+            if (++n >= 24) break;
+        }
+        did = true;
+    }
+    if (gunTrap && cRigidbody) {
+        int n = 0;
+        for (void* orb : FindObjectsOfType(cRigidbody)) {
+            if (!orb || !IsAlive(orb) || RBGetIsKinematic(orb)) continue;
+            if (playerRb && orb == playerRb) continue;
+            void* go = CompGameObject(orb);
+            if (!go || IsOurObject(go) || IsPlayerObject(go)) continue;
+            if (Distance(RBGetPosition(orb), point) > 4.f) continue;
+            bool already = false;
+            for (auto& s : gunFrozenList) if (s.rb == orb) { already = true; break; }
+            if (already) continue;
+            bool kin = RBGetIsKinematic(orb);
+            RBSetVelocity(orb, Vector3(0, 0, 0));
+            if (RB_set_angularVelocity.valid()) RBSetAngularVelocity(orb, Vector3(0, 0, 0));
+            RBSetIsKinematic(orb, true);
+            gunFrozenList.push_back({orb, kin});
+            if (++n >= 20) break;
+        }
+        did = true;
+    }
+    if (gunSmite && rb) {
+        RBSetIsKinematic(rb, false);
+        RBSetUseGravity(rb, true);
+        RBWakeUp(rb);
+        RBAddForce(rb, Vector3(0, 400.f, 0) + r.direction * 30.f, 1);
+        did = true;
+    }
+    if (did) {
+        gunLastDid = true;
+        input.clickEdge = false;
+        gunRecoil = 1.f;
+        Haptic(0.4f, 0.05f);
+    }
+}
+
+void Menu::FireGunAtAim() {
+    if (pendingBind) { Notify("Cancel Bind mode first", 2.f); PlayUiSound(SFX_ERROR); return; }
+    bool anyInstant = gunTeleport || gunPlatform || gunCube || gunFreeze || gunDelete || gunForce || gunExplode ||
+                      gunScaleUp || gunScaleDown || gunPaint || gunDupe || gunLaunch || gunZeroG ||
+                      gunFreezeRot || gunHeavy ||
+                      gunSpin || gunPull || gunPush || gunUnfreeze || gunAnchor || gunFlip ||
+                      gunLevitate || gunResetVel || gunMassless || gunRotate || gunSpark || gunVibrate ||
+                      gunShock || gunImplode || gunTrap || gunSmite ||
+                      fgPunchPowerMult > 1.001f || fgPunchRangeMult > 1.001f || fgPunchKnockdownMult > 1.001f ||
+                      fgPunchLaunchMult > 1.001f || fgPunchVibeMult > 1.001f || fgOnePunch;
+    if (!anyInstant) {
+        if (gunGrab || gunMagnet)
+            Notify("Grab/Magnet: close menu and hold Trigger", 2.6f);
+        else
+            Notify("Turn on a Gun or Punch mod first", 2.6f);
+        PlayUiSound(SFX_ERROR);
+        return;
+    }
+    Ray prevRay = input.ray;
+    bool prevHas = input.hasRay;
+    bool prevHeld = input.clickHeld;
+    bool prevEdge = input.clickEdge;
+    input.ray = CamRay();
+    input.hasRay = true;
+    input.clickHeld = false;
+    input.clickEdge = true;
+    HandleWorldClick();
+    input.ray = prevRay;
+    input.hasRay = prevHas;
+    input.clickHeld = prevHeld;
+    input.clickEdge = prevEdge;
+    if (gunLastDid) {
+        gunRecoil = 1.f;
+        Notify("GUN FIRED (center aim)", 1.4f);
+        Haptic(0.55f, 0.06f);
+    } else {
+        Notify("Gun: nothing valid under center aim", 2.2f);
+        PlayUiSound(SFX_ERROR);
+    }
+}
+
+static void NetBuildSpawnNamesFromTargets(Menu& menu, bool notify) {
+    std::vector<std::string> names;
+    names.reserve(32);
+    for (const NetPrefabTarget& t : gNetPrefabs) {
+        if (t.name.empty()) continue;
+        if (std::find(names.begin(), names.end(), t.name) == names.end()) names.push_back(t.name);
+        if (names.size() >= 24) break;
+    }
+    static const char* kDefaults[] = {"Cube", "Sphere", "Player", "Ball", "Grenade", "Platform", "Box", "Rock"};
+    for (const char* d : kDefaults) {
+        if (names.size() >= 32) break;
+        if (std::find(names.begin(), names.end(), std::string(d)) == names.end()) names.push_back(d);
+    }
+    std::string cur;
+    if (gNetSpawnIdx >= 0 && gNetSpawnIdx < (int) gNetSpawnNames.size()) cur = gNetSpawnNames[gNetSpawnIdx];
+    gNetSpawnNames = std::move(names);
+    gNetSpawnIdx = 0;
+    if (!cur.empty()) {
+        auto it = std::find(gNetSpawnNames.begin(), gNetSpawnNames.end(), cur);
+        if (it != gNetSpawnNames.end()) gNetSpawnIdx = (int) (it - gNetSpawnNames.begin());
+    }
+    std::string list;
+    for (size_t i = 0; i < gNetSpawnNames.size() && i < 16; i++) {
+        if (i) list += ", ";
+        list += gNetSpawnNames[i];
+    }
+    Log("net spawn list: %zu name(s): %s", gNetSpawnNames.size(), list.c_str());
+    if (notify) {
+        char b[220];
+        snprintf(b, sizeof(b), "Net Spawn list: %d prefab name(s), target '%s'", (int) gNetSpawnNames.size(),
+                 menu.NetSpawnTargetName().c_str());
+        menu.Notify(b, 3.0f);
+        Log("%s", b);
+    }
+    menu.uiDirtyText = true;
+}
+
+static void* NetResolvePhotonNetwork() {
+    void* pn = FindClass("Photon.Pun", "PhotonNetwork");
+    if (!pn) pn = FindClass("", "PhotonNetwork");
+    if (!pn) pn = FindClassAnywhere("PhotonNetwork");
+    return pn;
+}
+
+static MethodRef NetFindSpawnMethod(void* pn, const char* name, int& argc) {
+    argc = 5;
+    MethodRef m = FindMethod(pn, name, {TS::String(), TS::Wildcard(), TS::Wildcard(), TS::Wildcard(), TS::Wildcard()}, false);
+    if (m.valid()) return m;
+    argc = 4;
+    m = FindMethod(pn, name, {TS::String(), TS::Wildcard(), TS::Wildcard(), TS::Wildcard()}, false);
+    if (m.valid()) return m;
+    argc = 3;
+    m = FindMethod(pn, name, {TS::String(), TS::Wildcard(), TS::Wildcard()}, false);
+    if (m.valid()) return m;
+    argc = 2;
+    m = FindMethod(pn, name, {TS::String(), TS::Wildcard()}, false);
+    if (m.valid()) return m;
+    argc = 1;
+    return FindMethod(pn, name, {TS::String()}, false);
+}
+
+std::string Menu::NetSpawnTargetName() const {
+    if (gNetSpawnNames.empty()) return "Cube";
+    int i = gNetSpawnIdx;
+    if (i < 0 || i >= (int) gNetSpawnNames.size()) i = 0;
+    return gNetSpawnNames[i];
+}
+
+int Menu::NetSpawnTargetCount() const { return (int) gNetSpawnNames.size(); }
+
+void Menu::NetSpawnRefreshList() {
+    ScanNetPrefabs(*this, realNow);
+    NetBuildSpawnNamesFromTargets(*this, true);
+    if (!gNetScanOn) ClearNetPrefabs();
+}
+
+void Menu::NetSpawnCycleTarget(int dir) {
+    if (gNetSpawnNames.empty()) {
+        NetSpawnRefreshList();
+        return;
+    }
+    int n = (int) gNetSpawnNames.size();
+    if (n <= 0) return;
+    if (dir == 0) dir = 1;
+    gNetSpawnIdx = ((gNetSpawnIdx + dir) % n + n) % n;
+    std::string s = "Net Spawn target: " + NetSpawnTargetName() + " (" + std::to_string(gNetSpawnIdx + 1) + "/" +
+                    std::to_string(n) + ")";
+    Notify(s, 2.2f);
+    Log("%s", s.c_str());
+    uiDirtyText = true;
+}
+
+void Menu::NetSpawnAt(int where, int kind) {
+    if (gNetSpawnNames.empty()) NetSpawnRefreshList();
+    std::string prefab = NetSpawnTargetName();
+    void* pn = NetResolvePhotonNetwork();
+    if (!pn) {
+        Notify("Net Spawn: PhotonNetwork unavailable", 2.8f);
+        Log("net spawn: PhotonNetwork class not found");
+        PlayUiSound(SFX_ERROR);
+        return;
+    }
+    const char* mname = kind == 1 ? "InstantiateRoomObject" : (kind == 2 ? "InstantiateSceneObject" : "Instantiate");
+    int argc = 0;
+    MethodRef m = NetFindSpawnMethod(pn, mname, argc);
+    if (!m.valid() || !m.info || !api.runtime_invoke) {
+        char b[160];
+        snprintf(b, sizeof(b), "Net Spawn: PhotonNetwork.%s unavailable", mname);
+        Notify(b, 2.8f);
+        Log("net spawn: method %s not found (class=%p)", mname, pn);
+        PlayUiSound(SFX_ERROR);
+        return;
+    }
+    Ray r = CamRay();
+    Vector3 pos{};
+    if (where == 0) {
+        RaycastHit hit{};
+        bool hasHit = RaycastWorld(r, hit);
+        pos = hasHit ? hit.point + hit.normal * 0.4f : r.origin + r.direction * 3.f;
+    } else if (where == 1) {
+        pos = r.origin + r.direction * 2.5f;
+    } else {
+        pos = PlayerPos() + Vector3(0.f, 0.4f, 0.f);
+    }
+    Quaternion rot = Identity();
+    if (camT && IsAlive(camT)) rot = GetRotation(camT);
+    void* str = NewStringRaw(prefab.c_str());
+    if (!str) {
+        Notify("Net Spawn: failed to allocate prefab name", 2.6f);
+        return;
+    }
+    uint8_t group = 0;
+    void* data = nullptr;
+    void* a5[5] = {&str, &pos, &rot, &group, &data};
+    void* a4[4] = {&str, &pos, &rot, &group};
+    void* a3[3] = {&str, &pos, &rot};
+    void* a2[2] = {&str, &pos};
+    void* a1[1] = {&str};
+    void** params = argc == 5 ? a5 : (argc == 4 ? a4 : (argc == 3 ? a3 : (argc == 2 ? a2 : a1)));
+    void* exc = nullptr;
+    void* ret = api.runtime_invoke(m.info, nullptr, params, &exc);
+    bool ok = exc == nullptr && ret != nullptr;
+    if (ok) {
+        gNetSpawned.push_back(ret);
+        if (gNetSpawned.size() > 128) gNetSpawned.erase(gNetSpawned.begin());
+    }
+    const char* whereName = where == 0 ? "aim" : (where == 1 ? "front" : "feet");
+    char b[260];
+    snprintf(b, sizeof(b), "Net Spawn %s: '%s' at %s (%s, argc=%d)", ok ? "OK" : "FAILED", prefab.c_str(), whereName,
+             mname, argc);
+    Notify(b, ok ? 2.8f : 3.2f);
+    Log("%s ret=%p exc=%p pos=(%.1f,%.1f,%.1f)", b, ret, exc, pos.x, pos.y, pos.z);
+    if (!ok) PlayUiSound(SFX_ERROR);
+    uiDirtyText = true;
+}
+
+void Menu::NetSpawnClear() {
+    void* pn = NetResolvePhotonNetwork();
+    MethodRef mDestroy;
+    if (pn) mDestroy = FindMethod(pn, "Destroy", {TS::Wildcard()}, false);
+    int n = 0;
+    for (void* go : gNetSpawned) {
+        if (!go || !IsAlive(go)) continue;
+        if (mDestroy.valid() && mDestroy.info && api.runtime_invoke) {
+            void* a = go;
+            void* p[1] = {&a};
+            void* exc = nullptr;
+            api.runtime_invoke(mDestroy.info, nullptr, p, &exc);
+            if (!exc) n++;
+        } else {
+            Destroy(go);
+            n++;
+        }
+    }
+    gNetSpawned.clear();
+    char b[128];
+    snprintf(b, sizeof(b), "Net Spawn: destroyed %d spawned object(s)", n);
+    Notify(b, 2.6f);
+    Log("%s", b);
+    uiDirtyText = true;
+}
+
+bool Menu::NetPrefabScannerActive() const { return gNetScanOn; }
+
+void Menu::ToggleNetPrefabScanner(bool on) {
+    gNetScanOn = on;
+    gNetScanNext = 0.f;
+    if (auto* m = FindMod("netprefab")) m->enabled = on;
+    if (auto* m = FindMod("gen_netprefab")) m->enabled = on;
+    if (!on) {
+        ClearNetPrefabs();
+        gNetLastViews = gNetLastMarked = -1;
+        if (!espEnabled && !tracersEnabled) overlayCleanupPending = true;
+        Notify("Net Prefab Scanner OFF", 1.4f);
+        return;
+    }
+    ScanNetPrefabs(*this, realNow);
+    char b[160];
+    if (!gNetViewCls) snprintf(b, sizeof(b), "Net Prefab Scanner: PhotonView / NetworkObject not found");
+    else snprintf(b, sizeof(b), "Net Prefab Scanner ON: %zu networked prefab(s)", gNetPrefabs.size());
+    Notify(b, 2.8f);
+    Log("%s", b);
+}
+
+void Menu::NetPrefabScanNow() {
+    ScanNetPrefabs(*this, realNow);
+    if (!gNetViewCls) {
+        Notify("Net Prefab Scan: PhotonView unavailable", 2.6f);
+        Log("net prefab scan: class unavailable");
+        return;
+    }
+    int marked = (int) gNetPrefabs.size();
+    Log("net prefab list: %d marked target(s) (views=%d)", marked, gNetLastViews);
+    for (size_t i = 0; i < gNetPrefabs.size(); i++) {
+        const NetPrefabTarget& t = gNetPrefabs[i];
+        Log("net prefab[%zu]: '%s' viewID=%d mine=%d dist=%.1fm pos=(%.1f,%.1f,%.1f)",
+            i, t.name.c_str(), t.viewId, t.mine ? 1 : 0, t.dist,
+            t.center.x, t.center.y, t.center.z);
+    }
+    char b[220];
+    if (marked == 0) {
+        snprintf(b, sizeof(b), "Net Prefab Scan: 0 in range (views=%d)", gNetLastViews);
+    } else {
+        snprintf(b, sizeof(b), "Net Prefab Scan: %d found - nearest '%s' %.1fm (viewID %d%s)",
+                 marked, gNetPrefabs[0].name.c_str(), gNetPrefabs[0].dist, gNetPrefabs[0].viewId,
+                 gNetPrefabs[0].mine ? ", mine" : "");
+    }
+    Notify(b, 3.2f);
+    Log("%s", b);
+    NetBuildSpawnNamesFromTargets(*this, false);
+    if (!gNetScanOn) ClearNetPrefabs();
+}
+
+void Menu::ResetNetPrefabScanner() {
+    gNetScanOn = false;
+    gNetScanNext = 0.f;
+    ClearNetPrefabs();
+    gNetLastViews = gNetLastMarked = -1;
+    if (auto* m = FindMod("netprefab")) m->enabled = false;
+    if (auto* m = FindMod("gen_netprefab")) m->enabled = false;
+}
+
+} // namespace UM

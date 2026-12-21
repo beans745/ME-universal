@@ -1,0 +1,10 @@
+frida/__init__.py,sha256=yIv71icId2BRUgW575H_szfC8ach6E_XD_Tu_4Zy5cc,116975
+frida/_frida.pyd,sha256=WNElk5uidAwal6uBrHVIPO2SnQ2MqLQGVIG3BlOeUCo,170139648
+frida/_frida.pyi,sha256=ilq3mID9wcRRXjI7baEZCVexTTZT1x42gg2hdFiW_Eg,47205
+frida/aio.py,sha256=AGBbNr7i0EKuR5aDVpcx-F9AuEyAt4k70wA1cC1rHL0,118367
+frida/py.typed,sha256=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU,0
+frida-17.32.1.dist-info/licenses/COPYING,sha256=gDuLWqQVEDAiGzw_caZF2mJBk4Qh5JkBREp55cynX6g,2466
+frida-17.32.1.dist-info/METADATA,sha256=Z-v77MKmDVRmof6cMON9NnqQDMK44rj-B9aO0RR33s4,2330
+frida-17.32.1.dist-info/WHEEL,sha256=E6UA2x2Qt57v4FG8IHBHUzo8ApShzaJQHiWvwQba8O4,99
+frida-17.32.1.dist-info/top_level.txt,sha256=oN8vsVLldC7oANGKeaEE7b3L_7C-UCCVJKfiWucfYNE,6
+frida-17.32.1.dist-info/RECORD,,

@@ -1,0 +1,216 @@
+ME universal Menu - Portable Folder
+===================================
+
+Auto-connect the headset (Windows & Linux)
+------------------------------------------
+  ConnectHeadset.bat        (Windows)
+  ./connect_headset.sh      (Linux)
+
+  Run this first if ADB is not connected yet. It tries, in order:
+    1. USB cable (already-authorized devices; waits briefly for the
+       "Allow USB debugging" prompt if the headset is unauthorized).
+    2. Saved wireless IP in headset_ip.txt.
+    3. mDNS discovery of wireless ADB services on the local network.
+    4. A quick scan of your local network for wireless ADB (port 5555).
+    5. Asks you to type the headset IP if nothing was found.
+
+  You can also pass the IP directly:
+    ConnectHeadset.bat 10.0.0.49:5555
+    ./connect_headset.sh 192.168.1.50
+
+  For Wi-Fi, wireless ADB must be enabled on the headset at least once
+  (connect USB, then run: platform-tools\adb.exe tcpip 5555), and the PC
+  and headset must be on the same network. The IP that worked is saved to
+  headset_ip.txt for next time; delete that file to clear it.
+
+Quick start (Windows)
+---------------------
+  1. Connect the headset with USB debugging enabled (USB or wireless ADB).
+     If needed, run ConnectHeadset.bat to auto-connect.
+  2. Double-click InjectMenu.bat.
+     - The interactive menu shows a colored logo, live device/foreground/Frida
+       status, the game list (with running indicators) and tools:
+       Auto-detect, Current foreground app, Inject any package, Process viewer,
+       Device/game status, Logs, Stop Frida server & clean up, Exit.
+     - Pick a game number (1-5) or a tool number. The injector deploys
+       libIIUniversalMenu.so and attaches with Frida; it does not restart a
+       game that is already running.
+     - The first run unpacks the bundled Frida runtime/server into a cache
+       folder under %LOCALAPPDATA%\MEUniversal (a few seconds). Later runs
+       reuse the cache and start immediately. The portable folder itself is
+       never modified at runtime.
+     - Frida server selection: a hidden Frida server already listening on
+       127.0.0.1:45129 (for example the "sensorhub" process) is reused only
+       if it can see the target app; an existing 127.0.0.1:27043 server is
+       reused only if it is reachable AND can see the target app. Reachable
+       servers that cannot see the app (usually running without root) are
+       left running untouched, and the injector starts its own root server on
+       a free port (27043-27054). Set ME_FRIDA_PORT=<port> to force a port.
+  3. In the game, press A on the right controller to open the menu.
+     - Every menu section now has sub-tabs along the top of the mod list to
+       group its mods (for example "Net Prefabs" under Server); L-Stick
+       switches tabs, R-Stick scrolls pages.
+     - The Net Prefab scanner and spawner now live in Server > Net Prefabs.
+       Spawning is for PRIVATE LOBBIES ONLY (account-ban risk).
+  4. Choose "Stop Frida server" in the menu (or run "InjectMenu.bat stop") to
+     stop the Frida server we started and remove the ADB port forwards we
+     added. A hidden "sensorhub" server and its existing port forward are
+     never killed/removed.
+  5. Process viewer: choose "Process viewer" in the menu, or run
+     "InjectMenu.bat procs" (add "all" to include non-app processes). It asks
+     the server to list every process Frida can see, tags the foreground app,
+     supported games and processes with the menu loaded, and warns when
+     running apps are hidden from Frida (non-root server). If apps are hidden
+     it starts the injector's own root server on a free port and cleans it up
+     afterwards.
+  6. If something fails, run "InjectMenu.bat logs 40" to print recent
+     UniversalMenu logcat lines, or "InjectMenu.bat check" to test the Python
+     and Frida runtime without a headset.
+
+Quick start (Linux)
+-------------------
+  1. Connect the headset with USB debugging enabled (USB or wireless ADB).
+     For USB on Debian/Ubuntu you may need the udev rules from
+     "android-sdk-platform-tools-common"; wireless ADB needs no udev rules.
+  2. chmod +x injectmenu.sh connect_headset.sh   (if the copy lost exec bits)
+  3. ./connect_headset.sh     (if ADB is not connected yet)
+  4. ./injectmenu.sh
+     - Same interactive menu and options as Windows (games 1-5, then Auto,
+       Current, Any, Process viewer, Status, Logs, Stop, Exit).
+     - The first run unpacks the bundled Frida runtime/server into
+       ~/.cache/me-universal (override with ME_CACHE_DIR).
+  5. In the game, press A on the right controller to open the menu.
+  6. Choose "Stop Frida server" in the menu (or run "./injectmenu.sh stop")
+     to clean up.
+
+  CLI examples (both platforms):
+     InjectMenu.bat status          ./injectmenu.sh status
+     InjectMenu.bat auto            ./injectmenu.sh auto
+     InjectMenu.bat gt              ./injectmenu.sh gt
+     InjectMenu.bat any com.x.y     ./injectmenu.sh any com.x.y
+     InjectMenu.bat procs           ./injectmenu.sh procs
+     InjectMenu.bat procs all       ./injectmenu.sh procs all
+     InjectMenu.bat stop            ./injectmenu.sh stop
+     InjectMenu.bat logs 40         ./injectmenu.sh logs 40
+     InjectMenu.bat check           ./injectmenu.sh check
+     InjectMenu.bat version         ./injectmenu.sh version
+
+  Injector terminal UI:
+     - ANSI colors and Unicode logo/boxes are enabled automatically on a
+       color terminal (UTF-8 output + Windows VT mode on). For plain output
+       set NO_COLOR=1 or ME_PLAIN=1; set ME_NO_CLEAR=1 to keep the scrollback
+       when the interactive menu redraws; FORCE_COLOR=1 forces color when
+       stdout is redirected.
+     - "status" now also shows whether each running game is visible through
+       Frida (visible / NOT visible) and which server port was probed.
+
+  WARNING: Use private lobbies only. Modding online games can get your
+  account banned - use a secondary account where possible.
+
+What is in this folder
+----------------------
+  ConnectHeadset.bat       Windows auto-connect launcher (USB or Wi-Fi).
+  connect_headset.sh       Linux auto-connect launcher.
+  tools\connect_headset.py Auto-connect logic (USB, saved IP, mDNS, LAN scan).
+  headset_ip.txt           Saved wireless ADB address (created after a
+                           successful Wi-Fi connect; safe to delete).
+  platform-tools\          Windows ADB (adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll).
+  platform-tools-linux\    Linux ADB (x86_64). Both are used automatically.
+  frida-server\            Bundled Frida server for the headset, stored
+                           compressed as frida-server-17.32.1-android-arm64.xz.
+                           The injector unpacks it on first use and uploads it
+                           to /data/local/tmp/kworker.
+  tools\vendor\            Bundled Frida Python runtime for Windows
+                           (17.32.1, win_amd64, abi3 - Python 3.7+). The big
+                           compiled core is stored as frida\_frida.pyd.xz plus
+                           typing_extensions for Python 3.7-3.10.
+  tools\vendor-linux\      Bundled Frida Python runtime for Linux x86_64
+                           (17.32.1, manylinux1_x86_64, abi3 - Python 3.7+),
+                           with frida\_frida.abi3.so.xz.
+  tools\frida_runtime.json Sizes and SHA-256 hashes used to verify/unpack the
+                           compressed Frida runtime and server archives.
+  tools\universal_injector.py   Injector logic (ADB deploy + two-stage Frida
+                           injection: direct dlopen, then JNI_OnLoad).
+  InjectMenu.bat           Windows launcher (prefers "py -3").
+  injectmenu.sh            Linux launcher.
+  libIIUniversalMenu.so    Built arm64 menu library used for injection.
+  ME-universal.apk         Optional APK wrapper. It is NOT installed on the
+                           headset and NOT needed for injection.
+  app\src\, gradle\, ...   Source and Gradle project for rebuilding.
+
+  The large Frida binaries are stored compressed in the folder and unpacked
+  once into the user cache:
+    Windows: %LOCALAPPDATA%\MEUniversal\
+    Linux:   ~/.cache/me-universal/ (or $ME_CACHE_DIR)
+  Deleting that cache is safe; it is recreated on the next run. The cache is
+  outside the portable folder, so the folder stays about 175 MB instead of
+  about 1 GB. Build caches (.gradle, .idea, app\build, app\.cxx) and unused
+  non-arm64 OpenSSL libraries were removed; the final .so and APK are kept at
+  the top level.
+
+Injection and compatibility notes
+---------------------------------
+  - The menu library is loaded with a direct dlopen(RTLD_NOW) and JNI_OnLoad is
+    called from a separate Frida attach.  Frida's Module.load() runs on the
+    gum-js-loop thread and crashes Unity IL2CPP games, so it is not used.
+  - Library deployment verifies the remote MD5 and requires root (su).  A
+    checksum mismatch stops before injection instead of loading a truncated
+    or stale library.
+  - On the known Quest 3S build whose zygote64 (zymbiote) corrupts libmedia.so
+    and a libandroid_runtime.so GOT slot, the injector repairs each freshly
+    launched game process right after spawn, before Unity finishes loading.
+    The repair only runs when the headset's on-disk libmedia.so and
+    libandroid_runtime.so match the known MD5 hashes; otherwise it is skipped
+    automatically.  Set ME_NO_ZYMB_REPAIR=1 to disable it.
+  - Animal Company (Unity 6000.3) uses GorillaLocomotion / NetPlayer /
+    PlayerController bindings and pointer-sized IL2CPP GC handles.  Local
+    player, movement, long arms and speed boost bind in the main menu; ESP and
+    other NetPlayer features bind once you are in a lobby.
+  - Cleanup only stops a Frida server this run started.  Reused servers
+    (including the hidden "sensorhub" server and its forward) are left alone;
+    "stop" only targets kworker/frida-server and the injector's own forward.
+    A failed run that never reached Frida leaves existing servers untouched.
+  - JNI_OnLoad return values are validated; if the process dies after loading,
+    the injector prints recent UniversalMenu logcat lines automatically.
+  - The injector never modifies installed APKs/OBBs, never restarts a game
+    that already has the menu loaded without asking, and never kills a hidden
+    "sensorhub" Frida server or removes its existing ADB forward.
+  - Visible branding is "ME universal" / "ME"; internal symbols and files keep
+    their original names.
+
+Soundboard web GUI
+------------------
+  - Open the Soundboard tab in the menu and start the upload server.  The
+    headset listens on port 8088; open http://<headset-ip>:8088/ from a PC or
+    phone on the same network (or use an adb forward such as
+    "adb forward tcp:18088 tcp:8088" and open http://127.0.0.1:18088/).
+  - The web GUI supports uploading audio files, preview playback, mic playback,
+    robot-voice text-to-speech with voice presets, and stop controls.  Typed
+    robot words work through the mic path and mic+local playback, with a local
+    preview fallback.
+  - Main endpoints: / (web GUI), /health, /list, /upload, /tts, /tts/stop,
+    /stop (plus /api/state, /file, /play, /delete used by the GUI).
+  - Stop the upload server from the menu when finished.
+
+Requirements
+------------
+  - Windows x64 or Linux x86_64 with 64-bit Python 3.7+ in PATH
+    ("py -3" or "python" on Windows, "python3" on Linux).
+  - A standard Python build with the built-in lzma module (included in
+    official Windows/macOS/Linux Python builds) for unpacking the bundled
+    Frida archives.
+  - An arm64 Quest/Android headset with USB debugging and root (su).
+  - Rebuilding the C++ library requires Android SDK/NDK/Gradle, which are not
+    bundled. On Windows run "gradlew.bat assembleDebug"; on Linux run
+    "chmod +x gradlew && ./gradlew assembleDebug" after pointing
+    local.properties (or ANDROID_HOME) at your SDK. Only arm64-v8a is built.
+  - On Linux ARM (aarch64) hosts, install Frida with:
+    python3 -m pip install frida==17.32.1
+  - If InjectMenu.bat reports "Frida runtime failed to load", it now prints
+    the Python version and the real import error.  Common causes: only the
+    small update zip was copied (it has no tools\vendor), Python is 32-bit,
+    Python is older than 3.7, or Python lacks lzma support.  Reinstall the
+    runtime with:
+    python -m pip install --target tools\vendor frida==17.32.1 typing_extensions
+    or re-extract the full ME universal.zip (which includes
+    tools\frida_runtime.json and the .xz archives).
