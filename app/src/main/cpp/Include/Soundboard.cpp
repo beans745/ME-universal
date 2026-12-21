@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -200,6 +201,23 @@ int gWebPlayMode = 1;
 bool gWebPlayLoop = false;
 std::string gWebStatusSelected;
 bool gWebStatusMic = false, gWebStatusPreview = false, gWebStatusLoading = false, gWebStatusLoop = false;
+
+// Always-on Web GUI auto-start state (main thread + HTTP thread flags).
+std::atomic<bool> gAutoStart{true};
+double gAutoStartAt = 0.0; // steady-clock seconds; 0 = schedule soon
+double NowSeconds() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+// Full remote menu control (HTTP thread queues -> main thread ProcessWebCommands).
+std::string gMenuSnapshot = "{\"ok\":true,\"ready\":false}";
+std::atomic<unsigned long long> gMenuSnapshotSeq{0};
+std::atomic<bool> gMenuSnapshotWanted{false};
+double gMenuLastBuildAt = -1e9;
+bool gWebMenuCmdPending = false;
+std::string gWebMenuCmdAction, gWebMenuCmdId, gWebMenuCmdValue;
+bool gWebMenuCmdRecenter = false;
 
 int TtsVoiceFromName(const std::string& raw) {
     std::string s;
@@ -522,13 +540,52 @@ footer{color:#6e7f99;font-size:12px;text-align:center;margin-top:22px}
 .toast{background:#17243bea;border:1px solid #38517a;border-left:4px solid var(--accent);border-radius:10px;padding:10px 12px;font-size:13px;box-shadow:0 12px 30px #0008;animation:tin .18s ease}
 .toast.err{border-left-color:var(--bad)}.toast.ok{border-left-color:var(--good)}
 @keyframes tin{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+.tabbar{display:flex;gap:8px;margin:0 0 16px;flex-wrap:wrap}
+.tabbtn{background:#0d1626;border:1px solid var(--line);color:var(--dim);font-weight:700;padding:10px 16px;border-radius:12px}
+.tabbtn:hover{color:var(--text);border-color:#3b5482}
+.tabbtn.active{color:#06101e;background:linear-gradient(135deg,#52d6ff,#b07cff);border-color:transparent;box-shadow:0 8px 24px #2aa9ff33}
+.mtop{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
+.mpill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#0c1525;border-radius:999px;padding:6px 11px;font-size:12px;color:var(--dim);max-width:100%}
+.mpill b{color:var(--text)}
+.mlayout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:16px;align-items:start}
+@media(max-width:880px){.mlayout{grid-template-columns:1fr}}
+.mcatlist{display:flex;flex-direction:column;gap:6px}
+.mcatbtn{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;background:#0c1525;border:1px solid var(--line);color:var(--text);font-weight:600;padding:9px 11px;border-radius:10px}
+.mcatbtn:hover{background:#12213a}
+.mcatbtn small{color:var(--dim);font-weight:600}
+.mcatbtn.active{border-color:var(--accent);background:#12213a;box-shadow:0 0 0 1px #37c8ff44}
+.mgchips{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
+.mgchip{border:1px solid var(--line);background:#0c1525;color:var(--dim);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer}
+.mgchip:hover{color:var(--text);border-color:var(--accent)}
+.mgchip.active{color:#06101e;background:linear-gradient(135deg,#52d6ff,#b07cff);border-color:transparent}
+.mheadrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-top:10px}
+.msrch{flex:1;min-width:160px;background:#0b1220;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:13px;outline:none}
+.msrch:focus{border-color:var(--accent);box-shadow:0 0 0 3px #37c8ff22}
+.mmods{display:flex;flex-direction:column;gap:9px}
+.mmod{background:#0d1626;border:1px solid var(--line);border-radius:13px;padding:12px;transition:border-color .15s,box-shadow .15s}
+.mmod.on{border-color:#35e3a5;box-shadow:0 0 0 1px #35e3a544}
+.mmod.danger{border-color:#7d2e40}
+.mmod-top{display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+.mmod-name{font-weight:700;font-size:14px;word-break:break-word}
+.mmod-id{color:var(--dim);font-size:11px;margin-top:2px;font-family:ui-monospace,Consolas,monospace}
+.mmod-desc{color:var(--dim);font-size:12.5px;line-height:1.45;margin-top:7px}
+.mmod-ctl{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-top:10px}
+.mbadge{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;padding:4px 8px;border-radius:999px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.mbadge.toggle{color:#8fd8ff}.mbadge.action{color:#ffd58a}.mbadge.cycle{color:#c9b4ff}.mbadge.slider{color:#8ef0c0}
+.mbadge.danger{color:#ff9aa8;border-color:#7d2e40}
+.mval{font-weight:700;font-size:13px;background:#0b1220;border:1px solid var(--line);border-radius:8px;padding:6px 9px;min-width:64px;text-align:center}
+.minput{width:96px;background:#0b1220;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:8px 9px;font-size:13px}
+.minline{display:flex;align-items:center;gap:8px;flex:1;min-width:190px;flex-wrap:wrap}
+input[type=range].mslider{flex:1;min-width:130px;accent-color:#52d6ff}
+.mmuted{color:var(--dim);font-size:12.5px}
+.mempty{border:1px dashed var(--line);border-radius:12px;padding:26px;text-align:center;color:var(--dim);font-size:13px}
 </style></head>
 <body><div id="toasts"></div>
 <div class="wrap">
 <header>
   <div class="brand">
     <div class="logo">ME</div>
-    <div><h1>ME universal Soundboard</h1><div class="sub">Headset soundboard and robot voice control panel</div></div>
+    <div><h1>ME universal Control Panel</h1><div class="sub">Headset soundboard, robot voice and full menu remote</div></div>
   </div>
   <div class="head-right">
     <span class="pill"><span id="netDot" class="dot"></span><span id="netText">Connecting…</span></span>
@@ -538,6 +595,12 @@ footer{color:#6e7f99;font-size:12px;text-align:center;margin-top:22px}
   </div>
 </header>
 
+<div class="tabbar">
+  <button type="button" class="tabbtn active" id="tabBtnSound">Soundboard &amp; Robot Voice</button>
+  <button type="button" class="tabbtn" id="tabBtnMenu">Menu Control</button>
+</div>
+
+<div id="tabSound">
 <div class="status-strip">
   <div class="stat"><div class="k">Selected in menu</div><div class="v" id="stSel">—</div></div>
   <div class="stat"><div class="k">Microphone out</div><div class="v dim" id="stMic">Idle</div></div>
@@ -599,6 +662,49 @@ footer{color:#6e7f99;font-size:12px;text-align:center;margin-top:22px}
         <div><b>Private lobby only.</b> Use mods responsibly — anti-cheat and account bans are your own risk.</div>
       </div>
       <div class="hint" style="margin-top:12px;margin-bottom:0">Server URL: <code id="guideUrl">—</code> · port 8088 · <span id="fileCount">0</span> file(s) in library</div>
+    </div>
+  </div>
+</div>
+</div>
+
+<div id="tabMenu" style="display:none">
+  <div class="card">
+    <h2>Full Menu Control <span class="mpill" id="mmConn">Connecting...</span></h2>
+    <div class="hint">Live remote for the in-headset ME universal menu: switch categories and groups, flip toggles, cycle options, drag sliders, press actions, change theme/style, and open or close the menu. Every command is applied on the headset's main thread and the view refreshes from the headset.</div>
+    <div class="mtop">
+      <button type="button" class="primary" id="mmOpen">Open Menu</button>
+      <button type="button" id="mmClose">Close Menu</button>
+      <button type="button" id="mmRecenter">Recenter Menu</button>
+      <button type="button" class="danger" id="mmReset">Reset All Mods</button>
+      <button type="button" class="danger" id="mmPanic">Panic (Reset + Close)</button>
+      <span class="mpill">Headset menu <b id="mmOpenState">-</b></span>
+    </div>
+    <div class="mtop">
+      <span class="mpill">Theme <b id="mmTheme">-</b></span>
+      <select id="mmThemeSel" aria-label="Theme"></select>
+      <span class="mpill">Style <b id="mmStyle">-</b></span>
+      <select id="mmStyleSel" aria-label="Style"></select>
+    </div>
+  </div>
+  <div class="mlayout">
+    <div class="card">
+      <h2>Categories</h2>
+      <div id="mmCats" class="mcatlist"><div class="mmuted">Loading menu...</div></div>
+    </div>
+    <div>
+      <div class="card">
+        <h2 id="mmCatTitle">-</h2>
+        <div id="mmGroups" class="mgchips"></div>
+        <div class="mheadrow">
+          <div class="mtop" style="margin-top:0">
+            <button type="button" class="small" id="mmPrevPage">Prev Page</button>
+            <span class="mpill">Page <b id="mmPage">1</b> / <b id="mmPages">1</b></span>
+            <button type="button" class="small" id="mmNextPage">Next Page</button>
+          </div>
+          <input id="mmSearch" class="msrch" type="search" placeholder="Search mods in this category...">
+        </div>
+      </div>
+      <div id="mmMods" class="mmods"></div>
     </div>
   </div>
 </div>
@@ -941,6 +1047,278 @@ bindUi();
 loadSaved();
 refresh(true);
 setInterval(() => { if (!document.hidden) refresh(false); }, 2200);
+
+// ===================== Full menu control tab =====================
+const MM = { state: null, cat: -1, group: 0, page: 1, query: '', busy: false, byId: new Map(), tab: 'sound' };
+
+function mmNum(v, d) { const n = Number(v); return Number.isFinite(n) ? n : d; }
+function mmFmtSlider(m) {
+  const dec = Math.max(0, Math.min(6, Number(m.sliderDecimals) || 0));
+  return mmNum(m.sliderVal, 0).toFixed(dec) + (m.sliderUnit || '');
+}
+function mmSyncSelects(s) {
+  const ts = $('mmThemeSel');
+  const themes = s.themes || [];
+  if (ts.options.length !== themes.length) {
+    ts.innerHTML = themes.map((n, i) => '<option value="' + i + '">' + esc(n) + '</option>').join('');
+  }
+  if (document.activeElement !== ts) ts.value = String(s.theme || 0);
+  const ss = $('mmStyleSel');
+  const styles = s.styles || [];
+  if (ss.options.length !== styles.length) {
+    ss.innerHTML = styles.map((n, i) => '<option value="' + i + '">' + esc(n) + '</option>').join('');
+  }
+  if (document.activeElement !== ss) ss.value = String(s.style || 0);
+}
+function mmFilteredMods(cat) {
+  const groups = cat.groups || [];
+  let mods = (cat.mods || []).slice();
+  if (groups.length > 1) {
+    const gname = groups[MM.group] || groups[0];
+    mods = mods.filter(m => m.group === gname);
+  }
+  const q = MM.query.trim().toLowerCase();
+  if (q) mods = mods.filter(m => (m.label + ' ' + m.id + ' ' + (m.desc || '')).toLowerCase().indexOf(q) >= 0);
+  return mods;
+}
+function mmRender() {
+  const s = MM.state;
+  if (!s || !s.ready) return;
+  $('mmConn').textContent = 'Menu online';
+  $('mmOpenState').textContent = s.open ? 'OPEN' : 'closed';
+  $('mmTheme').textContent = s.themeName || '-';
+  $('mmStyle').textContent = s.styleName || '-';
+  mmSyncSelects(s);
+  const cats = s.categories || [];
+  if (!cats.length) {
+    $('mmCats').innerHTML = '<div class="mmuted">Menu has no categories yet.</div>';
+    $('mmMods').innerHTML = '<div class="mempty">No categories available.</div>';
+    return;
+  }
+  if (MM.cat < 0 || MM.cat >= cats.length) MM.cat = Math.max(0, Math.min(cats.length - 1, s.catIndex || 0));
+  const cat = cats[MM.cat];
+  const groups = cat.groups || [];
+  if (MM.group < 0 || MM.group >= Math.max(1, groups.length)) MM.group = 0;
+  $('mmCats').innerHTML = cats.map((c, i) =>
+    '<button type="button" class="mcatbtn' + (i === MM.cat ? ' active' : '') + '" data-cat="' + i + '"><span>' + esc(c.name) + '</span><small>' + (c.mods ? c.mods.length : 0) + '</small></button>'
+  ).join('');
+  $('mmCatTitle').textContent = cat.name + ' (' + (cat.mods ? cat.mods.length : 0) + ' mods)';
+  $('mmGroups').innerHTML = groups.length > 1 ? groups.map((g, i) =>
+    '<button type="button" class="mgchip' + (i === MM.group ? ' active' : '') + '" data-group="' + i + '">' + esc(g) + '</button>'
+  ).join('') : '';
+  const mods = mmFilteredMods(cat);
+  const pageSize = 8;
+  const pages = Math.max(1, Math.ceil(mods.length / pageSize));
+  if (MM.page > pages) MM.page = pages;
+  if (MM.page < 1) MM.page = 1;
+  $('mmPage').textContent = String(MM.page);
+  $('mmPages').textContent = String(pages);
+  $('mmPrevPage').disabled = MM.page <= 1;
+  $('mmNextPage').disabled = MM.page >= pages;
+  MM.byId = new Map();
+  const slice = mods.slice((MM.page - 1) * pageSize, MM.page * pageSize);
+  if (!slice.length) {
+    $('mmMods').innerHTML = '<div class="mempty">' + (MM.query.trim() ? 'No mods match your search.' : 'No mods in this group.') + '</div>';
+    return;
+  }
+  const html = slice.map(m => {
+    MM.byId.set(m.id, m);
+    const cls = 'mmod' + (m.type === 'toggle' && m.enabled ? ' on' : '') + (m.danger ? ' danger' : '');
+    const idAttr = esc(m.id);
+    let ctl = '';
+    if (m.type === 'toggle') {
+      ctl = '<button type="button" class="' + (m.enabled ? 'good' : '') + '" data-mact="toggle" data-id="' + idAttr + '">' + (m.enabled ? 'ON - click to turn OFF' : 'OFF - click to turn ON') + '</button>';
+    } else if (m.type === 'action') {
+      ctl = '<button type="button" class="primary" data-mact="press" data-id="' + idAttr + '">Run</button>';
+    } else if (m.type === 'cycle') {
+      const vals = m.values || [];
+      ctl = '<button type="button" class="small" data-mact="cycle" data-dir="-1" data-id="' + idAttr + '">&lt; Prev</button>' +
+            '<span class="mval">' + esc(m.value || '-') + '</span>' +
+            '<button type="button" class="small" data-mact="cycle" data-dir="1" data-id="' + idAttr + '">Next &gt;</button>';
+      if (vals.length > 1) {
+        ctl += '<select data-mact="cycleset" data-id="' + idAttr + '">' +
+          vals.map((v, vi) => '<option value="' + vi + '"' + (vi === m.cycleIndex ? ' selected' : '') + '>' + esc(v) + '</option>').join('') + '</select>';
+      }
+    } else if (m.type === 'slider') {
+      const dec = Math.max(0, Math.min(6, Number(m.sliderDecimals) || 0));
+      ctl = '<div class="minline">' +
+        '<input type="range" class="mslider" data-mact="slide" data-id="' + idAttr + '" min="' + m.sliderMin + '" max="' + m.sliderMax + '" step="' + m.sliderStep + '" value="' + m.sliderVal + '">' +
+        '<input type="number" class="minput" data-mact="slidenum" data-id="' + idAttr + '" min="' + m.sliderMin + '" max="' + m.sliderMax + '" step="' + m.sliderStep + '" value="' + Number(m.sliderVal).toFixed(dec) + '">' +
+        '<span class="mval" data-sval="' + idAttr + '">' + esc(mmFmtSlider(m)) + '</span></div>';
+    }
+    return '<div class="' + cls + '"><div class="mmod-top"><div><div class="mmod-name">' + esc(m.label || m.id) + '</div><div class="mmod-id">' + esc(m.id) + (m.group ? ' / ' + esc(m.group) : '') + '</div></div><span class="mbadge ' + esc(m.type) + (m.danger ? ' danger' : '') + '">' + esc(m.type) + (m.danger ? ' / danger' : '') + '</span></div>' +
+      (m.desc ? '<div class="mmod-desc">' + esc(m.desc) + '</div>' : '') +
+      '<div class="mmod-ctl">' + ctl + '</div></div>';
+  }).join('');
+  $('mmMods').innerHTML = html;
+}
+async function mmFetch(force) {
+  try {
+    const r = await fetch('/api/menu', { cache: 'no-store' });
+    const s = await readJson(r);
+    MM.state = s;
+    if (!s.ready) { $('mmConn').textContent = 'Menu starting...'; return false; }
+    const ae = document.activeElement;
+    if (!force && ae && $('mmMods').contains(ae)) {
+      $('mmConn').textContent = 'Menu online';
+      return true;
+    }
+    mmRender();
+    return true;
+  } catch (e) {
+    $('mmConn').textContent = 'Menu offline';
+    return false;
+  }
+}
+async function mmCommand(params, waitMs) {
+  if (MM.busy) return;
+  MM.busy = true;
+  try {
+    await post('/api/menu', params);
+    await new Promise(r => setTimeout(r, typeof waitMs === 'number' ? waitMs : 120));
+    await mmFetch(true);
+  } catch (e) {
+    toast('Menu: ' + e.message, 'err');
+  }
+  MM.busy = false;
+}
+async function mmSequence(list) {
+  if (MM.busy) return;
+  MM.busy = true;
+  try {
+    for (const p of list) {
+      await post('/api/menu', p);
+      await new Promise(r => setTimeout(r, 60));
+    }
+    await new Promise(r => setTimeout(r, 110));
+    await mmFetch(true);
+  } catch (e) {
+    toast('Menu: ' + e.message, 'err');
+  }
+  MM.busy = false;
+}
+function mmPickCategory(i) {
+  const s = MM.state;
+  if (!s || !s.ready) return;
+  const cats = s.categories || [];
+  if (i < 0 || i >= cats.length) return;
+  const cat = cats[i];
+  const groups = cat.groups || [];
+  MM.cat = i;
+  MM.group = Math.max(0, Math.min(Math.max(0, groups.length - 1), cat.groupCurrent || 0));
+  MM.page = 1;
+  MM.query = '';
+  $('mmSearch').value = '';
+  mmRender();
+  const cmds = [];
+  if (i !== s.catIndex) cmds.push({ action: 'cat', value: String(i) });
+  if (groups.length > 1) cmds.push({ action: 'group', value: String(MM.group) });
+  if (cmds.length) mmSequence(cmds);
+}
+function mmPickGroup(gi) {
+  const s = MM.state;
+  if (!s || !s.ready) return;
+  const cat = (s.categories || [])[MM.cat];
+  if (!cat) return;
+  const groups = cat.groups || [];
+  if (gi < 0 || gi >= groups.length) return;
+  MM.group = gi;
+  MM.page = 1;
+  mmRender();
+  const cmds = [];
+  if (MM.cat !== s.catIndex) cmds.push({ action: 'cat', value: String(MM.cat) });
+  if (groups.length > 1) cmds.push({ action: 'group', value: String(gi) });
+  if (cmds.length) mmSequence(cmds);
+}
+function mmSetPage(p) {
+  const s = MM.state;
+  if (!s || !s.ready) return;
+  const cat = (s.categories || [])[MM.cat];
+  if (!cat) return;
+  const groups = cat.groups || [];
+  const pages = Math.max(1, Math.ceil(mmFilteredMods(cat).length / 8));
+  if (p < 1 || p > pages || p === MM.page) return;
+  MM.page = p;
+  mmRender();
+  if (!MM.query.trim() && MM.cat === s.catIndex && (groups.length <= 1 || MM.group === cat.groupCurrent)) {
+    mmCommand({ action: 'page', value: String(p - 1) }, 60);
+  }
+}
+function mmBindMods() {
+  $('mmMods').addEventListener('click', e => {
+    const el = e.target.closest('[data-mact]');
+    if (!el || MM.busy) return;
+    const act = el.getAttribute('data-mact');
+    const id = el.getAttribute('data-id');
+    if (act === 'toggle' || act === 'press') mmCommand({ action: act, id: id });
+    else if (act === 'cycle') {
+      const m = MM.byId.get(id);
+      if (!m || !m.values || !m.values.length) return;
+      const dir = Number(el.getAttribute('data-dir')) || 1;
+      const n = m.values.length;
+      const cur = Math.max(0, Math.min(n - 1, Number(m.cycleIndex) || 0));
+      const target = (cur + dir + n) % n;
+      mmCommand({ action: 'set', id: id, value: String(target) });
+    }
+  });
+  $('mmMods').addEventListener('change', e => {
+    const el = e.target.closest('[data-mact]');
+    if (!el || MM.busy) return;
+    const act = el.getAttribute('data-mact');
+    const id = el.getAttribute('data-id');
+    if (act === 'cycleset') { mmCommand({ action: 'set', id: id, value: String(el.value) }); return; }
+    if (act === 'slide' || act === 'slidenum') {
+      const m = MM.byId.get(id);
+      if (!m) return;
+      let v = mmNum(el.value, m.sliderVal);
+      v = Math.max(mmNum(m.sliderMin, v), Math.min(mmNum(m.sliderMax, v), v));
+      const card = el.closest('.mmod');
+      if (card) {
+        const dec = Math.max(0, Math.min(6, Number(m.sliderDecimals) || 0));
+        const rng = card.querySelector('[data-mact="slide"]');
+        const num = card.querySelector('[data-mact="slidenum"]');
+        if (rng) rng.value = String(v);
+        if (num) num.value = v.toFixed(dec);
+        const sv = card.querySelector('[data-sval]');
+        if (sv) sv.textContent = v.toFixed(dec) + (m.sliderUnit || '');
+      }
+      mmCommand({ action: 'set', id: id, value: String(v) }, 80);
+    }
+  });
+}
+function mmShowTab(which) {
+  MM.tab = which === 'menu' ? 'menu' : 'sound';
+  const isMenu = MM.tab === 'menu';
+  $('tabSound').style.display = isMenu ? 'none' : '';
+  $('tabMenu').style.display = isMenu ? '' : 'none';
+  $('tabBtnSound').classList.toggle('active', !isMenu);
+  $('tabBtnMenu').classList.toggle('active', isMenu);
+  try { localStorage.setItem('me_web_tab', MM.tab); } catch (e) {}
+  if (isMenu) mmFetch(true);
+}
+function mmInit() {
+  $('tabBtnSound').onclick = () => mmShowTab('sound');
+  $('tabBtnMenu').onclick = () => mmShowTab('menu');
+  $('mmCats').addEventListener('click', e => { const b = e.target.closest('[data-cat]'); if (b) mmPickCategory(Number(b.getAttribute('data-cat'))); });
+  $('mmGroups').addEventListener('click', e => { const b = e.target.closest('[data-group]'); if (b) mmPickGroup(Number(b.getAttribute('data-group'))); });
+  $('mmPrevPage').onclick = () => mmSetPage(MM.page - 1);
+  $('mmNextPage').onclick = () => mmSetPage(MM.page + 1);
+  $('mmSearch').addEventListener('input', () => { MM.query = $('mmSearch').value; MM.page = 1; mmRender(); });
+  $('mmOpen').onclick = () => mmCommand({ action: 'open' });
+  $('mmClose').onclick = () => mmCommand({ action: 'close' });
+  $('mmRecenter').onclick = () => mmCommand({ action: 'recenter' });
+  $('mmReset').onclick = () => { if (confirm('Turn off every mod and reset all settings?')) mmCommand({ action: 'reset' }, 1600); };
+  $('mmPanic').onclick = () => { if (confirm('Panic: reset all mods and close the menu?')) mmCommand({ action: 'panic' }, 1600); };
+  $('mmThemeSel').onchange = () => mmCommand({ action: 'theme', value: String($('mmThemeSel').value) });
+  $('mmStyleSel').onchange = () => mmCommand({ action: 'style', value: String($('mmStyleSel').value) });
+  mmBindMods();
+  let saved = 'sound';
+  try { saved = localStorage.getItem('me_web_tab') || 'sound'; } catch (e) {}
+  mmShowTab(saved === 'menu' ? 'menu' : 'sound');
+  setInterval(() => { if (!document.hidden && MM.tab === 'menu' && !MM.busy) mmFetch(false); }, 1300);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && MM.tab === 'menu' && !MM.busy) mmFetch(false); });
+}
+mmInit();
 </script></body></html>
 )SBHTML";
 
@@ -1448,6 +1826,33 @@ void HandleUploadClient(int cfd) {
                                  std::to_string(clean.size()) + "}");
             return;
         }
+        if (path == "/api/menu") {
+            std::string action = LowerString(ParamFromRequest(target, body, contentLength, "action"));
+            if (action.empty()) action = LowerString(ParamFromRequest(target, body, contentLength, "cmd"));
+            std::string id = ParamFromRequest(target, body, contentLength, "id");
+            std::string value = ParamFromRequest(target, body, contentLength, "value");
+            if (action.empty() && !id.empty()) action = "press";
+            std::string recStr = LowerString(ParamFromRequest(target, body, contentLength, "recenter"));
+            bool recenter = (recStr == "1" || recStr == "true" || recStr == "on" || recStr == "yes");
+            if (action.empty()) {
+                SendHttpResponse(cfd, 400, "Bad Request", "application/json; charset=utf-8",
+                                 "{\"ok\":false,\"error\":\"Missing action\"}");
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lk(gWebMutex);
+                gWebMenuCmdAction = action;
+                gWebMenuCmdId = id;
+                gWebMenuCmdValue = value;
+                gWebMenuCmdRecenter = recenter;
+                gWebMenuCmdPending = true;
+            }
+            gMenuSnapshotWanted.store(true);
+            SendHttpResponse(cfd, 200, "OK", "application/json; charset=utf-8",
+                             std::string("{\"ok\":true,\"queued\":true,\"action\":\"") + JsonEscape(action) +
+                                 "\",\"id\":\"" + JsonEscape(id) + "\"}");
+            return;
+        }
         if (path == "/select") {
             std::string rawName = ParamFromRequest(target, body, contentLength, "name");
             std::string name = SanitizeFilename(rawName);
@@ -1582,6 +1987,25 @@ void HandleUploadClient(int cfd) {
                 js += "\"";
             }
             js += "]";
+            SendHttpResponse(cfd, 200, "OK", "application/json; charset=utf-8", js);
+            return;
+        }
+        if (path == "/api/menu") {
+            if (method == "HEAD") {
+                SendHttpResponse(cfd, 200, "OK", "application/json; charset=utf-8", "");
+                return;
+            }
+            unsigned long long seq0 = gMenuSnapshotSeq.load();
+            gMenuSnapshotWanted.store(true);
+            double start = NowSeconds();
+            while (gMenuSnapshotSeq.load() == seq0 && NowSeconds() - start < 0.8) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+            std::string js;
+            {
+                std::lock_guard<std::mutex> lk(gWebMutex);
+                js = gMenuSnapshot;
+            }
             SendHttpResponse(cfd, 200, "OK", "application/json; charset=utf-8", js);
             return;
         }
@@ -2296,11 +2720,295 @@ void TickMic() {
     }
 }
 
+std::string JsonBool(bool b) { return b ? "true" : "false"; }
+
+std::string JsonNum(float v) {
+    if (!std::isfinite(v)) v = 0.f;
+    char b[48];
+    snprintf(b, sizeof(b), "%.6g", (double) v);
+    return b;
+}
+
+int ParseIntStr(const std::string& s, int dflt = 0) {
+    if (s.empty()) return dflt;
+    char* endp = nullptr;
+    long v = strtol(s.c_str(), &endp, 10);
+    if (!endp || endp == s.c_str()) return dflt;
+    return (int) v;
+}
+
+float ParseFloatStr(const std::string& s, float dflt = 0.f) {
+    if (s.empty()) return dflt;
+    char* endp = nullptr;
+    float v = strtof(s.c_str(), &endp);
+    if (!endp || endp == s.c_str() || !std::isfinite(v)) return dflt;
+    return v;
+}
+
+bool ParseBoolStr(const std::string& raw, bool dflt = true) {
+    std::string s = LowerString(raw);
+    if (s.empty()) return dflt;
+    if (s == "0" || s == "false" || s == "off" || s == "no" || s == "disable" || s == "disabled") return false;
+    if (s == "toggle") return dflt;
+    return true;
+}
+
+// Builds the complete menu snapshot on the main thread (IL2CPP/UI state safe).
+std::string BuildMenuSnapshotJson() {
+    Menu* m = g_menu;
+    std::string js;
+    js.reserve(196608);
+    js += "{\"ok\":true,\"ready\":";
+    js += JsonBool(m != nullptr && m->initialized);
+    if (!m) {
+        js += ",\"error\":\"menu not initialized\"}";
+        return js;
+    }
+    js += ",\"open\":" + JsonBool(m->open);
+    js += ",\"catIndex\":" + std::to_string(m->catIndex);
+    js += ",\"page\":" + std::to_string(m->page);
+    int theme = m->themeIdx;
+    if (theme < 0 || theme >= THEME_COUNT) theme = 0;
+    int style = m->uiStyleIdx;
+    if (style < 0 || style >= UI_STYLE_COUNT) style = 0;
+    js += ",\"theme\":" + std::to_string(theme);
+    js += ",\"themeName\":\"" + JsonEscape(m->ThemeName(theme)) + "\"";
+    js += ",\"style\":" + std::to_string(style);
+    js += ",\"styleName\":\"" + JsonEscape(m->StyleName(style)) + "\"";
+    js += ",\"themeCount\":" + std::to_string(THEME_COUNT) + ",\"styleCount\":" + std::to_string(UI_STYLE_COUNT);
+    js += ",\"themes\":[";
+    for (int i = 0; i < THEME_COUNT; i++) {
+        if (i) js += ",";
+        js += "\"" + JsonEscape(m->ThemeName(i)) + "\"";
+    }
+    js += "],\"styles\":[";
+    for (int i = 0; i < UI_STYLE_COUNT; i++) {
+        if (i) js += ",";
+        js += "\"" + JsonEscape(m->StyleName(i)) + "\"";
+    }
+    js += "]";
+    js += ",\"serverRunning\":" + JsonBool(gServerRunning.load()) + ",\"autoStart\":" + JsonBool(gAutoStart.load());
+    js += ",\"url\":\"" + JsonEscape(UploadUrl()) + "\"";
+    js += ",\"categories\":[";
+    int nCats = std::min((int) m->cats.size(), Menu::MAX_CATS);
+    for (int ci = 0; ci < nCats; ci++) {
+        if (ci) js += ",";
+        const Category& cat = m->cats[(size_t) ci];
+        auto gnames = m->GroupNames(ci);
+        int curGroup = (ci >= 0 && ci < Menu::MAX_CATS) ? m->catGroup[ci] : 0;
+        if (curGroup < 0 || curGroup >= (int) gnames.size()) curGroup = 0;
+        int visible = m->VisibleModCount(ci);
+        int pages = std::max(1, (visible + Menu::ITEM_SLOTS - 1) / Menu::ITEM_SLOTS);
+        js += "{\"index\":" + std::to_string(ci) + ",\"name\":\"" + JsonEscape(cat.name) + "\"";
+        js += ",\"groupCurrent\":" + std::to_string(curGroup);
+        js += ",\"visibleCount\":" + std::to_string(visible) + ",\"pages\":" + std::to_string(pages);
+        js += ",\"groups\":[";
+        for (size_t gi = 0; gi < gnames.size(); gi++) {
+            if (gi) js += ",";
+            js += "\"" + JsonEscape(gnames[gi]) + "\"";
+        }
+        js += "],\"mods\":[";
+        for (size_t mi = 0; mi < cat.mods.size(); mi++) {
+            const Mod& mod = cat.mods[(size_t) mi];
+            if (mi) js += ",";
+            std::string label = mod.label;
+            try {
+                std::string dl = m->ModLabel(mod);
+                if (!dl.empty()) label = dl;
+            } catch (...) {}
+            std::string curVal;
+            if (mod.type == ModType::Cycle) {
+                if (mod.cycleIndex >= 0 && mod.cycleIndex < (int) mod.values.size())
+                    curVal = mod.values[(size_t) mod.cycleIndex];
+            } else if (mod.type == ModType::Slider) {
+                char vb[64];
+                snprintf(vb, sizeof(vb), "%.*f%s", mod.sliderDecimals, (double) mod.sliderVal, mod.sliderUnit.c_str());
+                curVal = vb;
+            } else if (mod.type == ModType::Toggle) {
+                curVal = mod.enabled ? "ON" : "OFF";
+            }
+            js += "{\"id\":\"" + JsonEscape(mod.id) + "\"";
+            js += ",\"label\":\"" + JsonEscape(label) + "\"";
+            js += ",\"rawLabel\":\"" + JsonEscape(mod.label) + "\"";
+            js += ",\"type\":\"";
+            if (mod.type == ModType::Toggle) js += "toggle";
+            else if (mod.type == ModType::Action) js += "action";
+            else if (mod.type == ModType::Cycle) js += "cycle";
+            else js += "slider";
+            js += "\",\"enabled\":" + JsonBool(mod.enabled);
+            js += ",\"cycleIndex\":" + std::to_string(mod.cycleIndex);
+            js += ",\"value\":\"" + JsonEscape(curVal) + "\"";
+            js += ",\"values\":[";
+            for (size_t vi = 0; vi < mod.values.size(); vi++) {
+                if (vi) js += ",";
+                js += "\"" + JsonEscape(mod.values[vi]) + "\"";
+            }
+            js += "],\"sliderMin\":" + JsonNum(mod.sliderMin);
+            js += ",\"sliderMax\":" + JsonNum(mod.sliderMax);
+            js += ",\"sliderStep\":" + JsonNum(mod.sliderStep);
+            js += ",\"sliderVal\":" + JsonNum(mod.sliderVal);
+            js += ",\"sliderDefault\":" + JsonNum(mod.sliderDefault);
+            js += ",\"sliderDecimals\":" + std::to_string(mod.sliderDecimals);
+            js += ",\"sliderUnit\":\"" + JsonEscape(mod.sliderUnit) + "\"";
+            js += ",\"group\":\"" + JsonEscape(mod.group) + "\"";
+            js += ",\"danger\":" + JsonBool(mod.danger);
+            std::string desc = mod.desc;
+            if (desc.empty()) desc = mod.label;
+            js += ",\"desc\":\"" + JsonEscape(desc) + "\"}";
+        }
+        js += "]}";
+    }
+    js += "]}";
+    return js;
+}
+
+bool SetCycleModTo(Menu& M, Mod& mod, int idx) {
+    if (mod.type != ModType::Cycle || mod.values.empty()) return false;
+    int n = (int) mod.values.size();
+    idx %= n;
+    if (idx < 0) idx += n;
+    if (mod.cycleIndex == idx) return true;
+    mod.cycleIndex = idx;
+    if (mod.onCycle) mod.onCycle(idx);
+    M.uiDirtyText = true;
+    return true;
+}
+
+void ProcessMenuWebCommand(Menu& M, const std::string& actionRaw, const std::string& id,
+                           const std::string& value, bool recenter) {
+    std::string action = LowerString(actionRaw);
+    if (action == "cat" || action == "category") {
+        int idx = ParseIntStr(value, ParseIntStr(id, -1));
+        if (idx >= 0 && idx < (int) M.cats.size()) M.SetCategory(idx);
+    } else if (action == "group") {
+        int idx = ParseIntStr(value, ParseIntStr(id, -1));
+        if (idx >= 0) M.SetGroup(idx);
+    } else if (action == "page") {
+        int idx = ParseIntStr(value, ParseIntStr(id, -1));
+        if (idx >= 0) M.SetPage(idx);
+    } else if (action == "theme") {
+        int idx = ParseIntStr(value, ParseIntStr(id, -1));
+        if (idx >= 0 && idx < THEME_COUNT) {
+            if (auto* tm = M.FindMod("theme")) tm->cycleIndex = idx;
+            M.ApplyTheme(idx);
+        }
+    } else if (action == "style") {
+        int idx = ParseIntStr(value, ParseIntStr(id, -1));
+        if (idx >= 0 && idx < UI_STYLE_COUNT) {
+            if (auto* sm = M.FindMod("uistyle")) sm->cycleIndex = idx;
+            M.ApplyUiStyle(idx);
+        }
+    } else if (action == "open") {
+        if (!M.open) {
+            M.open = true;
+            M.uiDirtyLayout = true;
+            M.uiDirtyText = true;
+            M.PlayUiSound(Menu::SFX_OPEN);
+        }
+    } else if (action == "close") {
+        if (M.open) {
+            M.open = false;
+            M.pendingBind = false;
+            M.uiDirtyText = true;
+            M.PlayUiSound(Menu::SFX_CLOSE);
+        }
+    } else if (action == "reset") {
+        M.ResetAllMods();
+    } else if (action == "panic") {
+        M.ResetAllMods();
+        M.open = false;
+        M.uiDirtyText = true;
+    } else if (action == "recenter") {
+        if (auto* rm = M.FindMod("recenter")) M.ActivateMod(*rm);
+        else { M.ApplyUiScale(); M.uiDirtyLayout = true; M.uiDirtyText = true; }
+    } else if (action == "toggle" || action == "press" || action == "cycle" || action == "set") {
+        std::string modId = id.empty() ? value : id;
+        Mod* mp = M.FindMod(modId.c_str());
+        if (!mp) {
+            Log("soundboard: web menu mod '%s' not found (action=%s)", modId.c_str(), action.c_str());
+            return;
+        }
+        Mod& mod = *mp;
+        if (action == "toggle") {
+            M.ActivateMod(mod);
+        } else if (action == "press") {
+            M.ActivateMod(mod);
+        } else if (action == "cycle") {
+            if (mod.type == ModType::Cycle) {
+                std::string v = LowerString(value);
+                if (!value.empty() && value != "next" && value != "prev") {
+                    int target = -99;
+                    bool numeric = true;
+                    for (size_t i = 0; i < value.size(); i++) {
+                        char ch = value[i];
+                        if ((i == 0 && (ch == '-' || ch == '+')) || std::isdigit((unsigned char) ch)) continue;
+                        numeric = false;
+                        break;
+                    }
+                    if (numeric) {
+                        target = ParseIntStr(value, -1);
+                    } else {
+                        for (size_t i = 0; i < mod.values.size(); i++)
+                            if (LowerString(mod.values[i]) == v) { target = (int) i; break; }
+                    }
+                    if (target != -99) {
+                        SetCycleModTo(M, mod, target);
+                        return;
+                    }
+                }
+                if (value == "prev" && !mod.values.empty()) {
+                    SetCycleModTo(M, mod, mod.cycleIndex - 1);
+                    return;
+                }
+                M.ActivateMod(mod);
+            } else {
+                M.ActivateMod(mod);
+            }
+        } else { // set
+            if (mod.type == ModType::Toggle) {
+                bool want = ParseBoolStr(value, true);
+                if (mod.enabled != want) M.ActivateMod(mod);
+            } else if (mod.type == ModType::Cycle) {
+                if (value.empty()) {
+                    return;
+                }
+                std::string v = LowerString(value);
+                int target = -99;
+                bool numeric = true;
+                for (size_t i = 0; i < value.size(); i++) {
+                    char ch = value[i];
+                    if ((i == 0 && (ch == '-' || ch == '+')) || std::isdigit((unsigned char) ch)) continue;
+                    numeric = false;
+                    break;
+                }
+                if (numeric) target = ParseIntStr(value, -1);
+                else {
+                    for (size_t i = 0; i < mod.values.size(); i++)
+                        if (LowerString(mod.values[i]) == v) { target = (int) i; break; }
+                }
+                if (target != -99) SetCycleModTo(M, mod, target);
+            } else if (mod.type == ModType::Slider) {
+                float v = ParseFloatStr(value, mod.sliderVal);
+                M.SetSliderValue(mod, v, true);
+            } else {
+                if (ParseBoolStr(value, true)) M.ActivateMod(mod);
+            }
+        }
+    } else if (!action.empty()) {
+        Log("soundboard: web menu unknown action '%s'", action.c_str());
+    }
+    if (recenter) {
+        if (auto* rm = M.FindMod("recenter")) M.ActivateMod(*rm);
+    }
+}
+
 void ProcessWebCommands() {
     bool doSel = false, doPlay = false;
     std::string selName, playName;
     int playMode = 1;
     bool playLoop = false;
+    bool doMenuCmd = false, menuRecenter = false;
+    std::string menuAction, menuId, menuValue;
     {
         std::lock_guard<std::mutex> lk(gWebMutex);
         if (gWebSelectPending) {
@@ -2315,6 +3023,22 @@ void ProcessWebCommands() {
             playMode = gWebPlayMode;
             playLoop = gWebPlayLoop;
         }
+        if (gWebMenuCmdPending) {
+            gWebMenuCmdPending = false;
+            doMenuCmd = true;
+            menuAction = gWebMenuCmdAction;
+            menuId = gWebMenuCmdId;
+            menuValue = gWebMenuCmdValue;
+            menuRecenter = gWebMenuCmdRecenter;
+        }
+    }
+    if (doMenuCmd) {
+        if (g_menu && g_menu->initialized) {
+            ProcessMenuWebCommand(*g_menu, menuAction, menuId, menuValue, menuRecenter);
+        } else {
+            Log("soundboard: web menu command ignored (menu not initialized)");
+        }
+        gMenuSnapshotWanted.store(true);
     }
     if (doSel) {
         int idx = -1;
@@ -2342,6 +3066,22 @@ void ProcessWebCommands() {
         } else {
             Log("soundboard: web play '%s' not found", playName.c_str());
             if (g_menu) g_menu->Notify("Soundboard: file not found on headset", 2.2f);
+        }
+    }
+    bool snapWanted = gMenuSnapshotWanted.exchange(false);
+    if (gMenuSnapshotSeq.load() == 0) snapWanted = true;
+    if (snapWanted) {
+        double now = NowSeconds();
+        if (gMenuSnapshotSeq.load() == 0 || now - gMenuLastBuildAt >= 0.12) {
+            std::string js = BuildMenuSnapshotJson();
+            gMenuLastBuildAt = now;
+            {
+                std::lock_guard<std::mutex> lk(gWebMutex);
+                gMenuSnapshot = std::move(js);
+            }
+            gMenuSnapshotSeq.fetch_add(1);
+        } else {
+            gMenuSnapshotWanted.store(true);
         }
     }
     std::string sel = SelectedName();
@@ -2382,6 +3122,7 @@ void Init() {
     Log("soundboard: init pkg=%s uid=%d user=%d dir=%s ip=%s port=%d",
         gPackage.c_str(), (int) getuid(), user, gUploadDir.c_str(), gIp.c_str(), kUploadPort);
     RefreshFiles(false);
+    if (gAutoStart.load()) gAutoStartAt = NowSeconds() + 2.0;
 }
 
 void Tick(float realDt) {
@@ -2464,6 +3205,27 @@ void Tick(float realDt) {
 
     TickMic();
     TickPreview();
+
+    // Always-on Web GUI: auto-start the local control server ~2s after init,
+    // retrying every ~8s if the port is not ready yet.
+    if (gAutoStart.load() && !gServerRunning.load()) {
+        double now = NowSeconds();
+        if (gAutoStartAt <= 0.0) gAutoStartAt = now + 2.0;
+        if (now >= gAutoStartAt) {
+            std::lock_guard<std::mutex> lk(gServerMutex);
+            if (!gServerRunning.load()) {
+                if (StartServerLocked()) {
+                    gAutoStartAt = 1e18;
+                    Log("soundboard: web GUI auto-started %s", UploadUrl().c_str());
+                    if (g_menu) g_menu->Notify("Web GUI ready: " + UploadUrl(), 2.8f);
+                } else {
+                    gAutoStartAt = now + 8.0;
+                    Log("soundboard: web GUI auto-start failed, retrying in 8s");
+                }
+            }
+        }
+    }
+
     ProcessWebCommands();
 }
 
@@ -2546,9 +3308,12 @@ void Reset() {
     CloseTtsKeyboard(true);
     StopAll();
     StopServer();
+    gAutoStart.store(true);
+    gAutoStartAt = NowSeconds() + 1.0;
 }
 
 void Shutdown() {
+    gAutoStart.store(false);
     CloseTtsKeyboard(false);
     StopAll();
     StopServer();
@@ -2567,9 +3332,12 @@ void Shutdown() {
 bool StartServer() {
     std::lock_guard<std::mutex> lk(gServerMutex);
     bool ok = StartServerLocked();
-    if (ok && g_menu) {
-        std::string url = UploadUrl();
-        g_menu->Notify("Soundboard upload: " + url, 3.2f);
+    if (ok) {
+        gAutoStartAt = 1e18;
+        if (g_menu) {
+            std::string url = UploadUrl();
+            g_menu->Notify("Soundboard upload: " + url, 3.2f);
+        }
     }
     return ok;
 }
@@ -2581,6 +3349,21 @@ void StopServer() {
 
 bool ServerRunning() {
     return gServerRunning.load();
+}
+
+void SetAutoStart(bool on) {
+    gAutoStart.store(on);
+    gAutoStartAt = on ? (NowSeconds() + 0.05) : 0.0;
+}
+
+bool AutoStartEnabled() {
+    return gAutoStart.load();
+}
+
+void ScheduleAutoStart(float delaySeconds) {
+    gAutoStart.store(true);
+    if (delaySeconds < 0.f) delaySeconds = 0.f;
+    gAutoStartAt = NowSeconds() + (double) delaySeconds;
 }
 
 std::string UploadUrl() {

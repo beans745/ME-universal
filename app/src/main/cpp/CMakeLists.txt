@@ -89,6 +89,7 @@ add_library(IIUniversalMenu
         Include/UnityRuntime.cpp
         Include/UniversalMenuCore.cpp
         Include/UniversalMenuMods.cpp
+        Include/UniversalMenuHuge.cpp
         Include/UniversalMenuGameTabs.cpp
         Include/UniversalMenuCoolPlat.cpp
         Include/UniversalMenuTdib.cpp

@@ -1384,6 +1384,46 @@ void Menu::ResetAllMods() {
     NoclipRestore();
     RestoreEngineOverrides();
     ResetGameTabs();
+    // v4.0 huge update: revert admin/synced changes then restore always-on UI defaults.
+    HugeAdminApply(false, false);
+    HugeTdibRestoreIdentity();
+    HugeGtRestoreRig();
+    HugeFgApplyHide(false);
+    netAdminOn = false;
+    netAdminMode = 0;
+    netAdminNextApply = 0.f;
+    netAdminMasterWanted = false;
+    netAdminLocalFlagsTried = false;
+    netAdminFlagCount = 0;
+    netAdminLastSummary.clear();
+    netRegionLockOn = false;
+    tdibUserIdx = 0;
+    tdibCosPresetIdx = 0;
+    tdibUserBaseValid = false;
+    tdibBaseUsername.clear();
+    tdibCosBaseValid = false;
+    gtRigColorIdx = 0;
+    gtRigRainbowOn = false;
+    gtRigNextApply = 0.f;
+    gtNameBaseValid = false;
+    gtBaseName.clear();
+    gtRigHideOn = false;
+    fgRigHideOn = false;
+    uiAmbientFx = true;
+    uiGlowOn = true;
+    uiTransitionIdx = 0;
+    uiFadeT = 0.f;
+    uiGlowPhase = 0.f;
+    uiSoundTestIdx = -1;
+    uiSoundTestNext = 0.f;
+    uiStartupPlayed = false;
+    if (auto* um = FindMod("uiambient")) um->enabled = true;
+    if (auto* gm = FindMod("uiglow")) gm->enabled = true;
+    if (auto* tm = FindMod("uitransition")) tm->cycleIndex = 0;
+    // Web GUI is always-on: restore auto-start and keep its toggle enabled.
+    if (auto* wm = FindMod("sb_custom_net")) wm->enabled = true;
+    SB::SetAutoStart(true);
+    SB::ScheduleAutoStart(0.8f);
     uiSoundOn = true;
     uiSoundVolIdx = 0;
     uiSoundPackIdx = 0;
@@ -1406,6 +1446,7 @@ void Menu::ResetAllMods() {
 
 void Menu::ModsTick(float d, float rd) {
     SB::Tick(rd);
+    HugeTick(rd);
     if (overlayCleanupPending) {
         overlayCleanupPending = false;
         if (!espEnabled && !tracersEnabled && !NetPrefabScannerActive()) CleanupOverlayPools();

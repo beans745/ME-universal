@@ -14,8 +14,8 @@ namespace UM {
 using namespace UR;
 using namespace U;
 
-constexpr int THEME_COUNT = 21;
-constexpr int UI_STYLE_COUNT = 8;
+constexpr int THEME_COUNT = 30;
+constexpr int UI_STYLE_COUNT = 11;
 
 struct Rect {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -287,7 +287,8 @@ public:
     // ---- UI sound state
     enum UiSfx {
         SFX_OPEN = 0, SFX_CLOSE, SFX_HOVER, SFX_CLICK, SFX_ON, SFX_OFF, SFX_CYCLE,
-        SFX_PAGE, SFX_THEME, SFX_NOTIFY, SFX_ERROR, SFX_ACTION, SFX_COUNT
+        SFX_PAGE, SFX_THEME, SFX_NOTIFY, SFX_ERROR, SFX_ACTION,
+        SFX_TAB, SFX_SLIDER, SFX_BACK, SFX_STARTUP, SFX_COUNT
     };
     void* uiSfxGo = nullptr;
     void* uiSfxSource = nullptr;
@@ -1366,6 +1367,57 @@ public:
     int HitTestKeyboard(float px, float py) const;
     void HandleKeyboardPointer();
     void RefreshKeyboard(float rd);
+
+    // ---- v4.0 HUGE update: extra UI polish + server/admin state (appended to preserve offsets)
+    bool uiAmbientFx = true;
+    bool uiGlowOn = true;
+    int uiTransitionIdx = 0; // 0 Slide, 1 Fade, 2 Zoom, 3 Bounce
+    float uiFadeT = 0.f;
+    float uiGlowPhase = 0.f;
+    int uiSoundTestIdx = -1;
+    float uiSoundTestNext = 0.f;
+    bool uiStartupPlayed = false;
+    bool netAdminOn = false;
+    int netAdminMode = 0; // 0 Admin+Owner, 1 Admin, 2 Owner, 3 Moderator, 4 Developer
+    float netAdminNextApply = 0.f;
+    bool netAdminMasterWanted = false;
+    bool netAdminLocalFlagsTried = false;
+    int netAdminFlagCount = 0;
+    std::string netAdminLastSummary;
+    bool netRegionLockOn = false;
+    // TDiB synced identity state
+    int tdibUserIdx = 0;
+    int tdibCosPresetIdx = 0;
+    bool tdibUserBaseValid = false;
+    std::string tdibBaseUsername;
+    bool tdibCosBaseValid = false;
+    // GT synced rig state
+    int gtRigColorIdx = 0;
+    bool gtRigRainbowOn = false;
+    float gtRigNextApply = 0.f;
+    bool gtNameBaseValid = false;
+    std::string gtBaseName;
+    bool gtRigHideOn = false;
+    // FG extra synced state
+    bool fgRigHideOn = false;
+    // huge mods builders/helpers
+    void BuildHugeMods();
+    void HugeTick(float rd);
+    void HugeAdminApply(bool on, bool announce = true);
+    void HugeAdminTick(float rd);
+    void HugeShowAdminProps();
+    bool HugeSetSyncedPrivileges(bool on);
+    void HugeTdibApplyUsername(int idx);
+    void HugeTdibApplyCosmetics(int idx);
+    void HugeTdibRestoreIdentity();
+    void HugeGtApplyColor(int idx);
+    void HugeGtApplyRainbow(bool on);
+    void HugeGtApplyHide(bool on);
+    void HugeGtRestoreRig();
+    void HugeFgApplyHide(bool on);
+    void HugeNetEvent(int kind);
+    std::string ThemeName(int idx) const;
+    std::string StyleName(int idx) const;
 };
 
 extern Menu* g_menu;

@@ -46,23 +46,51 @@ static const ThemeDef kThemes[] = {
         {"Amber",  {1.00f, 0.62f, 0.10f, 1.f}, {1.00f, 0.88f, 0.42f, 1.f}, {0.46f, 0.24f, 0.04f, 0.97f}},
         {"Sakura", {1.00f, 0.62f, 0.78f, 1.f}, {1.00f, 0.86f, 0.92f, 1.f}, {0.46f, 0.20f, 0.30f, 0.97f}},
         {"Void",   {0.52f, 0.42f, 0.96f, 1.f}, {0.14f, 0.70f, 0.94f, 1.f}, {0.12f, 0.08f, 0.34f, 0.97f}},
+        {"Aurora", {0.22f, 0.96f, 0.62f, 1.f}, {0.30f, 0.52f, 1.00f, 1.f}, {0.06f, 0.34f, 0.30f, 0.97f}},
+        {"Midnight",{0.18f, 0.28f, 0.86f, 1.f}, {0.46f, 0.26f, 0.96f, 1.f}, {0.08f, 0.10f, 0.40f, 0.97f}},
+        {"Solar",  {1.00f, 0.74f, 0.10f, 1.f}, {1.00f, 0.36f, 0.10f, 1.f}, {0.48f, 0.26f, 0.04f, 0.97f}},
+        {"Crimson",{0.94f, 0.10f, 0.26f, 1.f}, {1.00f, 0.34f, 0.48f, 1.f}, {0.44f, 0.06f, 0.14f, 0.97f}},
+        {"Forest", {0.18f, 0.70f, 0.32f, 1.f}, {0.62f, 0.90f, 0.24f, 1.f}, {0.08f, 0.34f, 0.16f, 0.97f}},
+        {"Neon Pink",{1.00f, 0.20f, 0.72f, 1.f}, {0.50f, 0.24f, 1.00f, 1.f}, {0.46f, 0.06f, 0.38f, 0.97f}},
+        {"Platinum",{0.72f, 0.80f, 0.94f, 1.f}, {0.96f, 0.98f, 1.00f, 1.f}, {0.22f, 0.28f, 0.40f, 0.97f}},
+        {"Cosmic", {0.72f, 0.30f, 1.00f, 1.f}, {0.20f, 0.86f, 1.00f, 1.f}, {0.22f, 0.08f, 0.46f, 0.97f}},
+        {"Rainbow",{1.00f, 0.30f, 0.30f, 1.f}, {0.30f, 0.80f, 1.00f, 1.f}, {0.32f, 0.14f, 0.42f, 0.97f}},
 };
 
 static const char* kStyleNames[UI_STYLE_COUNT] = {
-        "Galaxy", "Classic", "Rounded", "Glass", "Minimal", "Bold", "Neon Pulse", "Compact"
+        "Galaxy", "Classic", "Rounded", "Glass", "Minimal", "Bold", "Neon Pulse", "Compact",
+        "Aurora", "Terminal", "Luxe"
 };
 
-// Style indices: 0 Galaxy, 1 Classic, 2 Rounded, 3 Glass, 4 Minimal, 5 Bold, 6 Neon Pulse, 7 Compact.
+// Style indices: 0 Galaxy, 1 Classic, 2 Rounded, 3 Glass, 4 Minimal, 5 Bold, 6 Neon Pulse, 7 Compact,
+// 8 Aurora, 9 Terminal, 10 Luxe.
 static bool IsGalaxyStyle(int st) { return st == 0; }
-static float StyleItemH(int st) { return st == 7 ? 42.f : (st == 4 ? 44.f : (st == 0 ? 50.f : 48.f)); }
-static float StyleCatH(int st) { return (st == 7 || st == 4) ? 40.f : (st == 0 ? 46.f : 44.f); }
+static float StyleItemH(int st) {
+    if (st == 8) return 52.f;
+    if (st == 9) return 44.f;
+    if (st == 10) return 54.f;
+    return st == 7 ? 42.f : (st == 4 ? 44.f : (st == 0 ? 50.f : 48.f));
+}
+static float StyleCatH(int st) {
+    if (st == 8 || st == 10) return 46.f;
+    if (st == 9) return 40.f;
+    return (st == 7 || st == 4) ? 40.f : (st == 0 ? 46.f : 44.f);
+}
 static float StyleItemAccentW(int st) {
+    if (st == 8) return 9.f;
+    if (st == 9) return 4.f;
+    if (st == 10) return 10.f;
     return st == 4 ? 3.f : (st == 5 ? 10.f : (st == 7 ? 5.f : (st == 6 ? 7.f : (st == 0 ? 8.f : 6.f))));
 }
 static float StyleCatAccentW(int st) {
+    if (st == 8) return 6.f;
+    if (st == 9) return 3.f;
+    if (st == 10) return 8.f;
     return st == 4 ? 3.f : (st == 5 ? 8.f : (st == 7 ? 4.f : (st == 0 ? 7.f : 5.f)));
 }
-static bool StyleUsesRounded(int st) { return st == 0 || st == 2 || st == 3 || st == 6 || st == 7; }
+static bool StyleUsesRounded(int st) {
+    return st == 0 || st == 2 || st == 3 || st == 6 || st == 7 || st == 8 || st == 10;
+}
 
 static void SetImageSliced(Menu::UiImage& im, void* sprite, float ppuMultiplier) {
     if (!im.img) return;
@@ -1566,7 +1594,8 @@ void Menu::SetCategory(int idx) {
     dragSliderSlot = -1;
     uiDirtyLayout = true;
     uiDirtyText = true;
-    PlayUiSound(SFX_PAGE, 0.85f);
+    uiFadeT = 1.f;
+    PlayUiSound(SFX_TAB, 0.9f);
 }
 
 void Menu::SetGroup(int g) {
@@ -1585,7 +1614,8 @@ void Menu::SetGroup(int g) {
     for (int i = 0; i < MAX_GROUPS; i++) { uiGrpHoverT[i] = 0.f; uiGrpPressT[i] = 0.f; }
     uiDirtyLayout = true;
     uiDirtyText = true;
-    PlayUiSound(SFX_PAGE, 0.8f);
+    uiFadeT = 1.f;
+    PlayUiSound(SFX_TAB, 0.8f);
 }
 
 void Menu::SetPage(int p, int dir) {
@@ -1604,7 +1634,8 @@ void Menu::SetPage(int p, int dir) {
     dragSliderSlot = -1;
     uiDirtyLayout = true;
     uiDirtyText = true;
-    PlayUiSound(SFX_PAGE);
+    uiFadeT = 1.f;
+    PlayUiSound(dir < 0 ? SFX_BACK : SFX_PAGE);
 }
 
 void Menu::ScrubPageFromY(float py, bool finish) {
@@ -1688,7 +1719,7 @@ void Menu::HandleSlotClick(int slot) {
                 if (m.id == "theme") PlayUiSound(SFX_THEME);
                 else PlayUiSound(SFX_CYCLE);
             } else if (m.type == ModType::Slider) {
-                PlayUiSound(SFX_CYCLE);
+                PlayUiSound(SFX_SLIDER, 0.9f);
             } else {
                 if (m.id == "close") PlayUiSound(SFX_CLOSE);
                 else if (m.id == "panic") PlayUiSound(SFX_ERROR, 0.9f);
@@ -1844,7 +1875,8 @@ void Menu::ApplyUiStyle(int idx) {
     void* sprite = rounded ? GetRoundedSprite() : nullptr;
     // Galaxy uses a big 18px-radius rounded look (ppu 0.78) for pills/cards. The other
     // rounded styles keep the radii verified in v3.2: Rounded 1.0, Glass 0.90, Neon 0.85, Compact 1.15.
-    float ppu = st == 0 ? 0.78f : (st == 2 ? 1.0f : (st == 3 ? 0.90f : (st == 6 ? 0.85f : (st == 7 ? 1.15f : 1.0f))));
+    float ppu = st == 0 ? 0.78f : (st == 2 ? 1.0f : (st == 3 ? 0.90f : (st == 6 ? 0.85f :
+                (st == 7 ? 1.15f : (st == 8 ? 0.86f : (st == 10 ? 0.92f : 1.0f))))));
     auto slice = [&](UiImage& im) {
         if (rounded) SetImageSliced(im, sprite, ppu);
         else SetImageSliced(im, nullptr, 0.f);
@@ -1881,14 +1913,16 @@ void Menu::ApplyUiStyle(int idx) {
         }
     }
     if (topBar.rt) {
-        float topH = st == 5 ? 8.f : (st == 4 ? 2.f : (st == 7 ? 3.f : (st == 0 ? 3.f : 4.f)));
+        float topH = st == 5 ? 8.f : (st == 4 ? 2.f : (st == 7 ? 3.f : (st == 8 ? 5.f : (st == 9 ? 2.f :
+                     (st == 10 ? 6.f : (st == 0 ? 3.f : 4.f))))));
         PositionUiImage(topBar, 138.f, 331.f, 856.f, topH);
     }
     if (sidebarBg.rt) {
         PositionUiImage(sidebarBg, kSidebarCx, 0.f, kSidebarW, PANEL_H - 28.f);
     }
     if (sidebarAccent.rt) {
-        float sw = st == 5 ? 8.f : (st == 4 ? 2.f : (st == 3 ? 3.f : 4.f));
+        float sw = st == 5 ? 8.f : (st == 4 ? 2.f : (st == 3 ? 3.f : (st == 8 ? 5.f : (st == 9 ? 2.f :
+                   (st == 10 ? 6.f : 4.f)))));
         PositionUiImage(sidebarAccent, -578.f + sw * 0.5f, 0.f, sw, 720.f);
     }
     RefreshAsciiVisibility();
@@ -1902,6 +1936,16 @@ void Menu::ApplyUiStyle(int idx) {
     }
     Log("ui style: %s (idx=%d rounded=%d galaxy=%d ascii=%d ppu=%.2f sprite=%p)", kStyleNames[idx], idx,
         rounded ? 1 : 0, galaxy ? 1 : 0, (galaxy && asciiBgOn && asciiReady) ? 1 : 0, ppu, sprite);
+}
+
+std::string Menu::ThemeName(int idx) const {
+    if (idx < 0 || idx >= THEME_COUNT) return "Galaxy";
+    return kThemes[idx].name;
+}
+
+std::string Menu::StyleName(int idx) const {
+    if (idx < 0 || idx >= UI_STYLE_COUNT) return "Galaxy";
+    return kStyleNames[idx];
 }
 
 Color Menu::Accent(float a) const { Color c = themeAccent; c.a = a; return c; }
@@ -2014,7 +2058,8 @@ void Menu::InitUiSounds() {
 
     const int sr = 44100;
     static const float kDur[SFX_COUNT] = {
-        0.20f, 0.17f, 0.045f, 0.07f, 0.17f, 0.16f, 0.07f, 0.11f, 0.22f, 0.20f, 0.17f, 0.10f
+        0.20f, 0.17f, 0.045f, 0.07f, 0.17f, 0.16f, 0.07f, 0.11f, 0.22f, 0.20f, 0.17f, 0.10f,
+        0.09f, 0.035f, 0.12f, 0.50f
     };
     int made = 0;
     for (int c = 0; c < SFX_COUNT; c++) {
@@ -2063,6 +2108,27 @@ void Menu::InitUiSounds() {
                 SfxAddTone(buf, sr, 0.f, 0.17f, 185.f, 140.f, 0.30f, 0.55f, 1.3f);
                 break;
             case SFX_ACTION:
+                SfxAddTone(buf, sr, 0.f, 0.095f, 500.f, 1200.f, 0.28f, 0.22f, 1.9f);
+                SfxAddTone(buf, sr, 0.06f, 0.045f, 1400.f, 1600.f, 0.16f, 0.2f, 2.0f);
+                break;
+            case SFX_TAB:
+                SfxAddTone(buf, sr, 0.f, 0.055f, 620.f, 760.f, 0.24f, 0.22f, 1.9f);
+                SfxAddTone(buf, sr, 0.035f, 0.06f, 900.f, 1040.f, 0.18f, 0.18f, 1.9f);
+                break;
+            case SFX_SLIDER:
+                SfxAddTone(buf, sr, 0.f, 0.032f, 1280.f, 1420.f, 0.16f, 0.10f, 2.2f);
+                break;
+            case SFX_BACK:
+                SfxAddTone(buf, sr, 0.f, 0.075f, 720.f, 620.f, 0.24f, 0.22f, 1.9f);
+                SfxAddTone(buf, sr, 0.045f, 0.08f, 520.f, 380.f, 0.22f, 0.18f, 1.8f);
+                break;
+            case SFX_STARTUP:
+                SfxAddTone(buf, sr, 0.00f, 0.12f, 523.f, 523.f, 0.22f, 0.25f, 1.8f);
+                SfxAddTone(buf, sr, 0.09f, 0.12f, 659.f, 659.f, 0.22f, 0.25f, 1.8f);
+                SfxAddTone(buf, sr, 0.18f, 0.12f, 784.f, 784.f, 0.22f, 0.25f, 1.8f);
+                SfxAddTone(buf, sr, 0.27f, 0.22f, 1046.f, 1046.f, 0.26f, 0.22f, 1.6f);
+                SfxAddTone(buf, sr, 0.34f, 0.15f, 1568.f, 1568.f, 0.12f, 0.15f, 1.9f);
+                break;
             default:
                 SfxAddTone(buf, sr, 0.f, 0.095f, 500.f, 1200.f, 0.28f, 0.22f, 1.9f);
                 SfxAddTone(buf, sr, 0.06f, 0.045f, 1400.f, 1600.f, 0.16f, 0.2f, 2.0f);
@@ -2099,8 +2165,8 @@ void Menu::PlayUiSound(int id, float vol) {
     }
     void* clip = uiSfxClips[id];
     if (!clip || !AS_PlayOneShot.valid()) return;
-    static const float kPitch[4] = {1.0f, 1.22f, 0.82f, 1.14f};
-    int pi = uiSoundPackIdx < 0 ? 0 : (uiSoundPackIdx > 3 ? 3 : uiSoundPackIdx);
+    static const float kPitch[6] = {1.0f, 1.22f, 0.82f, 1.14f, 0.94f, 1.36f};
+    int pi = uiSoundPackIdx < 0 ? 0 : (uiSoundPackIdx > 5 ? 5 : uiSoundPackIdx);
     if (AS_set_pitch.valid()) CallI<void>(AS_set_pitch, uiSfxSource, kPitch[pi]);
     float sv = uiSoundVolume < 0.f ? 0.f : (uiSoundVolume > 1.f ? 1.f : uiSoundVolume);
     float v = vol * sv;
@@ -2324,6 +2390,7 @@ void Menu::ResetAnimatedPositions() {
     };
 
     // ---- header / brand / chip / close / sidebar chrome
+    scale1(glowBg.go); scale1(topBar.go); scale1(sidebarAccent.go); scale1(sidebarBg.go);
     PositionUiImage(brandBg, -262.f, 362.f, 46.f, 46.f);
     PositionUiText(brandT, -262.f, 362.f, 44.f, 40.f);
     PositionUiText(headerT, -102.f, 372.f, 260.f, 28.f);
@@ -2429,7 +2496,12 @@ void Menu::AnimateUI(float rd) {
     if (rd > 0.1f) rd = 0.1f;
     float sp = reduceMotion ? 0.f : animSpeed;
     uiAccentPhase += rd * (0.35f + sp * 1.15f);
+    uiGlowPhase += rd * (0.5f + sp * 0.9f);
     UpdateAsciiBackground(rd);
+    if (open && !uiStartupPlayed) {
+        uiStartupPlayed = true;
+        if (uiSoundOn) PlayUiSound(SFX_STARTUP, 0.85f);
+    }
 
     // ---- open / close spring
     float kOpen = reduceMotion ? 1.f : 1.f - std::exp(-rd * 15.f * animSpeed);
@@ -2520,6 +2592,8 @@ void Menu::AnimateUI(float rd) {
     if (uiPageSlide < 0.003f) uiPageSlide = 0.f;
     uiCatPulse *= reduceMotion ? 0.f : std::exp(-rd * 9.f * animSpeed);
     if (uiCatPulse < 0.008f) uiCatPulse = 0.f;
+    uiFadeT *= reduceMotion ? 0.f : std::exp(-rd * 9.f * animSpeed);
+    if (uiFadeT < 0.006f) uiFadeT = 0.f;
     bool notifActive = pendingBind || (notifications && !notif.empty() && realNow < notifUntil);
     float toastTarget = notifActive ? 1.f : 0.f;
     float kT = reduceMotion ? 1.f : 1.f - std::exp(-rd * 14.f * animSpeed);
@@ -2536,7 +2610,8 @@ void Menu::AnimateUI(float rd) {
     }
 
     bool anim = std::fabs(uiOpenT - uiOpenTarget) > 0.003f || uiPageSlide > 0.f || uiCatPulse > 0.f ||
-                std::fabs(uiToastT - toastTarget) > 0.003f || uiPageBounce > 0.f;
+                std::fabs(uiToastT - toastTarget) > 0.003f || uiPageBounce > 0.f || uiFadeT > 0.f;
+    if (uiAmbientFx && uiGlowOn && !reduceMotion) anim = true;
     for (int i = 0; i < MAX_CATS + ITEM_SLOTS + 3; i++) {
         if (uiHoverT[i] > 0.001f && uiHoverT[i] < 0.999f) anim = true;
         if (uiPressT[i] > 0.f) anim = true;
@@ -2564,6 +2639,18 @@ void Menu::AnimateUI(float rd) {
     auto setScale = [](void* go, float sc) {
         if (go && IsAlive(go)) if (void* gt = GOTransform(go)) SetLocalScale(gt, Vector3(sc, sc, 1.f));
     };
+    // ---- ambient glow breathing (v4.0)
+    if (uiAmbientFx && uiGlowOn && !reduceMotion) {
+        float gp = 0.5f + 0.5f * std::sin(uiGlowPhase * 2.1f);
+        float gp2 = 0.5f + 0.5f * std::sin(uiGlowPhase * 1.3f + 1.1f);
+        auto pulse = [](void* go, float sx, float sy) {
+            if (go && IsAlive(go)) if (void* t = GOTransform(go)) SetLocalScale(t, Vector3(sx, sy, 1.f));
+        };
+        pulse(glowBg.go, 1.f + 0.012f * gp, 1.f + 0.012f * gp);
+        pulse(brandBg.go, 1.f + 0.055f * gp2, 1.f + 0.055f * gp2);
+        pulse(sidebarAccent.go, 1.f, 1.f + 0.035f * gp);
+        pulse(topBar.go, 1.f + 0.025f * gp, 1.f);
+    }
 
     // ---- staggered open + page slide for category rail
     float catH = StyleCatH(uiStyleIdx), catAW = StyleCatAccentW(uiStyleIdx);
@@ -2607,6 +2694,7 @@ void Menu::AnimateUI(float rd) {
     float itemH = StyleItemH(uiStyleIdx), itemAW = StyleItemAccentW(uiStyleIdx);
     float itemDen = std::max(0.05f, 1.f - 7.f * 0.035f);
     float slide = reduceMotion ? 0.f : uiPageDir * 82.f * uiPageSlide;
+    if (uiTransitionIdx == 1 || uiTransitionIdx == 2) slide = 0.f;
     for (int i = 0; i < ITEM_SLOTS; i++) {
         const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
         if (!mp) continue;
@@ -2614,9 +2702,16 @@ void Menu::AnimateUI(float rd) {
         Rect r = ItemRect(i);
         float st = easeOut((uiOpenT - i * 0.035f) / itemDen);
         float oy = (1.f - st) * 20.f;
+        if (uiTransitionIdx == 1) oy = 0.f;
+        if (uiTransitionIdx == 2) oy = 0.f;
+        if (uiTransitionIdx == 3) oy += std::sin(uiPageSlide * 3.14159265f) * 16.f * (uiPageDir >= 0 ? 1.f : -1.f);
         int ai = MAX_CATS + i;
         float h = uiHoverT[ai], p = uiPressT[ai], f = uiFlashT[i];
         float sc = 1.f + h * 0.012f - p * 0.022f + f * 0.055f;
+        if (uiTransitionIdx == 2) sc *= 1.f - 0.075f * uiPageSlide;
+        if (uiTransitionIdx == 1) sc *= 1.f + 0.035f * uiFadeT;
+        if (uiTransitionIdx == 3 && uiPageSlide > 0.f)
+            sc *= 1.f + 0.03f * std::sin(uiPageSlide * 3.14159265f);
         bool active = (m.type == ModType::Toggle && m.enabled) || (m.type == ModType::Cycle && m.cycleIndex > 0);
         float accentW = itemAW + f * (uiStyleIdx == 5 ? 10.f : 12.f) +
                         (active ? 1.5f + 1.5f * (0.5f + 0.5f * std::sin(uiAccentPhase * 3.f)) : 0.f);

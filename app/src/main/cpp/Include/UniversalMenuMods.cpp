@@ -116,12 +116,18 @@ void Menu::AssignGroups() {
             case 9:
                 if (starts(id, "theme_") || id == "themenext") g = "Themes";
                 else if (starts(id, "style_") || id == "randstyle") g = "Styles";
+                else if (starts(id, "webgui")) g = "Web GUI";
                 else if (has(id, {"haptics", "showfps", "notifs", "uihaptics", "haptictest", "animdemo",
-                                  "autostyle", "animspeed"})) g = "Feedback";
+                                  "autostyle", "animspeed", "uiambient", "uiglow", "uitransition",
+                                  "uitestall"})) g = "Feedback";
                 else g = "Interface";
                 break;
             case 10:
                 if (starts(id, "netprefab") || starts(id, "netspawn") || starts(id, "netscan")) g = "Net Prefabs";
+                else if (starts(id, "srv_admin")) g = "Admin & Owner";
+                else if (starts(id, "srv_room")) g = "Room Control";
+                else if (starts(id, "srv_sync") || starts(id, "srv_event")) g = "Sync & Events";
+                else if (starts(id, "srv_player")) g = "Players";
                 else g = "Server Tools";
                 break;
             default:
@@ -131,6 +137,7 @@ void Menu::AssignGroups() {
                     else if (has(id, {"tdib_god", "tdib_nobleed", "tdib_heal"})) g = "Survival";
                     else if (starts(id, "tdib_grenade")) g = "Grenades";
                     else if (starts(id, "tdib_armory") || has(id, {"tdib_instantarmory", "tdib_requisition"})) g = "Armory";
+                    else if (starts(id, "tdib_net_")) g = "Network & Identity";
                     else if (starts(id, "tdib_")) g = "Weapons";
                     else g = "General";
                 } else if (isFg || c == fgCat) {
@@ -141,10 +148,13 @@ void Menu::AssignGroups() {
                         g = "Platforms & Combat";
                     else g = "General";
                 } else if (isGt || c == gtCat) {
-                    if (has(id, {"gt_longarms_scale", "gt_platforms", "gt_tracer_nearest"})) g = "Player";
+                    if (starts(id, "gt_sync_")) g = "Rig Sync";
+                    else if (has(id, {"gt_longarms_scale", "gt_platforms", "gt_tracer_nearest"})) g = "Player";
+                    else if (starts(id, "gt_net_")) g = "Room & Network";
                     else g = "Room & Network";
                 } else if (isAc || c == acCat) {
-                    if (id == "ac_platforms") g = "Platforms";
+                    if (starts(id, "ac_net_")) g = "Network";
+                    else if (id == "ac_platforms") g = "Platforms";
                     else if (has(id, {"ac_extendhitboxes", "ac_spinbot"})) g = "Combat";
                     else g = "Movement";
                 } else if (isDumb || c == dumbCat) {
@@ -439,7 +449,8 @@ void Menu::BuildMods() {
     AddMod(9, "notifs", "Notifications", ModType::Toggle, [this](bool on) { notifications = on; uiDirtyText = true; });
     AddMod(9, "uistyle", "Menu Style", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         ApplyUiStyle(idx);
-    }, {"Galaxy", "Classic", "Rounded", "Glass", "Minimal", "Bold", "Neon Pulse", "Compact"});
+    }, {"Galaxy", "Classic", "Rounded", "Glass", "Minimal", "Bold", "Neon Pulse", "Compact",
+        "Aurora", "Terminal", "Luxe"});
     AddMod(9, "uianchor", "Menu Position", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         uiAnchorMode = idx <= 0 ? 0 : (idx >= 3 ? 0 : idx);
         uiAnchorHand = nullptr;
@@ -462,6 +473,7 @@ void Menu::BuildMods() {
     BuildServerMods();
     BuildGameTabs();
     BuildUniversalExtras();
+    BuildHugeMods();
     AssignGroups();
 }
 
@@ -471,7 +483,8 @@ void Menu::BuildExtraMods() {
         ApplyTheme(idx);
     }, {"Galaxy", "Neon", "Cyber", "Sunset", "Toxic", "Ice", "Blood", "Gold", "Mono",
         "Emerald", "Vaporwave", "Lava", "Frost", "Royal", "Mint", "Candy", "Matrix",
-        "Ocean", "Amber", "Sakura", "Void"});
+        "Ocean", "Amber", "Sakura", "Void", "Aurora", "Midnight", "Solar", "Crimson",
+        "Forest", "Neon Pink", "Platinum", "Cosmic", "Rainbow"});
     AddMod(0, "panic", "Panic Button (Reset+Close)", ModType::Action, nullptr, [this]() {
         ResetAllMods();
         open = false;
@@ -1396,6 +1409,37 @@ void Menu::BuildExtraMods() {
         showHints = on;
         uiDirtyText = true;
     });
+    if (Mod* am = AddMod(9, "uiambient", "Ambient UI Animations", ModType::Toggle, [this](bool on) {
+        uiAmbientFx = on;
+        uiDirtyText = true;
+        Notify(on ? "Ambient UI animations ON" : "Ambient UI animations OFF", 1.5f);
+    }, nullptr, nullptr, {}, false, nullptr,
+        "Animated glow pulses, drifting accent highlights and subtle brand pulsing across the menu even while idle. Purely visual eye-candy; turn off for a calmer panel or pair with Reduce Motion.")) am->enabled = true;
+    if (Mod* gm = AddMod(9, "uiglow", "Reactive UI Glow", ModType::Toggle, [this](bool on) {
+        uiGlowOn = on;
+        uiDirtyText = true;
+        Notify(on ? "Reactive UI glow ON" : "Reactive UI glow OFF", 1.5f);
+    }, nullptr, nullptr, {}, false, nullptr,
+        "Highlights the active category, top bar and sidebar with an animated glow that breathes and follows theme accent colors. Disable for flat colors and lower GPU load.")) gm->enabled = true;
+    AddMod(9, "uitransition", "Page Transition Style", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+        uiTransitionIdx = idx < 0 ? 0 : (idx > 3 ? 0 : idx);
+        uiFadeT = 1.f;
+        uiPageSlide = 1.f;
+        uiDirtyLayout = true;
+        uiDirtyText = true;
+        PlayUiSound(SFX_TAB);
+    }, {"Slide", "Fade", "Zoom", "Bounce"}, false, nullptr,
+        "Animation played when switching pages, categories and groups: Slide (classic horizontal push), Fade (cross-fade with a soft scale), Zoom (smooth zoom-in) or Bounce (springy overshoot). Works with Animation Speed and Reduce Motion.");
+    AddMod(9, "uitestall", "Test Next UI Sound", ModType::Action, nullptr, [this]() {
+        if (!uiSoundOn) { Notify("UI sounds are muted", 2.f); return; }
+        if (!uiSoundOk) InitUiSounds();
+        static const char* kNames[SFX_COUNT] = {"Open", "Close", "Hover", "Click", "Toggle On", "Toggle Off",
+            "Cycle", "Page", "Theme", "Notify", "Error", "Action", "Tab", "Slider", "Back", "Startup"};
+        uiSoundTestIdx = (uiSoundTestIdx + 1) % SFX_COUNT;
+        PlayUiSound(uiSoundTestIdx);
+        Notify(std::string("UI sound ") + std::to_string(uiSoundTestIdx + 1) + "/" + std::to_string(SFX_COUNT) + ": " + kNames[uiSoundTestIdx], 1.6f);
+    }, nullptr, {}, false, nullptr,
+        "Plays the next menu interface sound in order (Open, Close, Hover, Click, Toggle On/Off, Cycle, Page, Theme, Notify, Error, Action, Tab, Slider, Back, Startup) using the selected UI Sound Pack and pitch. Tap repeatedly to preview all 16 synthesized effects.");
     if (auto* m = AddMod(9, "asciibg", "ASCII Background", ModType::Toggle, [this](bool on) {
         asciiBgOn = on;
         RefreshAsciiVisibility();
@@ -1407,7 +1451,11 @@ void Menu::BuildExtraMods() {
         menuScaleIdx = 2; menuDistIdx = 2; themeIdx = 0; uiOpacity = 1.f; animSpeed = 1.f; reduceMotion = false;
         uiStyleIdx = 0; uiAnchorMode = 0; uiAnchorHand = nullptr;
         asciiBgOn = true;
+        uiAmbientFx = true; uiGlowOn = true; uiTransitionIdx = 0; uiFadeT = 0.f; uiGlowPhase = 0.f;
         if (auto* m = FindMod("asciibg")) m->enabled = true;
+        if (auto* m = FindMod("uiambient")) m->enabled = true;
+        if (auto* m = FindMod("uiglow")) m->enabled = true;
+        if (auto* m = FindMod("uitransition")) m->cycleIndex = 0;
         for (const char* id : {"scale", "dist"}) if (auto* m = FindMod(id)) m->cycleIndex = 2;
         for (const char* id : {"uistyle", "uianchor"}) if (auto* m = FindMod(id)) m->cycleIndex = 0;
         if (auto* m = FindMod("theme")) m->cycleIndex = 0;
@@ -1459,10 +1507,10 @@ void Menu::BuildExtraMods() {
         uiDirtyText = true;
     }, "%", 0);
     AddMod(7, "uipack", "UI Sound Pack", ModType::Cycle, nullptr, nullptr, [this](int idx) {
-        uiSoundPackIdx = idx < 0 ? 0 : (idx > 3 ? 3 : idx);
+        uiSoundPackIdx = idx < 0 ? 0 : (idx > 5 ? 5 : idx);
         uiDirtyText = true;
         PlayUiSound(SFX_ON);
-    }, {"Synth", "Chime", "Deep", "Arcade"});
+    }, {"Synth", "Chime", "Deep", "Arcade", "Soft", "Chip"});
     AddMod(7, "uitest", "Test UI Sounds", ModType::Action, nullptr, [this]() {
         if (!uiSoundOn) { Notify("UI sounds are muted", 2.f); return; }
         if (!uiSoundOk) InitUiSounds();
@@ -7247,6 +7295,15 @@ void Menu::BuildMoreMods() {
     AddMod(9, "theme_amber", "Theme: Amber", ModType::Action, nullptr, [this, themePreset]() { themePreset(18, "Amber"); });
     AddMod(9, "theme_sakura", "Theme: Sakura", ModType::Action, nullptr, [this, themePreset]() { themePreset(19, "Sakura"); });
     AddMod(9, "theme_void", "Theme: Void", ModType::Action, nullptr, [this, themePreset]() { themePreset(20, "Void"); });
+    AddMod(9, "theme_aurora", "Theme: Aurora", ModType::Action, nullptr, [this, themePreset]() { themePreset(21, "Aurora"); });
+    AddMod(9, "theme_midnight", "Theme: Midnight", ModType::Action, nullptr, [this, themePreset]() { themePreset(22, "Midnight"); });
+    AddMod(9, "theme_solar", "Theme: Solar", ModType::Action, nullptr, [this, themePreset]() { themePreset(23, "Solar"); });
+    AddMod(9, "theme_crimson", "Theme: Crimson", ModType::Action, nullptr, [this, themePreset]() { themePreset(24, "Crimson"); });
+    AddMod(9, "theme_forest", "Theme: Forest", ModType::Action, nullptr, [this, themePreset]() { themePreset(25, "Forest"); });
+    AddMod(9, "theme_neonpink", "Theme: Neon Pink", ModType::Action, nullptr, [this, themePreset]() { themePreset(26, "Neon Pink"); });
+    AddMod(9, "theme_platinum", "Theme: Platinum", ModType::Action, nullptr, [this, themePreset]() { themePreset(27, "Platinum"); });
+    AddMod(9, "theme_cosmic", "Theme: Cosmic", ModType::Action, nullptr, [this, themePreset]() { themePreset(28, "Cosmic"); });
+    AddMod(9, "theme_rainbow", "Theme: Rainbow", ModType::Action, nullptr, [this, themePreset]() { themePreset(29, "Rainbow"); });
 
     auto stylePreset = [this](int idx) {
         int n = (idx < 0 || idx >= UI_STYLE_COUNT) ? 0 : idx;
@@ -7261,6 +7318,9 @@ void Menu::BuildMoreMods() {
     AddMod(9, "style_bold", "Style: Bold", ModType::Action, nullptr, [stylePreset]() { stylePreset(5); });
     AddMod(9, "style_neonpulse", "Style: Neon Pulse", ModType::Action, nullptr, [stylePreset]() { stylePreset(6); });
     AddMod(9, "style_compact", "Style: Compact", ModType::Action, nullptr, [stylePreset]() { stylePreset(7); });
+    AddMod(9, "style_aurora", "Style: Aurora", ModType::Action, nullptr, [stylePreset]() { stylePreset(8); });
+    AddMod(9, "style_terminal", "Style: Terminal", ModType::Action, nullptr, [stylePreset]() { stylePreset(9); });
+    AddMod(9, "style_luxe", "Style: Luxe", ModType::Action, nullptr, [stylePreset]() { stylePreset(10); });
 
     AddMod(9, "randstyle", "Random Menu Style", ModType::Action, nullptr, [this, stylePreset]() {
         int n = (int) ((tickCount * 3 + (int) (realNow * 7.f) + 1) % UI_STYLE_COUNT);
@@ -7618,21 +7678,25 @@ void Menu::BuildUniversalExtras() {
         SB::SetGain(v);
     }, "%", 0,
         "Playback gain for uploaded custom sounds from 0 to 200 percent (default 100). Applies live to microphone routing and local preview; samples are limited to avoid clipping.");
-    Mod* netMod = AddMod(7, "sb_custom_net", "Soundboard: Upload Server", ModType::Toggle, [this](bool on) {
+    Mod* netMod = AddMod(7, "sb_custom_net", "Web GUI + Soundboard Server", ModType::Toggle, [this](bool on) {
         if (!on) {
+            SB::SetAutoStart(false);
             SB::StopServer();
-            Notify("Soundboard upload server OFF", 1.6f);
+            Notify("Web GUI server OFF", 1.6f);
             return;
         }
+        SB::SetAutoStart(true);
         if (!SB::StartServer()) {
-            if (auto* nm = FindMod("sb_custom_net")) nm->enabled = false;
-            Notify("Soundboard upload server failed to start", 2.6f);
+            Notify("Web GUI server failed to start - retrying in background", 2.6f);
         }
     }, nullptr, nullptr, {}, false, nullptr,
-        "Starts a local network page on port 8088 with a full soundboard control panel: drag-and-drop uploads, sound library with in-browser playback, one-click preview / mic / play-and-hear / select / delete, and the offline Robot Voice text-to-speech box that speaks through your microphone or previews locally. Open the URL shown on the row in a browser on the same Wi-Fi. Uploaded files are saved to the game's Soundboard folder and decoded to 16 kHz mono for microphone playback.");
-    if (netMod) netMod->dynLabel = []() {
-        return std::string("Soundboard Upload: ") + (SB::ServerRunning() ? SB::UploadUrl() : std::string("OFF"));
-    };
+        "Always-on local web control panel on port 8088 (auto-starts ~2s after the menu loads and retries if stopped). Opens a full headset control panel in any browser on the same Wi-Fi: upload/manage custom sounds, play through the mic or locally, robot-voice text-to-speech, and a Menu Control tab with live access to every category, group, toggle, cycle, slider and action, plus theme/style switching, open/close, recenter, reset and panic. Turning this toggle off stops the server and disables auto-start; turn it back on to restart it. Uploaded files are saved to the game's Soundboard folder.");
+    if (netMod) {
+        netMod->enabled = true;
+        netMod->dynLabel = []() {
+            return std::string("Web GUI Control: ") + (SB::ServerRunning() ? SB::UploadUrl() : std::string("starting..."));
+        };
+    }
     AddMod(7, "sb_custom_refresh", "Soundboard: Refresh Files", ModType::Action, nullptr, [this]() {
         SB::RefreshFiles(true);
     }, nullptr, {}, false, nullptr,

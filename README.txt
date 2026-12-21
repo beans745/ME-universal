@@ -107,6 +107,24 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.0 "huge update"
+------------------------------
+  - 878 mods total (215 new since v3.6): 30 UI themes, 11 menu styles,
+    16 synthesized interface sounds and 6 UI sound packs.
+  - New Server sub-tabs: Admin & Owner, Room Control, Sync & Events,
+    Players, Net Prefabs and Server Tools.
+  - New game-tab network sub-tabs: TDiB Network & Identity, GT Rig Sync,
+    GT Room & Network, FG Network and AC Network.
+  - Always-on Web GUI with full menu control (see below).
+  - Universal Admin/Owner privilege giver: best-effort Photon custom
+    properties (admin/isAdmin, owner/isOwner, role, rank, permissions,
+    privilege, level, ...) plus local bool/int field patching. It also
+    requests master client while enabled. PRIVATE LOBBIES ONLY. Many games
+    ignore these keys; online use can get your account banned.
+  - Extra UI polish: ambient animations, reactive glow, page transitions,
+    extra themes/styles/sound packs and startup/tab/slider sounds.
+    Reduce Motion, Animation Speed and all sound volume controls still work.
+
 What is in this folder
 ----------------------
   ConnectHeadset.bat       Windows auto-connect launcher (USB or Wi-Fi).
@@ -178,19 +196,30 @@ Injection and compatibility notes
   - Visible branding is "ME universal" / "ME"; internal symbols and files keep
     their original names.
 
-Soundboard web GUI
-------------------
-  - Open the Soundboard tab in the menu and start the upload server.  The
-    headset listens on port 8088; open http://<headset-ip>:8088/ from a PC or
-    phone on the same network (or use an adb forward such as
+Soundboard web GUI (always on, full menu control)
+------------------------------------------------
+  - The web GUI starts automatically about 2 seconds after the menu loads
+    and retries every ~8 seconds if the port is not ready. It is always on
+    by default; the "Web GUI + Soundboard Server" toggle in the Audio tab
+    can stop/restart it (turning it off also disables auto-start).
+  - The headset listens on port 8088; open http://<headset-ip>:8088/ from a
+    PC or phone on the same network (or use an adb forward such as
     "adb forward tcp:18088 tcp:8088" and open http://127.0.0.1:18088/).
-  - The web GUI supports uploading audio files, preview playback, mic playback,
-    robot-voice text-to-speech with voice presets, and stop controls.  Typed
-    robot words work through the mic path and mic+local playback, with a local
-    preview fallback.
+  - Soundboard tab: upload, delete, preview playback, mic playback,
+    play-and-hear (mic + local), loop, gain, robot-voice text-to-speech
+    with voice presets and stop controls. Typed robot words work through
+    the mic path and mic+local playback, with a local preview fallback.
+  - Menu Control tab: live access to every category, group, toggle, cycle,
+    slider and action, plus theme/style switching, open/close, recenter,
+    reset and panic. Changes made in the headset appear in the browser and
+    commands from the browser apply in the headset.
   - Main endpoints: / (web GUI), /health, /list, /upload, /tts, /tts/stop,
-    /stop (plus /api/state, /file, /play, /delete used by the GUI).
-  - Stop the upload server from the menu when finished.
+    /stop, /api/menu (GET snapshot, POST commands), plus /api/state, /file,
+    /play, /select and /delete used by the page.
+  - Uploaded files are saved to the game's files/Soundboard folder and are
+    decoded to 16 kHz mono for microphone playback.
+  - Use the toggle or "Stop" cleanup if you do not want the page reachable
+    on your LAN.
 
 Requirements
 ------------
