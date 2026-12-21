@@ -1,0 +1,843 @@
+package dev.beans745.meinjector;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * ME Universal Menu v4.1.5 - on-device root wrapper.
+ *
+ * The app itself is unprivileged. When START is pressed it asks the su
+ * manager for root once, then a single root shell installs the bundled
+ * arm64 payload into /data/local/tmp/me and runs me.sh on a pipe. The
+ * interactive menu reads/writes over that pipe, so the user can press
+ * actions, type a package name or pick a running game from the panel.
+ */
+public class MainActivity extends Activity {
+
+    private static final int COLOR_BG = 0xFF0B0F14;
+    private static final int COLOR_PANEL = 0xFF121821;
+    private static final int COLOR_PANEL_2 = 0xFF1A2432;
+    private static final int COLOR_BORDER = 0xFF263447;
+    private static final int COLOR_TERMINAL_BG = 0xFF05070A;
+    private static final int COLOR_TERMINAL_FG = 0xFFC7F9D4;
+    private static final int COLOR_TEXT = 0xFFE5EDF5;
+    private static final int COLOR_MUTED = 0xFF93A4B8;
+    private static final int COLOR_GREEN = 0xFF22C55E;
+    private static final int COLOR_GREEN_PRESSED = 0xFF16A34A;
+    private static final int COLOR_GREEN_TEXT = 0xFF052E16;
+    private static final int COLOR_BLUE = 0xFF2563EB;
+    private static final int COLOR_BLUE_PRESSED = 0xFF1D4ED8;
+    private static final int COLOR_RED_BG = 0xFF3B1D24;
+    private static final int COLOR_RED_PRESSED = 0xFF55262F;
+    private static final int COLOR_RED_TEXT = 0xFFFCA5A5;
+    private static final int COLOR_DISABLED_BG = 0xFF161D27;
+    private static final int COLOR_DISABLED_TEXT = 0xFF5B6675;
+
+    private static final String DEFAULT_HINT =
+            "Type a menu number (e.g. 6), package name, or response, then press Send";
+    private static final String PACKAGE_HINT = "Enter package name (e.g. com.AnotherAxiom.GorillaTag), then press Send";
+    private static final String NUMBER_HINT = "Enter the number from the list above, then press Send";
+
+    private enum UiState {
+        NOT_STARTED,
+        WAITING_ROOT,
+        MENU,
+        WORKING,
+        AWAIT_PACKAGE,
+        AWAIT_NUMBER,
+        ENDED
+    }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Object writeLock = new Object();
+    private final List<Button> commandButtons = new ArrayList<>();
+
+    private TextView terminalView;
+    private TextView statusView;
+    private ScrollView terminalScroll;
+    private EditText input;
+    private Button sendButton;
+    private Button startButton;
+
+    private Process rootProc;
+    private Writer rootWriter;
+    private volatile boolean rootReady = false;
+    private volatile boolean destroyed = false;
+    private UiState uiState = UiState.NOT_STARTED;
+
+    // Last characters of output, used to detect prompts split across reads.
+    private String outputTail = "";
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(COLOR_BG);
+        getWindow().setNavigationBarColor(COLOR_BG);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setContentView(buildUi());
+        showIntro();
+        setUiState(UiState.NOT_STARTED);
+    }
+
+    @Override
+    protected void onDestroy() {
+        destroyed = true;
+        main.removeCallbacksAndMessages(null);
+        Process p = rootProc;
+        Writer w = rootWriter;
+        boolean wasRunningRoot = rootReady;
+        rootReady = false;
+        if (w != null) {
+            try {
+                w.close();
+            } catch (IOException ignored) {
+            }
+        }
+        if (p != null && !wasRunningRoot) {
+            // Still waiting on the su prompt: tear the pending request down.
+            try {
+                p.destroy();
+            } catch (Exception ignored) {
+            }
+        }
+        super.onDestroy();
+    }
+
+    // ------------------------------------------------------------------
+    // UI construction
+    // ------------------------------------------------------------------
+
+    private int dp(float value) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics());
+    }
+
+    private View buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(COLOR_BG);
+        root.setPadding(dp(18), dp(14), dp(18), dp(14));
+
+        // Header ---------------------------------------------------------
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView title = new TextView(this);
+        title.setText("ME Universal Injector");
+        title.setTextColor(COLOR_TEXT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        titleBox.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("ME Universal Menu v" + BuildConfig.MENU_VERSION
+                + "  •  arm64 Unity IL2CPP  •  root (su) required");
+        subtitle.setTextColor(COLOR_MUTED);
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subtitle.setPadding(0, dp(2), 0, 0);
+        titleBox.addView(subtitle);
+        header.addView(titleBox);
+
+        statusView = new TextView(this);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        statusView.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        statusView.setPadding(dp(12), dp(8), dp(12), dp(8));
+        statusView.setBackground(roundRect(COLOR_PANEL_2, COLOR_BORDER, 20, 1));
+        header.addView(statusView);
+        root.addView(header);
+
+        TextView info = new TextView(this);
+        info.setText("Press START and approve the superuser prompt on your headset. "
+                + "Then open / launch your Unity IL2CPP game and inject. "
+                + "OFFLINE / PRIVATE LOBBIES ONLY — TDiB is blocked; Pavlov/UE is not supported.");
+        info.setTextColor(COLOR_MUTED);
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        info.setPadding(0, dp(8), 0, dp(10));
+        root.addView(info);
+
+        // Terminal -------------------------------------------------------
+        terminalScroll = new ScrollView(this);
+        terminalScroll.setBackground(roundRect(COLOR_TERMINAL_BG, COLOR_BORDER, 12, 1));
+        terminalScroll.setFillViewport(true);
+        LinearLayout.LayoutParams termLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        termLp.bottomMargin = dp(12);
+        terminalScroll.setLayoutParams(termLp);
+
+        terminalView = new TextView(this);
+        terminalView.setTypeface(Typeface.MONOSPACE);
+        terminalView.setTextColor(COLOR_TERMINAL_FG);
+        terminalView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        terminalView.setLineSpacing(0, 1.05f);
+        terminalView.setPadding(dp(14), dp(12), dp(14), dp(12));
+        terminalScroll.addView(terminalView, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        root.addView(terminalScroll);
+
+        // START row ------------------------------------------------------
+        LinearLayout startRow = new LinearLayout(this);
+        startRow.setOrientation(LinearLayout.HORIZONTAL);
+        startRow.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        startButton = makeButton("START  —  grant root (su)", COLOR_GREEN,
+                COLOR_GREEN_PRESSED, COLOR_GREEN_TEXT, 16);
+        LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(
+                0, dp(58), 1f);
+        startLp.rightMargin = dp(6);
+        startButton.setLayoutParams(startLp);
+        startButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startRootSession();
+            }
+        });
+        startRow.addView(startButton);
+
+        Button clearButton = makeButton("Clear output", COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 13);
+        LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(
+                dp(170), dp(58));
+        clearLp.leftMargin = dp(6);
+        clearButton.setLayoutParams(clearLp);
+        clearButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                terminalView.setText("");
+            }
+        });
+        startRow.addView(clearButton);
+        root.addView(startRow);
+        addSpacer(root, 8);
+
+        // Actions row ----------------------------------------------------
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        addCommandButton(actions, "a  Auto-inject", "a", 1.65f, COLOR_GREEN,
+                COLOR_GREEN_PRESSED, COLOR_GREEN_TEXT, 14);
+        addCommandButton(actions, "p  Package", "p", 1.15f, COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 13);
+        addCommandButton(actions, "s  Status", "s", 1.05f, COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 13);
+        addCommandButton(actions, "l  Logs", "l", 0.9f, COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 13);
+        addCommandButton(actions, "u  Update payload", "u", 1.35f, COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 13);
+        addCommandButton(actions, "r  Reload menu", "r", 1.25f, COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 13);
+        addCommandButton(actions, "0  Exit", "0", 0.9f, COLOR_RED_BG,
+                COLOR_RED_PRESSED, COLOR_RED_TEXT, 13);
+        root.addView(actions);
+        addSpacer(root, 6);
+
+        // Known games row ------------------------------------------------
+        LinearLayout games = new LinearLayout(this);
+        games.setOrientation(LinearLayout.HORIZONTAL);
+        games.setGravity(Gravity.CENTER_VERTICAL);
+        games.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        TextView gamesLabel = new TextView(this);
+        gamesLabel.setText("Known games:");
+        gamesLabel.setTextColor(COLOR_MUTED);
+        gamesLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        gamesLabel.setPadding(0, 0, dp(4), 0);
+        games.addView(gamesLabel);
+
+        addGameButton(games, "1  Fearing", "1");
+        addGameButton(games, "2  Gorilla Tag", "2");
+        addGameButton(games, "3  Animal Co.", "3");
+        addGameButton(games, "4  Dumb Fun", "4");
+        addGameButton(games, "5  Kord", "5");
+        root.addView(games);
+        addSpacer(root, 8);
+
+        // Input row ------------------------------------------------------
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        input = new EditText(this);
+        input.setHint(DEFAULT_HINT);
+        input.setHintTextColor(0xFF6B7A8F);
+        input.setTextColor(0xFFF1F5F9);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        input.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        input.setBackground(roundRect(0xFF111A24, 0xFF3B82F6, 10, 1));
+        input.setPadding(dp(14), 0, dp(14), 0);
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                0, dp(56), 1f);
+        inputLp.rightMargin = dp(6);
+        input.setLayoutParams(inputLp);
+        input.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                if (actionId == EditorInfo.IME_ACTION_SEND
+                        || actionId == EditorInfo.IME_ACTION_DONE
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                    sendFromInput();
+                    return true;
+                }
+                return false;
+            }
+        });
+        inputRow.addView(input);
+
+        sendButton = makeButton("Send", COLOR_BLUE, COLOR_BLUE_PRESSED,
+                0xFFFFFFFF, 15);
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+                dp(130), dp(56));
+        sendLp.leftMargin = dp(6);
+        sendButton.setLayoutParams(sendLp);
+        sendButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendFromInput();
+            }
+        });
+        inputRow.addView(sendButton);
+        root.addView(inputRow);
+
+        return root;
+    }
+
+    private void addSpacer(LinearLayout parent, int heightDp) {
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(heightDp)));
+        parent.addView(spacer);
+    }
+
+    private void addCommandButton(LinearLayout row, String label, final String command,
+                                  float weight, int bg, int bgPressed, int fg, float textSp) {
+        Button b = makeButton(label, bg, bgPressed, fg, textSp);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(54), weight);
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendUserCommand(command);
+            }
+        });
+        row.addView(b);
+        commandButtons.add(b);
+    }
+
+    private void addGameButton(LinearLayout row, String label, final String command) {
+        Button b = makeButton(label, COLOR_PANEL_2, COLOR_BORDER, COLOR_TEXT, 13);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(50), 1f);
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendUserCommand(command);
+            }
+        });
+        row.addView(b);
+        commandButtons.add(b);
+    }
+
+    private Button makeButton(String text, int bg, int bgPressed, int fg, float textSp) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp);
+        b.setTextColor(textStateList(fg));
+        b.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
+        b.setBackground(buttonBackground(bg, bgPressed));
+        b.setStateListAnimator(null);
+        return b;
+    }
+
+    private GradientDrawable roundRect(int fill, int stroke, int radiusDp, int strokeDp) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(fill);
+        gd.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0) {
+            gd.setStroke(dp(strokeDp), stroke);
+        }
+        return gd;
+    }
+
+    private StateListDrawable buttonBackground(int normal, int pressed) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed, android.R.attr.state_enabled},
+                roundRect(pressed, 0, 10, 0));
+        states.addState(new int[]{android.R.attr.state_enabled},
+                roundRect(normal, 0, 10, 0));
+        states.addState(new int[]{},
+                roundRect(COLOR_DISABLED_BG, 0, 10, 0));
+        return states;
+    }
+
+    private ColorStateList textStateList(int enabled) {
+        return new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_enabled}, new int[]{}},
+                new int[]{enabled, COLOR_DISABLED_TEXT});
+    }
+
+    private void showIntro() {
+        terminalView.setText(
+                "ME Universal Injector (root wrapper for ME Universal Menu v" + BuildConfig.MENU_VERSION + ")\n"
+                        + "Payload bundle: " + BuildConfig.BUNDLE_MD5 + "\n"
+                        + "----------------------------------------------------------------------\n"
+                        + "1. Press START. Approve the superuser (su) prompt on your headset.\n"
+                        + "2. The bundled arm64 payload is installed to /data/local/tmp/me\n"
+                        + "   and the interactive injector menu opens here.\n"
+                        + "3. Open your Unity IL2CPP game first, then press 'a' (or its number).\n"
+                        + "4. In the game, press A on the right controller to open the ME menu.\n\n"
+                        + "Works only on rooted arm64 Quest/Android with a 64-bit Unity IL2CPP\n"
+                        + "game. No PC, frida-server or port forward is needed.\n"
+                        + "WARNING: private/offline lobbies only. Modding online games can get\n"
+                        + "your account banned. TDiB is blocked. Pavlov / standalone UE is not\n"
+                        + "supported.\n"
+                        + "----------------------------------------------------------------------\n");
+    }
+
+    // ------------------------------------------------------------------
+    // Root session
+    // ------------------------------------------------------------------
+
+    private static String shellSingleQuote(String s) {
+        return "'" + s.replace("'", "'\\''") + "'";
+    }
+
+    private String buildBootstrapCommand() {
+        String apkPath = "";
+        ApplicationInfo ai = getApplicationInfo();
+        if (ai != null && ai.sourceDir != null) {
+            apkPath = ai.sourceDir;
+        }
+        String apk = shellSingleQuote(apkPath);
+        String md5 = BuildConfig.BUNDLE_MD5;
+        String url = shellSingleQuote(BuildConfig.BUNDLE_URL);
+
+        return ""
+                + "APK=" + apk + "; "
+                + "D=/data/local/tmp/me; "
+                + "M=" + md5 + "; "
+                + "U=" + url + "; "
+                + "BB=$(command -v busybox 2>/dev/null); "
+                + "for X in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /system/bin/busybox /system/xbin/busybox; do "
+                +   "[ -n \"$BB\" ] && break; "
+                +   "[ -x \"$X\" ] && BB=\"$X\"; "
+                + "done; "
+                + "if command -v unzip >/dev/null 2>&1; then UNZ_SYS=1; else UNZ_SYS=0; fi; "
+                + "do_unzip() { if [ \"$UNZ_SYS\" = 1 ]; then unzip \"$@\"; else \"$BB\" unzip \"$@\"; fi; }; "
+                + "echo \"[app] Root granted (uid $(id -u)).\"; "
+                + "if [ \"$(cat \"$D/.bundle.md5\" 2>/dev/null)\" != \"$M\" ] || [ ! -f \"$D/me.sh\" ] || [ ! -f \"$D/frida-inject\" ]; then "
+                +   "mkdir -p \"$D\" || echo \"[app] ERROR: cannot create $D\"; "
+                +   "echo \"[app] Installing bundled ME Universal payload (~40 MB) on device...\"; "
+                +   "rm -f \"$D/.me-device.zip\" 2>/dev/null; "
+                +   "do_unzip -p \"$APK\" assets/me-device.zip > \"$D/.me-device.zip\" 2>/dev/null; "
+                +   "if [ \"$(md5sum \"$D/.me-device.zip\" 2>/dev/null | cut -d' ' -f1)\" != \"$M\" ]; then "
+                +     "echo \"[app] Bundled asset read failed; downloading payload from GitHub...\"; "
+                +     "rm -f \"$D/.me-device.zip\" 2>/dev/null; "
+                +     "if command -v curl >/dev/null 2>&1; then "
+                +       "curl -fL --connect-timeout 15 --max-time 600 -o \"$D/.me-device.zip\" \"$U\"; "
+                +     "elif [ -n \"$BB\" ] && [ -x \"$BB\" ]; then "
+                +       "\"$BB\" wget -q -T 30 -O \"$D/.me-device.zip\" \"$U\"; "
+                +     "elif command -v wget >/dev/null 2>&1; then "
+                +       "wget -q -T 30 -O \"$D/.me-device.zip\" \"$U\"; "
+                +     "else "
+                +       "echo \"[app] ERROR: no curl, wget, or busybox available.\"; "
+                +     "fi; "
+                +   "fi; "
+                +   "if [ \"$(md5sum \"$D/.me-device.zip\" 2>/dev/null | cut -d' ' -f1)\" = \"$M\" ]; then "
+                +     "if do_unzip -oq \"$D/.me-device.zip\" -d \"$D\" >/dev/null 2>&1; then "
+                +       "mv -f \"$D/.me-device.zip\" \"$D/me-device.zip\" 2>/dev/null; "
+                +       "echo \"$M\" > \"$D/.bundle.md5\"; "
+                +       "echo \"[app] Payload installed to $D.\"; "
+                +     "else "
+                +       "echo \"[app] ERROR: bundle extraction failed.\"; "
+                +     "fi; "
+                +   "else "
+                +     "echo \"[app] ERROR: payload download failed or checksum mismatch.\"; "
+                +   "fi; "
+                + "fi; "
+                + "if [ -f \"$D/me.sh\" ]; then "
+                +   "exec sh \"$D/me.sh\"; "
+                + "else "
+                +   "echo \"[app] ERROR: $D/me.sh is missing. Press START to retry after checking internet.\"; "
+                + "fi";
+    }
+
+    private void startRootSession() {
+        if (rootProc != null) {
+            return;
+        }
+        setUiState(UiState.WAITING_ROOT);
+        appendTerminal("\n[app] Requesting root (su). Approve the superuser prompt on your headset if shown...\n");
+
+        String command = buildBootstrapCommand();
+        Process process = null;
+        IOException lastError = null;
+        String[] candidates = new String[]{"su", "/system/bin/su"};
+        for (String su : candidates) {
+            try {
+                ProcessBuilder pb = new ProcessBuilder(su, "-c", command);
+                pb.redirectErrorStream(true);
+                process = pb.start();
+                break;
+            } catch (IOException e) {
+                lastError = e;
+            }
+        }
+        if (process == null) {
+            rootReady = false;
+            String detail = lastError == null ? "su not found" : lastError.getMessage();
+            appendTerminal("[app] ERROR: could not start su (" + detail + ").\n"
+                    + "[app] Make sure ME Injector is granted superuser access in "
+                    + "KernelSU / Magisk (or disable any su-hiding module), then "
+                    + "press START again.\n");
+            setUiState(UiState.ENDED);
+            return;
+        }
+
+        final Process p = process;
+        rootProc = p;
+        rootReady = false;
+        outputTail = "";
+        try {
+            rootWriter = new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            rootWriter = null;
+        }
+
+        Thread reader = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                readProcessOutput(p);
+            }
+        }, "me-root-stdout");
+        reader.setDaemon(true);
+        reader.start();
+
+        Thread waiter = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                int code = -1;
+                try {
+                    code = p.waitFor();
+                } catch (InterruptedException ignored) {
+                } catch (Exception ignored) {
+                }
+                final int exitCode = code;
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        onRootExit(p, exitCode);
+                    }
+                });
+            }
+        }, "me-root-wait");
+        waiter.setDaemon(true);
+        waiter.start();
+    }
+
+    private void readProcessOutput(Process p) {
+        char[] buf = new char[2048];
+        try (InputStreamReader reader = new InputStreamReader(
+                p.getInputStream(), StandardCharsets.UTF_8)) {
+            int n;
+            while ((n = reader.read(buf)) != -1) {
+                final String chunk = new String(buf, 0, n);
+                if (chunk.isEmpty()) {
+                    continue;
+                }
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        onRootOutput(p, chunk);
+                    }
+                });
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void onRootOutput(Process p, String rawChunk) {
+        if (destroyed || p != rootProc) {
+            return;
+        }
+        String chunk = rawChunk.replace("\r\n", "\n").replace('\r', '\n');
+        appendTerminal(chunk);
+
+        String combined = outputTail + chunk;
+        int oldLen = outputTail.length();
+        outputTail = combined.length() > 160
+                ? combined.substring(combined.length() - 160)
+                : combined;
+
+        if (containsCompleted(combined, oldLen, "Root granted (uid")) {
+            rootReady = true;
+            setUiState(UiState.WORKING);
+        }
+
+        // The injector menu is ready for its main prompt.
+        if (containsCompleted(combined, oldLen, "Select option to inject")) {
+            if (rootReady) {
+                setUiState(UiState.MENU);
+            }
+        }
+
+        // Inner prompts that need typed input.
+        if (containsCompleted(combined, oldLen, "Package name:")) {
+            if (rootReady) {
+                input.setText("");
+                setUiState(UiState.AWAIT_PACKAGE);
+                focusInput(PACKAGE_HINT);
+            }
+        } else if (containsCompleted(combined, oldLen, "Select number:")) {
+            if (rootReady) {
+                input.setText("");
+                setUiState(UiState.AWAIT_NUMBER);
+                focusInput(NUMBER_HINT);
+            }
+        }
+
+        // me.sh waits for Enter after every action. Send it automatically so
+        // the user is returned to the menu without an extra tap.
+        if (containsCompleted(combined, oldLen, "Press Enter to return to the menu")) {
+            main.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!destroyed && rootProc == p && rootReady && rootWriter != null) {
+                        appendTerminal("\n");
+                        writeRootLine("");
+                    }
+                }
+            }, 250);
+        }
+    }
+
+    /** True when pattern ends inside the newly received chunk (handles split reads). */
+    private static boolean containsCompleted(String combined, int oldLen, String pattern) {
+        int from = 0;
+        while (true) {
+            int idx = combined.indexOf(pattern, from);
+            if (idx < 0) {
+                return false;
+            }
+            if (idx + pattern.length() > oldLen) {
+                return true;
+            }
+            from = idx + 1;
+        }
+    }
+
+    private void onRootExit(Process p, int exitCode) {
+        if (p != rootProc) {
+            return;
+        }
+        boolean hadRoot = rootReady;
+        rootProc = null;
+        rootReady = false;
+        rootWriter = null;
+        if (!destroyed) {
+            if (!hadRoot) {
+                appendTerminal("\n[app] Root was not granted or su failed (exit code " + exitCode
+                        + "). Approve the superuser prompt on your headset and press START again.\n");
+            } else if (exitCode == 0) {
+                appendTerminal("\n[app] Root session ended. Press START to launch it again.\n");
+            } else {
+                appendTerminal("\n[app] Root session ended (exit code " + exitCode
+                        + "). Press START to launch it again.\n");
+            }
+            setUiState(UiState.ENDED);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Input / commands
+    // ------------------------------------------------------------------
+
+    private void focusInput(String hint) {
+        input.setHint(hint);
+        input.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (destroyed) {
+                    return;
+                }
+                input.requestFocus();
+                InputMethodManager imm = (InputMethodManager)
+                        getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+                }
+            }
+        }, 180);
+    }
+
+    private void sendUserCommand(final String command) {
+        if (!rootReady || rootProc == null || uiState != UiState.MENU) {
+            return;
+        }
+        appendTerminal(command + "\n");
+        setUiState(UiState.WORKING);
+        writeRootLine(command);
+    }
+
+    private void sendFromInput() {
+        if (!rootReady || rootProc == null) {
+            return;
+        }
+        if (uiState != UiState.MENU && uiState != UiState.AWAIT_PACKAGE
+                && uiState != UiState.AWAIT_NUMBER) {
+            return;
+        }
+        String text = input.getText().toString().trim();
+        if (text.isEmpty()) {
+            if (uiState == UiState.AWAIT_PACKAGE) {
+                // Empty package cancels the prompt and returns to the menu.
+                appendTerminal("\n");
+                setUiState(UiState.WORKING);
+                writeRootLine("");
+            }
+            return;
+        }
+        input.setText("");
+        appendTerminal(text + "\n");
+        setUiState(UiState.WORKING);
+        writeRootLine(text);
+    }
+
+    private void writeRootLine(String line) {
+        Writer w = rootWriter;
+        if (w == null) {
+            return;
+        }
+        synchronized (writeLock) {
+            try {
+                w.write(line);
+                w.write('\n');
+                w.flush();
+            } catch (IOException ignored) {
+                // The reader/wait threads will report the exit soon.
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // State / status
+    // ------------------------------------------------------------------
+
+    private void appendTerminal(String text) {
+        terminalView.append(text);
+        terminalScroll.post(new Runnable() {
+            @Override
+            public void run() {
+                terminalScroll.fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
+
+    private void setUiState(UiState state) {
+        uiState = state;
+        boolean active = rootProc != null && rootReady;
+        boolean atMenu = active && state == UiState.MENU;
+        boolean awaitInput = active && (state == UiState.AWAIT_PACKAGE || state == UiState.AWAIT_NUMBER);
+
+        for (Button b : commandButtons) {
+            b.setEnabled(atMenu);
+        }
+        input.setEnabled(atMenu || awaitInput);
+        sendButton.setEnabled(atMenu || awaitInput);
+
+        if (state == UiState.MENU) {
+            input.setHint(DEFAULT_HINT);
+        } else if (state == UiState.AWAIT_PACKAGE) {
+            input.setHint(PACKAGE_HINT);
+        } else if (state == UiState.AWAIT_NUMBER) {
+            input.setHint(NUMBER_HINT);
+        }
+
+        if (state == UiState.NOT_STARTED) {
+            startButton.setEnabled(true);
+            startButton.setText("START  —  grant root (su)");
+            setStatus("NOT STARTED", 0xFF94A3B8, 0xFF1A2432);
+        } else if (state == UiState.WAITING_ROOT) {
+            startButton.setEnabled(false);
+            startButton.setText("WAITING FOR ROOT…");
+            setStatus("WAITING FOR su — approve on headset", 0xFFFBBF24, 0xFF3A2E12);
+        } else if (state == UiState.MENU) {
+            startButton.setEnabled(false);
+            startButton.setText("ROOT SESSION ACTIVE");
+            setStatus("ROOT ACTIVE — choose an action", 0xFF4ADE80, 0xFF12301F);
+        } else if (state == UiState.WORKING) {
+            startButton.setEnabled(false);
+            startButton.setText("ROOT SESSION ACTIVE");
+            setStatus("WORKING…", 0xFF93C5FD, 0xFF16263D);
+        } else if (state == UiState.AWAIT_PACKAGE) {
+            startButton.setEnabled(false);
+            startButton.setText("ROOT SESSION ACTIVE");
+            setStatus("TYPE PACKAGE NAME", 0xFF93C5FD, 0xFF16263D);
+        } else if (state == UiState.AWAIT_NUMBER) {
+            startButton.setEnabled(false);
+            startButton.setText("ROOT SESSION ACTIVE");
+            setStatus("CHOOSE A NUMBER", 0xFF93C5FD, 0xFF16263D);
+        } else { // ENDED
+            startButton.setEnabled(true);
+            startButton.setText("START  —  grant root (su)");
+            setStatus("SESSION ENDED — press START", 0xFFFCA5A5, 0xFF3B1D24);
+        }
+    }
+
+    private void setStatus(String text, int fg, int bg) {
+        statusView.setText(text);
+        statusView.setTextColor(fg);
+        statusView.setBackground(roundRect(bg, COLOR_BORDER, 20, 1));
+    }
+}
