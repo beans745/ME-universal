@@ -5496,46 +5496,46 @@ void Menu::BuildServerMods() {
     AddMod(10, "netprefab", "Net Prefab Scanner", ModType::Toggle, [this](bool on) {
         ToggleNetPrefabScanner(on);
     }, nullptr, nullptr, {}, false, nullptr,
-        "Scans every active networked prefab (PhotonView, or Unity.Netcode NetworkObject) in the scene - the networked objects replicated to other players - and draws through-wall markers and tracers with ownership colors (green = yours, palette = others). Purely client-side overlay: it does not spawn or modify networked objects. Scans within ESP range, marks the nearest 96, and logs names/view IDs/ownership. Private lobbies only.");
+        "Scans every active networked prefab (PhotonView, or Unity.Netcode NetworkObject as a fallback) in the scene - the networked objects replicated to other players - and draws through-wall markers and tracers with ownership colors (green = yours, palette = others). Purely client-side overlay: it does not spawn or modify networked objects. Scans within ESP range, marks the nearest 96, and logs canonical names (suffixes like ' (2)' and '(Clone)' stripped), view IDs and ownership. Private lobbies only.");
     AddMod(10, "netprefab_list", "Net Prefabs: Scan & List", ModType::Action, nullptr, [this]() {
         NetPrefabScanNow();
     }, nullptr, {}, false, nullptr,
-        "Runs an immediate net prefab scan and writes every active networked prefab's name, view ID, ownership and distance to the UniversalMenu log, with a notification showing the total and nearest prefab. Also refreshes the spawn target list.");
+        "Runs an immediate net prefab scan and writes every active networked prefab's canonical name, matching prefab-pool key (when one exists), view ID, ownership and distance to the UniversalMenu log, with a notification showing the total and nearest prefab. Also refreshes the spawn target list and re-reads the Photon prefab pool.");
     if (Mod* tm = AddMod(10, "netspawn_target", "Net Spawn Target", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         NetSpawnSelectTarget(idx);
     }, {"Cube"}, false, nullptr,
-        "Dropdown selector for the prefab name used by the Net Spawn actions. Click the row in VR (or pick from the dropdown in the web GUI) to choose from the scanned networked prefabs plus common fallback names; the current target is shown on the row. Use Net Spawn: Rescan Prefabs after joining a private lobby to pick up prefabs actually present in that game.")) {
+        "Dropdown selector for the prefab name used by the Net Spawn actions. Click the row in VR (or pick from the dropdown in the web GUI) to choose the target; the current target is shown on the row. Real prefab-pool keys (for example 'Armory/JB_Pistol' style ids read from PhotonNetwork.PrefabPool or loaded prefab catalogs) are listed first and mapped from scanned scene names; common fallback names are only appended when no pool keys can be discovered. Use Net Spawn: Rescan Prefabs after joining a private lobby.")) {
         tm->dropdown = true;
         tm->values = {"Cube", "Sphere", "Player", "Ball", "Grenade", "Platform", "Box", "Rock"};
     }
     AddMod(10, "netspawn_rescan", "Net Spawn: Rescan Prefabs", ModType::Action, nullptr, [this]() {
         NetSpawnRefreshList();
     }, nullptr, {}, false, nullptr,
-        "Scans active networked prefabs and rebuilds the Net Spawn Target list from their object names (nearest first), then appends common fallback names. Use this after entering a private lobby so the spawner targets prefabs that actually exist in this game.");
+        "Re-reads the Photon prefab pool / loaded prefab catalogs, scans active networked prefabs and rebuilds the Net Spawn Target dropdown: real prefab keys first sorted alphabetically, then de-duplicated canonical scene names, and fallback names only if no pool keys exist. Keeps your current selection when it still resolves. Use this after entering a private lobby so the spawner targets prefabs that actually exist in this game.");
     AddMod(10, "netspawn_aim", "Net Spawn: At Aim (Everyone)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(0, 0);
     }, nullptr, {}, true, nullptr,
-        "PRIVATE LOBBY ONLY. Calls PhotonNetwork.Instantiate for the selected Net Spawn Target at your aim point (raycast hit + 0.4m, or 3m ahead when aiming at nothing) with your camera rotation, so every player in the room receives the networked object. The name must match a prefab in the game's Photon prefab pool/Resources. Unknown prefabs fail or can kick/crash clients; spawning objects in public lobbies risks account bans.");
+        "PRIVATE LOBBY ONLY. Calls PhotonNetwork.Instantiate for the selected Net Spawn Target at your aim point (raycast hit + 0.4m, or 3m ahead when aiming at nothing) with your camera rotation, so every player in the room receives the networked object. Checks PhotonNetwork.InRoom first and reports the actual exception message on failure. The name must match a prefab in the game's Photon prefab pool/Resources. Unknown prefabs fail or can kick/crash clients; spawning objects in public lobbies risks account bans.");
     AddMod(10, "netspawn_front", "Net Spawn: In Front (Everyone)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(1, 0);
     }, nullptr, {}, true, nullptr,
-        "PRIVATE LOBBY ONLY. Calls PhotonNetwork.Instantiate for the selected Net Spawn Target 2.5m in front of your camera so every player in the room receives the networked object. The name must exist in the game's Photon prefab pool/Resources; unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
+        "PRIVATE LOBBY ONLY. Calls PhotonNetwork.Instantiate for the selected Net Spawn Target 2.5m in front of your camera so every player in the room receives the networked object. Checks PhotonNetwork.InRoom first and reports the exception message if the prefab is not in the pool. The name must exist in the game's Photon prefab pool/Resources; unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
     AddMod(10, "netspawn_feet", "Net Spawn: At Feet (Everyone)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(2, 0);
     }, nullptr, {}, true, nullptr,
-        "PRIVATE LOBBY ONLY. Calls PhotonNetwork.Instantiate for the selected Net Spawn Target at your feet (+0.4m) so every player in the room receives the networked object. The name must exist in the game's Photon prefab pool/Resources; unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
+        "PRIVATE LOBBY ONLY. Calls PhotonNetwork.Instantiate for the selected Net Spawn Target at your feet (+0.4m) so every player in the room receives the networked object. Checks PhotonNetwork.InRoom first and reports the exception message if the prefab is not in the pool. The name must exist in the game's Photon prefab pool/Resources; unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
     AddMod(10, "netspawn_room", "Net Spawn: Room Object (Master)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(0, 1);
     }, nullptr, {}, true, nullptr,
-        "PRIVATE LOBBY ONLY, master client only. Calls PhotonNetwork.InstantiateRoomObject for the selected target at your aim point; room objects belong to the room instead of your player and are cleaned up when the room is left. Unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
+        "PRIVATE LOBBY ONLY, master client only. Calls PhotonNetwork.InstantiateRoomObject for the selected target at your aim point; room objects belong to the room instead of your player and are cleaned up when the room is left. Pre-checks InRoom and IsMasterClient and reports the exception message on failure. Unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
     AddMod(10, "netspawn_scene", "Net Spawn: Scene Object (Master)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(0, 2);
     }, nullptr, {}, true, nullptr,
-        "PRIVATE LOBBY ONLY, master client only. Calls PhotonNetwork.InstantiateSceneObject for the selected target at your aim point; scene objects persist in the room scene for all players until destroyed. Unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
+        "PRIVATE LOBBY ONLY, master client only. Calls PhotonNetwork.InstantiateSceneObject for the selected target at your aim point; scene objects persist in the room scene for all players until destroyed. Pre-checks InRoom and IsMasterClient and reports the exception message on failure. Unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
     AddMod(10, "netspawn_clear", "Net Spawn: Destroy Spawned", ModType::Action, nullptr, [this]() {
         NetSpawnClear();
     }, nullptr, {}, false, nullptr,
-        "Destroys every networked object spawned by the Net Spawn actions through PhotonNetwork.Destroy so they are removed for all players in the room. Run this before leaving a private lobby if you spawned test objects.");
+        "Tracks every object spawned by the Net Spawn actions and destroys them through PhotonNetwork.Destroy(GameObject) so they are removed for all players in the room; tracks up to 128 objects and reports per-object failures in the log. Falls back to local UnityEngine.Object.Destroy only if the networked overload is missing. Run this before leaving a private lobby if you spawned test objects.");
     // ---------------- FG-specific synced rig mods live in the Fearing Gorilla tab ----------------
     if (isFg) {
     AddMod(fgCat, "net_color", "Rig Color (Synced)", ModType::Cycle, nullptr, nullptr, [this](int idx) {

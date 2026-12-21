@@ -205,6 +205,45 @@ ME universal v4.1.2 "Dropdown selectors + net spawn ABI fix"
   - Mod counts and IDs are unchanged (916 union / 782 on The Day It Began,
     37 Trolling mods); header subtitle reads v4.1.2.
 
+ME universal v4.1.3 "Bigger top tabs + pool-aware net prefab spawner"
+--------------------------------------------------------------------
+  - Top sub-tab strip is much more visible:
+      * Sub-tab buttons are now 38px tall (was 26px), bold 16px labels with
+        best-fit down to 10px, wider 8px gaps, high-contrast tinted fills in
+        every menu style, near-white inactive text and a thick 5px bright
+        underline on every tab. The active tab gets a bright accent fill with
+        automatic dark or white text chosen by luminance so all 30 themes stay
+        readable.
+      * Toast notifications / the BIND MODE prompt now draw ABOVE the sub-tab
+        strip in the same slot (opaque dark-tinted pill with luminance-picked
+        text, or amber for bind mode) instead of being covered by the tabs.
+        The permanent hint pill is hidden while a sub-tab strip is shown (the
+        CONTROLS card in the sidebar already lists the controls).
+  - Net prefab scanner / spawner fixes:
+      * The scanner strips Unity instance suffixes (" (2)", "(Clone)") so
+        scanned names are canonical prefab names, and falls back from
+        PhotonView to Unity.Netcode NetworkObject when no PhotonView exists.
+      * Rescan / Scan & List now read the real Photon prefab pool via
+        PhotonNetwork.PrefabPool (dictionary/list/array string keys, walking
+        wrapper fields such as ArmoryPrefabPool.inner) and loaded
+        ScriptableObject prefab catalogs (item lists with a GameObject prefab
+        field, an id getter like get_NetworkId and a static prefix such as
+        "Armory/"), verifying candidate keys with Resources.Load. Real pool
+        keys are listed first in Net Spawn Target; canonical scanned scene
+        names are mapped onto matching pool keys; the old Cube/Sphere/...
+        fallback names are only appended when no pool keys can be found.
+      * The selected target is preserved by name across rescans (including
+        mapping a scene name onto its full pool key), and spawns resolve a
+        display name to its pool key before calling PhotonNetwork.Instantiate.
+      * Spawn actions pre-check PhotonNetwork.InRoom (and IsMasterClient for
+        Room/Scene objects) and report the real exception message in the
+        notification and log instead of an opaque failure.
+      * Spawned objects are tracked with pinned GC handles (up to 128) and
+        Destroy Spawned calls PhotonNetwork.Destroy(GameObject) specifically
+        (exact overload), logging and counting any per-object failures.
+  - Mod counts and IDs are unchanged (916 union / 782 on The Day It Began,
+    37 Trolling mods); header subtitle reads v4.1.3.
+
 What is in this folder
 ----------------------
   ConnectHeadset.bat       Windows auto-connect launcher (USB or Wi-Fi).

@@ -1,4 +1,6 @@
 ﻿#include "UniversalMenu.hpp"
+#include <cctype>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace UM {
@@ -37,9 +39,21 @@ static int gNetLastMarked = -1;
 static int gNetNoClassLogs = 0;
 
 // Network spawner state (PhotonNetwork.Instantiate / InstantiateRoomObject / InstantiateSceneObject).
+struct NetSpawnedObj {
+    void* go = nullptr;
+    GcHandle handle = 0;
+};
 static std::vector<std::string> gNetSpawnNames;
 static int gNetSpawnIdx = 0;
-static std::vector<void*> gNetSpawned;
+static std::vector<NetSpawnedObj> gNetSpawned;
+
+// Prefab pool / catalog keys discovered through PhotonNetwork.PrefabPool and
+// loaded ScriptableObject catalogs (Armory-style item lists). Cached between
+// rescans so the dropdown lists real prefab ids instead of scene-instance names.
+static std::vector<std::string> gNetPoolKeys;
+static std::vector<std::string> gNetKeyPrefixes;
+static bool gNetKeysScanned = false;
+static constexpr int kNetMaxSpawnNames = 512;
 
 static void ClearNetPrefabs() {
     for (auto& t : gNetPrefabs) {
@@ -71,6 +85,18 @@ static void* ResolveNetViewClass() {
     return cls;
 }
 
+static void* ResolveNetAltClass() {
+    static void* alt = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        alt = FindClass("Unity.Netcode", "NetworkObject");
+        if (!alt) alt = FindClass("", "NetworkObject");
+        if (!alt) alt = FindClassAnywhere("NetworkObject");
+    }
+    return alt;
+}
+
 static Color NetPrefabColor(size_t idx, bool mine, float alpha) {
     static const Color pal[6] = {
             Color(0.20f, 0.95f, 1.00f), Color(1.00f, 0.55f, 0.12f),
@@ -80,6 +106,657 @@ static Color NetPrefabColor(size_t idx, bool mine, float alpha) {
     Color c = mine ? Color(0.20f, 1.00f, 0.55f) : pal[idx % 6];
     c.a = alpha;
     return c;
+}
+
+// ---------------------------------------------------------------------------
+// Prefab key discovery helpers (PhotonNetwork.PrefabPool dictionary fields and
+// loaded ScriptableObject item catalogs such as Armory-style prefab lists).
+// Everything is read-only reflection with exception-checked runtime_invoke.
+// ---------------------------------------------------------------------------
+static void* NetResolvePhotonNetwork();
+
+static void* NetClassOf(void* obj) {
+    return obj ? *reinterpret_cast<void**>(obj) : nullptr;
+}
+
+static std::string NetClassFullName(const void* c) {
+    if (!c) return "?";
+    const char* ns = api.class_get_namespace ? api.class_get_namespace(c) : nullptr;
+    const char* n = api.class_get_name ? api.class_get_name(c) : "?";
+    return std::string(ns && *ns ? ns : "") + (ns && *ns ? "." : "") + (n ? n : "?");
+}
+
+static std::string NetClassName(void* obj) {
+    void* c = NetClassOf(obj);
+    return (c && api.class_get_name) ? std::string(api.class_get_name(c) ? api.class_get_name(c) : "") : std::string();
+}
+
+static std::string NetLower(std::string s) {
+    for (char& c : s) c = (char) std::tolower((unsigned char) c);
+    return s;
+}
+
+static std::string NetTrim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace((unsigned char) s[a])) a++;
+    while (b > a && std::isspace((unsigned char) s[b - 1])) b--;
+    return s.substr(a, b - a);
+}
+
+// Scene instances carry Unity instance suffixes ("Cube (2)", "Thing(Clone)").
+// They are display/scan names, never valid prefab keys on their own.
+static std::string NetCanonicalSceneName(const std::string& raw) {
+    std::string s = NetTrim(raw);
+    for (int guard = 0; guard < 4; guard++) {
+        std::string t = NetTrim(s);
+        if (t.size() > 7) {
+            std::string tail = NetLower(t.substr(t.size() - 7));
+            if (tail == "(clone)") { s = NetTrim(t.substr(0, t.size() - 7)); continue; }
+        }
+        if (t.size() > 3 && t.back() == ')') {
+            size_t p = t.rfind('(');
+            if (p != std::string::npos && p > 0 && p + 1 < t.size() - 1) {
+                bool digits = true;
+                for (size_t i = p + 1; i + 1 < t.size(); i++)
+                    if (!std::isdigit((unsigned char) t[i])) { digits = false; break; }
+                if (digits) { s = NetTrim(t.substr(0, p)); continue; }
+            }
+        }
+        break;
+    }
+    return s;
+}
+
+static bool NetTypeLooksReference(const void* ft) {
+    if (!ft) return false;
+    TypeInfo ti = ParseType(ft);
+    switch (ti.kind) {
+        case 0x0e: // STRING
+        case 0x12: // CLASS
+        case 0x14: // ARRAY
+        case 0x15: // GENERICINST
+        case 0x1c: // OBJECT
+        case 0x1d: // SZARRAY
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void NetInvoke(const MethodRef& m, void* self, void** params, void** ret, void** exc, bool* ok) {
+    if (ret) *ret = nullptr;
+    if (exc) *exc = nullptr;
+    if (ok) *ok = false;
+    if (!m.valid() || !m.info || !api.runtime_invoke) return;
+    void* e = nullptr;
+    void* r = api.runtime_invoke(m.info, self, params, &e);
+    if (ret) *ret = r;
+    if (exc) *exc = e;
+    if (ok) *ok = (e == nullptr);
+}
+
+static void* NetInvokeObj(const MethodRef& m, void* self, void** params, bool* ok = nullptr) {
+    void* r = nullptr;
+    void* e = nullptr;
+    bool good = false;
+    NetInvoke(m, self, params, &r, &e, &good);
+    if (ok) *ok = good;
+    return good ? r : nullptr;
+}
+
+static bool NetInvokeVoid(const MethodRef& m, void* self, void** params, void** excOut = nullptr) {
+    void* e = nullptr;
+    bool good = false;
+    NetInvoke(m, self, params, nullptr, &e, &good);
+    if (excOut) *excOut = e;
+    return good;
+}
+
+static bool NetReadBoolProp(void* cls, const char* name, bool& out) {
+    if (!cls || !name) return false;
+    MethodRef m = FindMethod(cls, name, {}, false);
+    if (!m.valid()) return false;
+    bool ok = false;
+    void* r = NetInvokeObj(m, nullptr, nullptr, &ok);
+    if (!ok || !r) return false;
+    void* u = Unbox(r);
+    if (!u) return false;
+    out = (*reinterpret_cast<uint8_t*>(u) != 0);
+    return true;
+}
+
+static std::string NetExceptionText(void* exc) {
+    if (!exc) return "";
+    void* excCls = NetClassOf(exc);
+    std::string type = NetClassFullName(excCls);
+    if (type.empty() || type == "?") type = "Exception";
+    std::string msg;
+    MethodRef m = excCls ? FindMethod(excCls, "get_Message", {}, false) : MethodRef{};
+    if (!m.valid()) {
+        void* sysExc = FindClass("System", "Exception");
+        if (sysExc) m = FindMethod(sysExc, "get_Message", {}, false);
+    }
+    if (m.valid() && m.info && api.runtime_invoke) {
+        void* e2 = nullptr;
+        void* r = api.runtime_invoke(m.info, exc, nullptr, &e2);
+        if (!e2 && r) msg = ReadStringRaw(r);
+    }
+    for (char& ch : msg)
+        if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+    while (!msg.empty() && msg.back() == ' ') msg.pop_back();
+    if (msg.size() > 150) { msg.resize(147); msg += "..."; }
+    return msg.empty() ? type : (type + ": " + msg);
+}
+
+static void* NetResourcesLoadPrefab(const std::string& path) {
+    if (path.empty()) return nullptr;
+    static MethodRef m;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        if (cResources && cSystemType)
+            m = FindMethod(cResources, "Load", {TS::String(), TS::Class(cSystemType)}, false);
+        if (!m.valid() && cResources)
+            m = FindMethod(cResources, "Load", {TS::String()}, false);
+    }
+    if (!m.valid() || !m.info || !api.runtime_invoke || !cGameObject) return nullptr;
+    void* str = NewStringRaw(path.c_str());
+    if (!str) return nullptr;
+    GcHandle h = api.gchandle_new ? api.gchandle_new(str, true) : 0;
+    void* p2[2] = {str, TypeObj(cGameObject)};
+    void* p1[1] = {str};
+    void* e = nullptr;
+    void* r = api.runtime_invoke(m.info, nullptr, p2, &e);
+    if (e) { e = nullptr; r = api.runtime_invoke(m.info, nullptr, p1, &e); }
+    if (h) SafeGcHandleFree(h);
+    if (e || !r) return nullptr;
+    if (!IsAlive(r)) return nullptr;
+    return r;
+}
+
+static bool NetResourcesHasPrefab(const std::string& path) {
+    void* o = NetResourcesLoadPrefab(path);
+    if (!o) return false;
+    std::string cn = NetClassName(o);
+    if (!cn.empty() && cn != "GameObject") return false;
+    return true;
+}
+
+static void NetAddKey(std::vector<std::string>& out, const std::string& key) {
+    if (key.empty() || key.size() > 160) return;
+    if (key.rfind("IIUni_", 0) == 0) return;
+    for (unsigned char ch : key) if (ch < 0x20) return;
+    if (std::find(out.begin(), out.end(), key) == out.end()) out.push_back(key);
+}
+
+static bool NetIsStringObj(void* o) {
+    return o && NetClassName(o) == "String";
+}
+
+static void NetCollectStringsFromArray(void* arr, std::vector<std::string>& out, int maxKeys) {
+    if (!arr) return;
+    uint32_t n = ArrayLength(arr);
+    if (n > 512) n = 512;
+    for (uint32_t i = 0; i < n && (int) out.size() < maxKeys; i++) {
+        void* e = ArrayGet<void*>(arr, i);
+        if (NetIsStringObj(e)) NetAddKey(out, ReadStringRaw(e));
+    }
+}
+
+// Copies a string[]/List<string>/KeyCollection into a managed string[] and
+// harvests it. Uses wildcard param matching so the runtime rejects mismatched
+// element arrays with an exception instead of corrupting memory.
+static bool NetTryCopyStrings(void* src, int want, std::vector<std::string>& out, int maxKeys) {
+    if (!src || want <= 0 || !cSystemString || !api.array_new) return false;
+    void* sc = NetClassOf(src);
+    if (!sc) return false;
+    MethodRef mCopy = FindMethod(sc, "CopyTo", {TS::Wildcard(0), TS::Int()}, false);
+    if (!mCopy.valid()) return false;
+    void* arr = api.array_new(cSystemString, (size_t) want);
+    if (!arr) return false;
+    GcHandle ah = api.gchandle_new ? api.gchandle_new(arr, true) : 0;
+    int32_t idx = 0;
+    void* p[2] = {arr, &idx};
+    bool ok = NetInvokeVoid(mCopy, src, p);
+    if (ok) {
+        for (int i = 0; i < want && (int) out.size() < maxKeys; i++) {
+            void* s = ArrayGet<void*>(arr, (uint32_t) i);
+            if (NetIsStringObj(s)) NetAddKey(out, ReadStringRaw(s));
+        }
+    }
+    if (ah) SafeGcHandleFree(ah);
+    return ok;
+}
+
+static void NetCollectStringsFromEnumerator(void* coll, std::vector<std::string>& out, int maxKeys) {
+    if (!coll || (int) out.size() >= maxKeys) return;
+    void* cls = NetClassOf(coll);
+    if (!cls) return;
+    MethodRef mEnum = FindMethod(cls, "GetEnumerator", {}, false);
+    if (!mEnum.valid()) return;
+    bool ok = false;
+    void* en = NetInvokeObj(mEnum, coll, nullptr, &ok);
+    if (!ok || !en) return;
+    void* ecls = NetClassOf(en);
+    if (!ecls) return;
+    MethodRef mNext = FindMethod(ecls, "MoveNext", {}, false);
+    if (!mNext.valid()) return;
+    for (int iter = 0; iter < 1024 && (int) out.size() < maxKeys; iter++) {
+        bool nok = false;
+        void* r = NetInvokeObj(mNext, en, nullptr, &nok);
+        if (!nok || !r) break;
+        void* u = Unbox(r);
+        if (!u || *reinterpret_cast<uint8_t*>(u) == 0) break;
+        MethodRef mKey = FindMethod(ecls, "get_Key", {}, false);
+        if (mKey.valid()) {
+            bool kok = false;
+            void* k = NetInvokeObj(mKey, en, nullptr, &kok);
+            if (kok && NetIsStringObj(k)) { NetAddKey(out, ReadStringRaw(k)); continue; }
+        }
+        MethodRef mCur = FindMethod(ecls, "get_Current", {}, false);
+        if (!mCur.valid()) continue;
+        bool cok = false;
+        void* cur = NetInvokeObj(mCur, en, nullptr, &cok);
+        if (!cok || !cur) continue;
+        if (NetIsStringObj(cur)) { NetAddKey(out, ReadStringRaw(cur)); continue; }
+        void* ccls = NetClassOf(cur);
+        if (ccls) {
+            MethodRef mCurKey = FindMethod(ccls, "get_Key", {}, false);
+            if (mCurKey.valid()) {
+                bool k2 = false;
+                void* k = NetInvokeObj(mCurKey, cur, nullptr, &k2);
+                if (k2 && NetIsStringObj(k)) NetAddKey(out, ReadStringRaw(k));
+            }
+        }
+    }
+}
+
+static void NetCollectStringsFromCollection(void* coll, std::vector<std::string>& out, int maxKeys) {
+    if (!coll || (int) out.size() >= maxKeys) return;
+    void* cls = NetClassOf(coll);
+    if (!cls) return;
+    const char* cnRaw = api.class_get_name ? api.class_get_name(cls) : nullptr;
+    std::string cn = cnRaw ? cnRaw : "";
+    if (cn.size() >= 2 && cn.compare(cn.size() - 2, 2, "[]") == 0) {
+        NetCollectStringsFromArray(coll, out, maxKeys);
+        return;
+    }
+    std::string lc = NetLower(cn);
+    bool looksMap = lc.find("dictionary") != std::string::npos || lc.find("hashtable") != std::string::npos ||
+                    lc.find("map") != std::string::npos;
+    bool looksList = lc.find("list") != std::string::npos || lc.find("hashset") != std::string::npos ||
+                     lc.find("collection") != std::string::npos;
+    if (!looksMap && !looksList) return;
+    int cnt = -1;
+    MethodRef mCount = FindMethod(cls, "get_Count", {}, false);
+    if (mCount.valid()) {
+        bool ok = false;
+        void* r = NetInvokeObj(mCount, coll, nullptr, &ok);
+        if (ok && r) {
+            void* u = Unbox(r);
+            if (u) { int32_t v = 0; memcpy(&v, u, sizeof(v)); cnt = (int) v; }
+        }
+    }
+    if (cnt == 0) return;
+    int budget = maxKeys - (int) out.size();
+    if (budget <= 0) return;
+    int want = (cnt > 0 && cnt < budget) ? cnt : budget;
+    size_t before = out.size();
+    if (looksMap) {
+        MethodRef mKeys = FindMethod(cls, "get_Keys", {}, false);
+        if (mKeys.valid()) {
+            bool ok = false;
+            void* keys = NetInvokeObj(mKeys, coll, nullptr, &ok);
+            if (ok && keys) NetTryCopyStrings(keys, want, out, maxKeys);
+        }
+        if (out.size() == before) NetCollectStringsFromEnumerator(coll, out, maxKeys);
+        return;
+    }
+    bool copied = NetTryCopyStrings(coll, want, out, maxKeys);
+    if (!copied || out.size() == before) NetCollectStringsFromEnumerator(coll, out, maxKeys);
+    if (out.size() == before && cnt > 0) {
+        MethodRef mItem = FindMethod(cls, "get_Item", {TS::Int()}, false);
+        if (mItem.valid()) {
+            for (int i = 0; i < cnt && (int) out.size() < maxKeys; i++) {
+                int32_t ii = i;
+                void* p[1] = {&ii};
+                bool ok = false;
+                void* v = NetInvokeObj(mItem, coll, p, &ok);
+                if (ok && NetIsStringObj(v)) NetAddKey(out, ReadStringRaw(v));
+            }
+        }
+    }
+}
+
+static void NetInspectPoolFields(void* obj, int depth, std::unordered_set<void*>& seen,
+                                 std::vector<std::string>& keys, int maxKeys) {
+    if (!obj || depth > 3 || seen.size() > 48 || (int) keys.size() >= maxKeys) return;
+    if (!seen.insert(obj).second) return;
+    NetCollectStringsFromCollection(obj, keys, maxKeys);
+    void* cls = NetClassOf(obj);
+    if (!cls || !api.class_get_fields) return;
+    const void* cur = cls;
+    for (int cd = 0; cur && cd < 8 && (int) keys.size() < maxKeys; cd++) {
+        void* iter = nullptr;
+        const void* f = nullptr;
+        while ((f = api.class_get_fields(cur, &iter))) {
+            size_t off = api.field_get_offset ? api.field_get_offset(f) : 0;
+            if (off == 0) continue; // static field
+            const void* ft = api.field_get_type ? api.field_get_type(f) : nullptr;
+            if (!NetTypeLooksReference(ft)) continue;
+            void* val = nullptr;
+            if (!GetInstanceFieldRaw(obj, f, &val, sizeof(val)) || !val || val == obj) continue;
+            NetCollectStringsFromCollection(val, keys, maxKeys);
+            if (depth < 2) {
+                std::string lc = NetLower(NetClassName(val));
+                if (lc.find("string") != std::string::npos || lc.find("gameobject") != std::string::npos ||
+                    lc.find("transform") != std::string::npos || lc.find("monobehaviour") != std::string::npos ||
+                    lc.find("dictionary") != std::string::npos || lc.find("list") != std::string::npos)
+                    continue;
+                NetInspectPoolFields(val, depth + 1, seen, keys, maxKeys);
+            }
+        }
+        cur = api.class_get_parent(cur);
+    }
+}
+
+static bool NetClassHasGameObjectField(void* cls) {
+    if (!cls || !api.class_get_fields) return false;
+    const void* cur = cls;
+    for (int cd = 0; cur && cd < 8; cd++) {
+        void* iter = nullptr;
+        const void* f = nullptr;
+        while ((f = api.class_get_fields(cur, &iter))) {
+            const void* ft = api.field_get_type ? api.field_get_type(f) : nullptr;
+            if (!ft) continue;
+            TypeInfo ti = ParseType(ft);
+            if (ti.klass == cGameObject) return true;
+            if (ti.klass && api.class_get_name) {
+                const char* n = api.class_get_name(ti.klass);
+                const char* ns = api.class_get_namespace ? api.class_get_namespace(ti.klass) : "";
+                if (n && strcmp(n, "GameObject") == 0 && (!ns || !*ns || strcmp(ns, "UnityEngine") == 0))
+                    return true;
+            }
+        }
+        cur = api.class_get_parent(cur);
+    }
+    return false;
+}
+
+// Inspects one loaded ScriptableObject. Armory-style catalogs expose a
+// List<Item> field where each item has a GameObject prefab field plus a
+// get_NetworkId()/get_PrefabName() string getter, and the catalog class
+// carries a static "NetworkPrefix" (e.g. "Armory/").
+static void NetCollectCatalogObject(void* so, std::vector<std::string>& keys,
+                                    std::vector<std::string>& prefixes, int maxKeys) {
+    if (!so) return;
+    void* cls = NetClassOf(so);
+    if (!cls || !api.class_get_fields) return;
+    std::vector<std::string> localPrefixes;
+    const void* cur = cls;
+    for (int cd = 0; cur && cd < 8; cd++) {
+        void* iter = nullptr;
+        const void* f = nullptr;
+        while ((f = api.class_get_fields(cur, &iter))) {
+            const char* fn = api.field_get_name ? api.field_get_name(f) : nullptr;
+            if (!fn) continue;
+            const void* ft = api.field_get_type ? api.field_get_type(f) : nullptr;
+            TypeInfo ti = ParseType(ft);
+            if (ti.kind != 0x0e || ti.byref) continue;
+            if (NetLower(fn).find("prefix") == std::string::npos) continue;
+            void* sv = nullptr;
+            size_t off = api.field_get_offset ? api.field_get_offset(f) : 0;
+            if (off == 0) {
+                if (!GetStaticFieldRaw(f, &sv, sizeof(sv))) continue;
+            } else {
+                if (!GetInstanceFieldRaw(so, f, &sv, sizeof(sv))) continue;
+            }
+            if (!NetIsStringObj(sv)) continue;
+            std::string pv = ReadStringRaw(sv);
+            if (pv.empty() || pv.size() > 80) continue;
+            bool printable = true;
+            for (unsigned char c : pv) if (c < 0x20) { printable = false; break; }
+            if (!printable) continue;
+            if (std::find(localPrefixes.begin(), localPrefixes.end(), pv) == localPrefixes.end())
+                localPrefixes.push_back(pv);
+        }
+        cur = api.class_get_parent(cur);
+    }
+
+    cur = cls;
+    for (int cd = 0; cur && cd < 8; cd++) {
+        void* iter = nullptr;
+        const void* f = nullptr;
+        while ((f = api.class_get_fields(cur, &iter))) {
+            size_t off = api.field_get_offset ? api.field_get_offset(f) : 0;
+            if (off == 0) continue;
+            const void* ft = api.field_get_type ? api.field_get_type(f) : nullptr;
+            if (!NetTypeLooksReference(ft)) continue;
+            void* val = nullptr;
+            if (!GetInstanceFieldRaw(so, f, &val, sizeof(val)) || !val) continue;
+            void* vcls = NetClassOf(val);
+            if (!vcls) continue;
+            const char* vcnRaw = api.class_get_name ? api.class_get_name(vcls) : nullptr;
+            std::string vcn = vcnRaw ? vcnRaw : "";
+            std::string lc = NetLower(vcn);
+            bool isArray = vcn.size() >= 2 && vcn.compare(vcn.size() - 2, 2, "[]") == 0;
+            bool isList = lc.find("list") != std::string::npos || lc.find("collection") != std::string::npos;
+            if (!isArray && !isList) continue;
+            int cnt = -1;
+            if (isArray) {
+                cnt = (int) ArrayLength(val);
+            } else {
+                MethodRef mc = FindMethod(vcls, "get_Count", {}, false);
+                if (mc.valid()) {
+                    bool ok = false;
+                    void* r = NetInvokeObj(mc, val, nullptr, &ok);
+                    if (ok && r) {
+                        void* u = Unbox(r);
+                        if (u) { int32_t iv = 0; memcpy(&iv, u, sizeof(iv)); cnt = (int) iv; }
+                    }
+                }
+            }
+            if (cnt <= 0 || cnt > 512) continue;
+            MethodRef mItem = isArray ? MethodRef{} : FindMethod(vcls, "get_Item", {TS::Int()}, false);
+            if (!isArray && !mItem.valid()) continue;
+            int addedBefore = (int) keys.size();
+            int scanned = 0;
+            uint32_t arrLen = isArray ? ArrayLength(val) : 0;
+            for (int i = 0; i < cnt && (int) keys.size() < maxKeys; i++) {
+                void* item = nullptr;
+                if (isArray) {
+                    if ((uint32_t) i >= arrLen) break;
+                    item = ArrayGet<void*>(val, (uint32_t) i);
+                } else {
+                    int32_t ii = i;
+                    void* p[1] = {&ii};
+                    bool ok = false;
+                    item = NetInvokeObj(mItem, val, p, &ok);
+                    if (!ok) continue;
+                }
+                if (!item) continue;
+                void* icls = NetClassOf(item);
+                if (!icls || !NetClassHasGameObjectField(icls)) continue;
+                scanned++;
+                // Prefer a GameObject field literally named prefab/model; otherwise first one.
+                std::string prefabName, prefabAny;
+                const void* ic = icls;
+                for (int d2 = 0; ic && d2 < 8; d2++) {
+                    void* it2 = nullptr;
+                    const void* f2 = nullptr;
+                    while ((f2 = api.class_get_fields(ic, &it2))) {
+                        if ((api.field_get_offset ? api.field_get_offset(f2) : 0) == 0) continue;
+                        const void* f2t = api.field_get_type ? api.field_get_type(f2) : nullptr;
+                        TypeInfo ti = ParseType(f2t);
+                        if (!ti.klass) continue;
+                        const char* tn = api.class_get_name ? api.class_get_name(ti.klass) : nullptr;
+                        if (!tn || strcmp(tn, "GameObject") != 0) continue;
+                        void* gop = nullptr;
+                        if (!GetInstanceFieldRaw(item, f2, &gop, sizeof(gop)) || !gop) continue;
+                        std::string gn = NameOf(gop);
+                        if (gn.empty()) continue;
+                        if (prefabAny.empty()) prefabAny = gn;
+                        const char* f2n = api.field_get_name ? api.field_get_name(f2) : nullptr;
+                        std::string fl = f2n ? NetLower(f2n) : "";
+                        if (fl.find("prefab") != std::string::npos || fl.find("model") != std::string::npos) {
+                            prefabName = gn;
+                            break;
+                        }
+                    }
+                    if (!prefabName.empty()) break;
+                    ic = api.class_get_parent(ic);
+                }
+                if (prefabName.empty()) prefabName = prefabAny;
+                std::string id;
+                static const char* kIdMethods[] = {"get_NetworkId", "get_NetworkID", "GetNetworkId",
+                                                   "get_PrefabName", "get_PrefabId", "get_PrefabID",
+                                                   "get_ResourceName", "get_Key"};
+                for (const char* mn : kIdMethods) {
+                    MethodRef gm = FindMethod(icls, mn, {}, false);
+                    if (!gm.valid()) continue;
+                    bool ok = false;
+                    void* r = NetInvokeObj(gm, item, nullptr, &ok);
+                    if (ok && NetIsStringObj(r)) {
+                        std::string v = NetTrim(ReadStringRaw(r));
+                        if (!v.empty() && v.size() <= 160) { id = v; break; }
+                    }
+                }
+                // Resolve the actual Resources prefab path when possible. Catalogs
+                // often expose a short id (or just a prefab name) while the Photon
+                // pool key is prefix-qualified (e.g. "Armory/JB_Pistol").
+                auto tryPrefixed = [&](const std::string& base, const std::vector<std::string>& pfxList,
+                                       std::string& out) -> bool {
+                    if (base.empty()) return false;
+                    for (const std::string& pfx : pfxList) {
+                        std::string cand = pfx + base;
+                        if (NetResourcesHasPrefab(cand)) { out = cand; return true; }
+                    }
+                    return false;
+                };
+                std::string resolved;
+                if (!id.empty()) {
+                    bool hasPrefix = false;
+                    for (const std::string& pfx : localPrefixes)
+                        if (!pfx.empty() && id.compare(0, pfx.size(), pfx) == 0) { hasPrefix = true; break; }
+                    for (const std::string& pfx : prefixes)
+                        if (!hasPrefix && !pfx.empty() && id.compare(0, pfx.size(), pfx) == 0) { hasPrefix = true; break; }
+                    if (hasPrefix || NetResourcesHasPrefab(id)) {
+                        resolved = id;
+                    } else if (!tryPrefixed(id, localPrefixes, resolved) &&
+                               !tryPrefixed(id, prefixes, resolved)) {
+                        if (!prefabName.empty() && prefabName != id &&
+                            (tryPrefixed(prefabName, localPrefixes, resolved) ||
+                             tryPrefixed(prefabName, prefixes, resolved))) {
+                            // resolved to the prefab's qualified path
+                        } else {
+                            // No Resources asset matched; keep the catalog's own id
+                            // as-is since a custom IPunPrefabPool may map it directly.
+                            resolved = id;
+                        }
+                    }
+                } else if (!prefabName.empty()) {
+                    if (!tryPrefixed(prefabName, localPrefixes, resolved) &&
+                        !tryPrefixed(prefabName, prefixes, resolved)) {
+                        if (NetResourcesHasPrefab(prefabName)) resolved = prefabName;
+                    }
+                }
+                if (!resolved.empty()) NetAddKey(keys, resolved);
+            }
+            if (scanned > 0 && (int) keys.size() > addedBefore) {
+                for (const std::string& pv : localPrefixes) {
+                    if (std::find(prefixes.begin(), prefixes.end(), pv) == prefixes.end() && prefixes.size() < 8)
+                        prefixes.push_back(pv);
+                }
+                return;
+            }
+        }
+        cur = api.class_get_parent(cur);
+    }
+    for (const std::string& pv : localPrefixes) {
+        if (std::find(prefixes.begin(), prefixes.end(), pv) == prefixes.end() && prefixes.size() < 8)
+            prefixes.push_back(pv);
+    }
+}
+
+static void NetDiscoverPrefabKeys(std::vector<std::string>& keys, std::vector<std::string>& prefixes) {
+    keys.clear();
+    prefixes.clear();
+    void* pn = NetResolvePhotonNetwork();
+    if (pn) {
+        void* pool = nullptr;
+        MethodRef getPool = FindMethod(pn, "get_PrefabPool", {}, false);
+        if (getPool.valid()) {
+            bool ok = false;
+            void* r = NetInvokeObj(getPool, nullptr, nullptr, &ok);
+            if (ok) pool = r;
+        }
+        if (!pool) {
+            const void* f = FindField(pn, "prefabPool");
+            if (!f) f = FindField(pn, "PrefabPool");
+            if (f) GetStaticFieldRaw(f, &pool, sizeof(pool));
+        }
+        if (pool) {
+            std::unordered_set<void*> seen;
+            NetInspectPoolFields(pool, 0, seen, keys, 256);
+            Log("net prefab keys: PrefabPool=%s keys=%zu", NetClassFullName(NetClassOf(pool)).c_str(), keys.size());
+        }
+    }
+    void* cSO = FindClass("UnityEngine", "ScriptableObject");
+    if (!cSO) cSO = FindClass("", "ScriptableObject");
+    if (cSO && Res_FindObjectsOfTypeAll.valid()) {
+        void* typeObj = TypeObj(cSO);
+        if (typeObj) {
+            void* arr = CallS<void*>(Res_FindObjectsOfTypeAll, typeObj);
+            if (arr) {
+                GcHandle ah = api.gchandle_new ? api.gchandle_new(arr, true) : 0;
+                uint32_t n = ArrayLength(arr);
+                if (n > 512) n = 512;
+                int inspected = 0;
+                for (uint32_t i = 0; i < n && (int) keys.size() < 384; i++) {
+                    void* so = ArrayGet<void*>(arr, i);
+                    if (!so) continue;
+                    NetCollectCatalogObject(so, keys, prefixes, 384);
+                    inspected++;
+                }
+                if (ah) SafeGcHandleFree(ah);
+                Log("net prefab keys: scriptableObjects=%u inspected=%d prefixes=%zu", n, inspected, prefixes.size());
+            }
+        }
+    }
+}
+
+static void NetEnsureKeys(bool force) {
+    if (gNetKeysScanned && !force) return;
+    gNetKeysScanned = true;
+    std::vector<std::string> keys, prefixes;
+    NetDiscoverPrefabKeys(keys, prefixes);
+    std::sort(keys.begin(), keys.end(), [](const std::string& a, const std::string& b) {
+        return NetLower(a) < NetLower(b);
+    });
+    gNetPoolKeys = std::move(keys);
+    gNetKeyPrefixes = std::move(prefixes);
+    Log("net spawn key cache: %zu key(s), %zu prefix(es)", gNetPoolKeys.size(), gNetKeyPrefixes.size());
+    std::string preview;
+    for (size_t i = 0; i < gNetPoolKeys.size() && i < 24; i++) {
+        if (i) preview += ", ";
+        preview += gNetPoolKeys[i];
+    }
+    if (!preview.empty()) Log("net spawn keys: %s%s", preview.c_str(), gNetPoolKeys.size() > 24 ? ", ..." : "");
+}
+
+static std::string NetKeyBaseName(const std::string& key) {
+    size_t p = key.find_last_of('/');
+    return p == std::string::npos ? key : key.substr(p + 1);
+}
+
+static std::string NetFindMatchingKey(const std::string& canonical) {
+    if (canonical.empty()) return "";
+    std::string lc = NetLower(canonical);
+    for (const std::string& k : gNetPoolKeys) {
+        if (NetLower(k) == lc) return k;
+        if (NetLower(NetKeyBaseName(k)) == lc) return k;
+    }
+    return "";
 }
 
 static void ScanNetPrefabs(Menu& menu, float now) {
@@ -93,6 +770,23 @@ static void ScanNetPrefabs(Menu& menu, float now) {
         return;
     }
     std::vector<void*> views = FindObjectsOfType(cls);
+    void* scanCls = cls;
+    MethodRef idM = gNetGetViewId, mineM = gNetGetIsMine;
+    if (views.empty()) {
+        void* alt = ResolveNetAltClass();
+        if (alt && alt != cls) {
+            auto altViews = FindObjectsOfType(alt);
+            if (!altViews.empty()) {
+                views = std::move(altViews);
+                scanCls = alt;
+                idM = FindMethod(alt, "get_NetworkObjectId", {}, false);
+                if (!idM.valid()) idM = FindMethod(alt, "get_ViewID", {}, false);
+                mineM = FindMethod(alt, "get_IsOwner", {}, false);
+                if (!mineM.valid()) mineM = FindMethod(alt, "get_HasAuthority", {}, false);
+                if (!mineM.valid()) mineM = FindMethod(alt, "get_IsMine", {}, false);
+            }
+        }
+    }
     Vector3 camPos = (menu.camT && IsAlive(menu.camT)) ? GetPosition(menu.camT) : menu.PlayerPos();
     float range = menu.espRange > 1.f ? menu.espRange : 90.f;
     std::unordered_set<void*> seen;
@@ -121,10 +815,11 @@ static void ScanNetPrefabs(Menu& menu, float now) {
         t.go = go;
         t.center = pos;
         t.dist = dist;
-        t.name = nm.empty() ? std::string("NetPrefab") : nm;
-        if (gNetGetViewId.valid()) t.viewId = CallI<int>(gNetGetViewId, pv);
-        else t.viewId = GetInstInt(pv, cls, "viewIdField", 0);
-        if (gNetGetIsMine.valid()) t.mine = CallI<bool>(gNetGetIsMine, pv);
+        std::string canon = NetCanonicalSceneName(nm);
+        t.name = canon.empty() ? std::string("NetPrefab") : canon;
+        if (idM.valid()) t.viewId = CallI<int>(idM, pv);
+        else t.viewId = GetInstInt(pv, scanCls, "viewIdField", 0);
+        if (mineM.valid()) t.mine = CallI<bool>(mineM, pv);
         t.viewHandle = api.gchandle_new ? api.gchandle_new(pv, true) : 0;
         t.goHandle = api.gchandle_new ? api.gchandle_new(go, true) : 0;
         found.push_back(std::move(t));
@@ -146,8 +841,8 @@ static void ScanNetPrefabs(Menu& menu, float now) {
     if (viewsN != gNetLastViews || marked != gNetLastMarked) {
         gNetLastViews = viewsN;
         gNetLastMarked = marked;
-        Log("net prefab scan: views=%d marked=%d inactive=%d out_of_range=%d bad=%d range=%.0f",
-            viewsN, marked, skippedInactive, skippedRange, skippedBad, range);
+        Log("net prefab scan: class=%s views=%d marked=%d inactive=%d out_of_range=%d bad=%d range=%.0f",
+            NetClassFullName(scanCls).c_str(), viewsN, marked, skippedInactive, skippedRange, skippedBad, range);
     }
 }
 
@@ -1851,16 +2546,30 @@ static std::vector<std::string> NetDefaultSpawnNames() {
 }
 
 static void NetBuildSpawnNamesFromTargets(Menu& menu, bool notify) {
+    NetEnsureKeys(false);
     std::vector<std::string> names;
-    names.reserve(32);
+    names.reserve(std::min<size_t>((size_t) kNetMaxSpawnNames, gNetPoolKeys.size() + gNetPrefabs.size() + 8));
+    std::unordered_set<std::string> seen;
+    auto addName = [&](const std::string& n) {
+        if (n.empty() || names.size() >= (size_t) kNetMaxSpawnNames) return;
+        if (!seen.insert(NetLower(n)).second) return;
+        names.push_back(n);
+    };
+    // 1) Authoritative prefab keys from PhotonNetwork.PrefabPool / loaded catalogs
+    //    (e.g. "Armory/JB_Pistol" style keys, sorted case-insensitively).
+    for (const std::string& k : gNetPoolKeys) addName(k);
+    // 2) Canonical scene-scan names (suffixes like " (2)" / "(Clone)" stripped),
+    //    mapped onto the pool key when the pool uses path-style keys.
     for (const NetPrefabTarget& t : gNetPrefabs) {
+        if (names.size() >= 96) break;
         if (t.name.empty()) continue;
-        if (std::find(names.begin(), names.end(), t.name) == names.end()) names.push_back(t.name);
-        if (names.size() >= 24) break;
+        std::string matched = NetFindMatchingKey(t.name);
+        addName(matched.empty() ? t.name : matched);
     }
-    for (const std::string& d : NetDefaultSpawnNames()) {
-        if (names.size() >= 32) break;
-        if (std::find(names.begin(), names.end(), d) == names.end()) names.push_back(d);
+    // 3) Common fallback names only when no real prefab keys were discovered;
+    //    when a pool exists its keys are the only names worth trying.
+    if (gNetPoolKeys.empty()) {
+        for (const std::string& d : NetDefaultSpawnNames()) addName(d);
     }
     std::string cur;
     if (gNetSpawnIdx >= 0 && gNetSpawnIdx < (int) gNetSpawnNames.size()) cur = gNetSpawnNames[gNetSpawnIdx];
@@ -1868,19 +2577,28 @@ static void NetBuildSpawnNamesFromTargets(Menu& menu, bool notify) {
     gNetSpawnIdx = 0;
     if (!cur.empty()) {
         auto it = std::find(gNetSpawnNames.begin(), gNetSpawnNames.end(), cur);
+        if (it == gNetSpawnNames.end()) {
+            std::string mapped = NetFindMatchingKey(cur);
+            if (!mapped.empty()) it = std::find(gNetSpawnNames.begin(), gNetSpawnNames.end(), mapped);
+        }
         if (it != gNetSpawnNames.end()) gNetSpawnIdx = (int) (it - gNetSpawnNames.begin());
     }
     std::string list;
-    for (size_t i = 0; i < gNetSpawnNames.size() && i < 16; i++) {
+    for (size_t i = 0; i < gNetSpawnNames.size() && i < 24; i++) {
         if (i) list += ", ";
         list += gNetSpawnNames[i];
     }
-    Log("net spawn list: %zu name(s): %s", gNetSpawnNames.size(), list.c_str());
+    Log("net spawn list: %zu name(s) (poolKeys=%zu scanned=%zu): %s", gNetSpawnNames.size(), gNetPoolKeys.size(),
+        gNetPrefabs.size(), list.c_str());
     if (notify) {
-        char b[220];
-        snprintf(b, sizeof(b), "Net Spawn list: %d prefab name(s), target '%s'", (int) gNetSpawnNames.size(),
-                 menu.NetSpawnTargetName().c_str());
-        menu.Notify(b, 3.0f);
+        char b[260];
+        if (!gNetPoolKeys.empty())
+            snprintf(b, sizeof(b), "Net Spawn list: %d prefab(s), %zu from prefab pool, target '%s'",
+                     (int) gNetSpawnNames.size(), gNetPoolKeys.size(), menu.NetSpawnTargetName().c_str());
+        else
+            snprintf(b, sizeof(b), "Net Spawn list: %d prefab(s) (scanned + fallback), target '%s'",
+                     (int) gNetSpawnNames.size(), menu.NetSpawnTargetName().c_str());
+        menu.Notify(b, 3.2f);
         Log("%s", b);
     }
     menu.NetSpawnSyncMod();
@@ -1920,6 +2638,7 @@ std::string Menu::NetSpawnTargetName() const {
 int Menu::NetSpawnTargetCount() const { return (int) gNetSpawnNames.size(); }
 
 void Menu::NetSpawnRefreshList() {
+    NetEnsureKeys(true);
     ScanNetPrefabs(*this, realNow);
     NetBuildSpawnNamesFromTargets(*this, true);
     if (!gNetScanOn) ClearNetPrefabs();
@@ -1991,11 +2710,40 @@ void Menu::NetSpawnAt(int where, int kind) {
         PlayUiSound(SFX_ERROR);
         return;
     }
+    const char* whereName = where == 0 ? "aim" : (where == 1 ? "front" : "feet");
     const char* mname = kind == 1 ? "InstantiateRoomObject" : (kind == 2 ? "InstantiateSceneObject" : "Instantiate");
+    // If the selected entry is a scene/base name and the prefab pool knows a
+    // full key for it (e.g. "Armory/JB_Pistol"), spawn with the real key.
+    if (!gNetPoolKeys.empty()) {
+        std::string resolved = NetFindMatchingKey(prefab);
+        if (!resolved.empty() && resolved != prefab) {
+            Log("net spawn: resolved '%s' -> prefab key '%s'", prefab.c_str(), resolved.c_str());
+            prefab = resolved;
+        }
+    }
+    // Pre-flight state checks give a useful message instead of an opaque
+    // "Operation failed" exception from inside Photon.
+    bool inRoom = false, isMaster = false;
+    bool haveInRoom = NetReadBoolProp(pn, "get_InRoom", inRoom);
+    bool haveMaster = NetReadBoolProp(pn, "get_IsMasterClient", isMaster);
+    if (haveInRoom && !inRoom) {
+        Notify("Net Spawn: not in a Photon room - join a private lobby first", 3.2f);
+        Log("net spawn: aborted, InRoom=false (target='%s')", prefab.c_str());
+        PlayUiSound(SFX_ERROR);
+        return;
+    }
+    if (kind != 0 && haveMaster && !isMaster) {
+        char b[180];
+        snprintf(b, sizeof(b), "Net Spawn: %s needs Master Client", mname);
+        Notify(b, 3.0f);
+        Log("net spawn: aborted, %s requires master client (target='%s')", mname, prefab.c_str());
+        PlayUiSound(SFX_ERROR);
+        return;
+    }
     int argc = 0;
     MethodRef m = NetFindSpawnMethod(pn, mname, argc);
     if (!m.valid() || !m.info || !api.runtime_invoke) {
-        char b[160];
+        char b[180];
         snprintf(b, sizeof(b), "Net Spawn: PhotonNetwork.%s unavailable", mname);
         Notify(b, 2.8f);
         Log("net spawn: method %s not found (class=%p)", mname, pn);
@@ -2020,6 +2768,7 @@ void Menu::NetSpawnAt(int where, int kind) {
         Notify("Net Spawn: failed to allocate prefab name", 2.6f);
         return;
     }
+    GcHandle strH = api.gchandle_new ? api.gchandle_new(str, true) : 0;
     uint8_t group = 0;
     void* data = nullptr;
     // IL2CPP runtime_invoke ABI: reference-type args (string, object[], Hashtable,
@@ -2033,17 +2782,37 @@ void Menu::NetSpawnAt(int where, int kind) {
     void** params = argc == 5 ? a5 : (argc == 4 ? a4 : (argc == 3 ? a3 : (argc == 2 ? a2 : a1)));
     void* exc = nullptr;
     void* ret = api.runtime_invoke(m.info, nullptr, params, &exc);
+    if (strH) SafeGcHandleFree(strH);
     bool ok = exc == nullptr && ret != nullptr;
+    std::string reason;
+    if (!ok) reason = exc ? NetExceptionText(exc) : std::string("returned null");
+    int spawnedViewId = -1;
     if (ok) {
-        gNetSpawned.push_back(ret);
-        if (gNetSpawned.size() > 128) gNetSpawned.erase(gNetSpawned.begin());
+        GcHandle h = api.gchandle_new ? api.gchandle_new(ret, true) : 0;
+        gNetSpawned.push_back({ret, h});
+        while (gNetSpawned.size() > 128) {
+            if (gNetSpawned.front().handle) SafeGcHandleFree(gNetSpawned.front().handle);
+            gNetSpawned.erase(gNetSpawned.begin());
+        }
+        if (gNetViewCls && gNetGetViewId.valid()) {
+            void* spv = GOGetComponent(ret, gNetViewCls);
+            if (spv) spawnedViewId = CallI<int>(gNetGetViewId, spv);
+        }
     }
-    const char* whereName = where == 0 ? "aim" : (where == 1 ? "front" : "feet");
-    char b[260];
-    snprintf(b, sizeof(b), "Net Spawn %s: '%s' at %s (%s, argc=%d)", ok ? "OK" : "FAILED", prefab.c_str(), whereName,
-             mname, argc);
-    Notify(b, ok ? 2.8f : 3.2f);
-    Log("%s ret=%p exc=%p pos=(%.1f,%.1f,%.1f)", b, ret, exc, pos.x, pos.y, pos.z);
+    char b[320];
+    if (ok) {
+        if (spawnedViewId >= 0)
+            snprintf(b, sizeof(b), "Net Spawn OK: '%s' at %s (%s, viewID %d)", prefab.c_str(), whereName, mname,
+                     spawnedViewId);
+        else
+            snprintf(b, sizeof(b), "Net Spawn OK: '%s' at %s (%s)", prefab.c_str(), whereName, mname);
+    } else {
+        snprintf(b, sizeof(b), "Net Spawn FAILED: '%s' at %s - %s", prefab.c_str(), whereName,
+                 reason.empty() ? "unknown error" : reason.c_str());
+    }
+    Notify(b, ok ? 2.8f : 3.4f);
+    Log("%s ret=%p exc=%p pos=(%.1f,%.1f,%.1f)%s%s", b, ret, exc, pos.x, pos.y, pos.z,
+        reason.empty() ? "" : " reason=", reason.c_str());
     if (!ok) PlayUiSound(SFX_ERROR);
     uiDirtyText = true;
 }
@@ -2051,25 +2820,45 @@ void Menu::NetSpawnAt(int where, int kind) {
 void Menu::NetSpawnClear() {
     void* pn = NetResolvePhotonNetwork();
     MethodRef mDestroy;
-    if (pn) mDestroy = FindMethod(pn, "Destroy", {TS::Wildcard()}, false);
-    int n = 0;
-    for (void* go : gNetSpawned) {
-        if (!go || !IsAlive(go)) continue;
+    if (pn && cGameObject) mDestroy = FindMethod(pn, "Destroy", {TS::Class(cGameObject)}, false);
+    int netN = 0, localN = 0, failN = 0, skipped = 0;
+    for (const NetSpawnedObj& e : gNetSpawned) {
+        void* go = (e.handle && api.gchandle_get_target) ? api.gchandle_get_target(e.handle) : e.go;
+        if (!go || !IsAlive(go)) {
+            skipped++;
+            if (e.handle) SafeGcHandleFree(e.handle);
+            continue;
+        }
         if (mDestroy.valid() && mDestroy.info && api.runtime_invoke) {
             void* p[1] = {go};
             void* exc = nullptr;
             api.runtime_invoke(mDestroy.info, nullptr, p, &exc);
-            if (!exc) n++;
+            if (!exc) netN++;
+            else {
+                failN++;
+                Log("net spawn clear: PhotonNetwork.Destroy('%s') failed: %s", NameOf(go).c_str(),
+                    NetExceptionText(exc).c_str());
+            }
         } else {
             Destroy(go);
-            n++;
+            localN++;
         }
+        if (e.handle) SafeGcHandleFree(e.handle);
     }
     gNetSpawned.clear();
-    char b[128];
-    snprintf(b, sizeof(b), "Net Spawn: destroyed %d spawned object(s)", n);
-    Notify(b, 2.6f);
-    Log("%s", b);
+    char b[220];
+    if (netN > 0 || failN > 0) {
+        if (failN > 0)
+            snprintf(b, sizeof(b), "Net Spawn: destroyed %d object(s), %d failed (see log)", netN, failN);
+        else
+            snprintf(b, sizeof(b), "Net Spawn: destroyed %d spawned object(s)", netN);
+    } else if (localN > 0) {
+        snprintf(b, sizeof(b), "Net Spawn: destroyed %d locally (PhotonNetwork.Destroy missing)", localN);
+    } else {
+        snprintf(b, sizeof(b), "Net Spawn: 0 tracked objects to destroy");
+    }
+    Notify(b, 2.8f);
+    Log("%s (local=%d failed=%d stale=%d)", b, localN, failN, skipped);
     uiDirtyText = true;
 }
 
@@ -2087,15 +2876,24 @@ void Menu::ToggleNetPrefabScanner(bool on) {
         Notify("Net Prefab Scanner OFF", 1.4f);
         return;
     }
+    NetEnsureKeys(false);
     ScanNetPrefabs(*this, realNow);
-    char b[160];
-    if (!gNetViewCls) snprintf(b, sizeof(b), "Net Prefab Scanner: PhotonView / NetworkObject not found");
-    else snprintf(b, sizeof(b), "Net Prefab Scanner ON: %zu networked prefab(s)", gNetPrefabs.size());
+    char b[220];
+    if (!gNetViewCls) {
+        snprintf(b, sizeof(b), "Net Prefab Scanner: PhotonView / NetworkObject not found");
+    } else if (!gNetPoolKeys.empty()) {
+        snprintf(b, sizeof(b), "Net Prefab Scanner ON: %zu in range, %zu prefab key(s)",
+                 gNetPrefabs.size(), gNetPoolKeys.size());
+    } else {
+        snprintf(b, sizeof(b), "Net Prefab Scanner ON: %zu networked prefab(s) in range", gNetPrefabs.size());
+    }
     Notify(b, 2.8f);
     Log("%s", b);
+    if (gNetViewCls) NetBuildSpawnNamesFromTargets(*this, false);
 }
 
 void Menu::NetPrefabScanNow() {
+    NetEnsureKeys(true);
     ScanNetPrefabs(*this, realNow);
     if (!gNetViewCls) {
         Notify("Net Prefab Scan: PhotonView unavailable", 2.6f);
@@ -2103,16 +2901,26 @@ void Menu::NetPrefabScanNow() {
         return;
     }
     int marked = (int) gNetPrefabs.size();
-    Log("net prefab list: %d marked target(s) (views=%d)", marked, gNetLastViews);
+    Log("net prefab list: %d marked target(s) (views=%d, poolKeys=%zu)", marked, gNetLastViews,
+        gNetPoolKeys.size());
     for (size_t i = 0; i < gNetPrefabs.size(); i++) {
         const NetPrefabTarget& t = gNetPrefabs[i];
-        Log("net prefab[%zu]: '%s' viewID=%d mine=%d dist=%.1fm pos=(%.1f,%.1f,%.1f)",
-            i, t.name.c_str(), t.viewId, t.mine ? 1 : 0, t.dist,
-            t.center.x, t.center.y, t.center.z);
+        std::string matched = NetFindMatchingKey(t.name);
+        char keyNote[200];
+        if (!matched.empty() && NetLower(matched) != NetLower(t.name))
+            snprintf(keyNote, sizeof(keyNote), " -> key '%s'", matched.c_str());
+        else
+            keyNote[0] = '\0';
+        Log("net prefab[%zu]: '%s'%s viewID=%d mine=%d dist=%.1fm pos=(%.1f,%.1f,%.1f)",
+            i, t.name.c_str(), keyNote, t.viewId, t.mine ? 1 : 0, t.dist, t.center.x, t.center.y, t.center.z);
     }
-    char b[220];
+    char b[260];
     if (marked == 0) {
-        snprintf(b, sizeof(b), "Net Prefab Scan: 0 in range (views=%d)", gNetLastViews);
+        if (!gNetPoolKeys.empty())
+            snprintf(b, sizeof(b), "Net Prefab Scan: 0 in range (views=%d, %zu prefab key(s) cached)",
+                     gNetLastViews, gNetPoolKeys.size());
+        else
+            snprintf(b, sizeof(b), "Net Prefab Scan: 0 in range (views=%d)", gNetLastViews);
     } else {
         snprintf(b, sizeof(b), "Net Prefab Scan: %d found - nearest '%s' %.1fm (viewID %d%s)",
                  marked, gNetPrefabs[0].name.c_str(), gNetPrefabs[0].dist, gNetPrefabs[0].viewId,
@@ -2129,6 +2937,9 @@ void Menu::ResetNetPrefabScanner() {
     gNetScanNext = 0.f;
     ClearNetPrefabs();
     gNetLastViews = gNetLastMarked = -1;
+    gNetKeysScanned = false;
+    gNetPoolKeys.clear();
+    gNetKeyPrefixes.clear();
     if (auto* m = FindMod("netprefab")) m->enabled = false;
     if (auto* m = FindMod("gen_netprefab")) m->enabled = false;
 }

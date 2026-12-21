@@ -131,7 +131,10 @@ static constexpr float kCatTopCy = 316.f, kCatStride = 44.f;
 static constexpr float kCatRowHalfH = 21.f;
 static constexpr float kItemTopCy = 250.f, kItemStride = 56.f;
 static constexpr float kScrollTopY = 274.f, kScrollBotY = -166.f;
-static constexpr float kGrpTopY = 302.f, kGrpH = 26.f, kGrpX0 = -284.f, kGrpX1 = 560.f;
+static constexpr float kGrpTopY = 302.f, kGrpH = 38.f, kGrpX0 = -284.f, kGrpX1 = 560.f;
+static constexpr float kGrpAccentH = 5.f;
+static inline float GrpAccentCy(const Rect& gr) { return gr.y0 + 1.f + kGrpAccentH * 0.5f; }
+static inline float GrpTextCy(const Rect& gr) { return gr.cy() + 2.f; }
 static constexpr float kValPillW = 116.f;
 // The pointer dot floats slightly in front of the panel plane (local -z is toward
 // the viewer). Ray hits are resolved on that same plane so the visible dot lies
@@ -152,7 +155,7 @@ Rect Menu::ItemRect(int i) const {
 Rect Menu::GroupTabRect(int g, int count) const {
     if (count < 1) count = 1;
     float total = kGrpX1 - kGrpX0;
-    float gap = 6.f;
+    float gap = 8.f;
     float w = (total - gap * (float) (count - 1)) / (float) count;
     float x0 = kGrpX0 + (float) g * (w + gap);
     return Rect{x0, kGrpTopY - kGrpH * 0.5f, x0 + w, kGrpTopY + kGrpH * 0.5f};
@@ -207,7 +210,7 @@ static Rect NextRect() { return Rect{400.f, -217.f, 560.f, -175.f}; }
 static Rect CloseRect() { return Rect{492.f, 345.f, 568.f, 379.f}; }
 static Rect HomeRect() { return Rect{-564.f, -271.f, -442.f, -237.f}; }
 static Rect BackRect() { return Rect{-434.f, -271.f, -312.f, -237.f}; }
-static Rect NotifRect() { return Rect{-290.f, 293.f, 566.f, 323.f}; }
+static Rect NotifRect() { return Rect{-284.f, 283.f, 560.f, 321.f}; } // matches the sub-tab strip slot
 static Rect DescRect() { return Rect{-284.f, -336.f, 560.f, -228.f}; }
 static Rect ScrollTrackRect() { return Rect{560.f, -160.f, 590.f, 288.f}; }
 static Rect SideInfoRect() { return Rect{-564.f, -374.f, -312.f, -283.f}; }
@@ -665,8 +668,6 @@ void Menu::CreateUI() {
         BuildUiImage(descAccent, "IIUniDescAccent", dr.x0 + 12.f, dr.cy(), 4.f, dr.h() - 24.f);
         BuildUiImage(pageTrackBg, "IIUniPageTrack", 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 6.f, kScrollTopY - kScrollBotY);
         BuildUiImage(pageThumbBg, "IIUniPageThumb", 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 12.f, 32.f);
-        Rect nr = NotifRect();
-        BuildUiImage(notifBg, "IIUniNotifBg", nr.cx(), nr.cy(), nr.w(), nr.h());
         for (int i = 0; i < nCats; i++) {
             Rect r = CatRect(i);
             BuildUiImage(catGlow[i], "IIUniCatGlow", r.cx(), r.cy(), r.w() + 8.f, StyleCatH(uiStyleIdx) + 8.f);
@@ -692,13 +693,16 @@ void Menu::CreateUI() {
         for (int g = 0; g < MAX_GROUPS; g++) {
             Rect gr = GroupTabRect(g, MAX_GROUPS);
             BuildUiImage(grpBg[g], "IIUniGrpBg", gr.cx(), gr.cy(), gr.w(), kGrpH);
-            BuildUiImage(grpAccent[g], "IIUniGrpAccent", gr.cx(), gr.y0 + 2.f, gr.w(), 3.f);
+            BuildUiImage(grpAccent[g], "IIUniGrpAccent", gr.cx(), GrpAccentCy(gr), gr.w(), kGrpAccentH);
         }
         BuildUiImage(prevBg, "IIUniPrevBg", -204.f, -196.f, 160.f, 42.f);
         BuildUiImage(nextBg, "IIUniNextBg", 480.f, -196.f, 160.f, 42.f);
         BuildUiImage(closeBg, "IIUniCloseBg", 530.f, 362.f, 76.f, 34.f);
         BuildUiImage(homeBg, "IIUniHomeBg", -503.f, -254.f, 122.f, 34.f);
         BuildUiImage(backBg, "IIUniBackBg", -373.f, -254.f, 122.f, 34.f);
+        // Toast / hint pill is built after the sub-tab strip so it draws ABOVE the tabs.
+        Rect nr = NotifRect();
+        BuildUiImage(notifBg, "IIUniNotifBg", nr.cx(), nr.cy(), nr.w(), nr.h());
     }
 
     BuildUiText(catTitleT, "IIUniCatTitle", -452.f, 356.f, 200.f, 22.f, 14, 3, true);
@@ -706,7 +710,6 @@ void Menu::CreateUI() {
     BuildUiText(headerT, "IIUniHeader", -102.f, 372.f, 260.f, 28.f, 24, 3, true);
     BuildUiText(headerSubT, "IIUniHeaderSub", -42.f, 346.f, 380.f, 20.f, 14, 3, false);
     BuildUiText(activeT, "IIUniActive", 412.f, 362.f, 108.f, 26.f, 13, 4, true);
-    BuildUiText(notifT, "IIUniNotif", 138.f, 308.f, 830.f, 26.f, 15, 4, false);
     BuildUiText(pageT, "IIUniPage", 138.f, -196.f, 380.f, 36.f, 17, 4, true);
     BuildUiText(descTitleT, "IIUniDescTitle", 134.f, -250.f, 760.f, 22.f, 15, 3, true);
     BuildUiText(descT, "IIUniDesc", 134.f, -296.f, 760.f, 64.f, 15, 3, false);
@@ -727,13 +730,18 @@ void Menu::CreateUI() {
     }
     for (int g = 0; g < MAX_GROUPS; g++) {
         Rect gr = GroupTabRect(g, MAX_GROUPS);
-        BuildUiText(grpT[g], "IIUniGrpT", gr.cx(), gr.cy(), gr.w() - 8.f, kGrpH - 2.f, 13, 4, true);
+        BuildUiText(grpT[g], "IIUniGrpT", gr.cx(), GrpTextCy(gr), gr.w() - 10.f, kGrpH - 8.f, 16, 4, true);
     }
     BuildUiText(prevT, "IIUniPrev", -204.f, -196.f, 152.f, 38.f, 18, 4, true);
     BuildUiText(nextT, "IIUniNext", 480.f, -196.f, 152.f, 38.f, 18, 4, true);
     BuildUiText(closeT, "IIUniClose", 530.f, 362.f, 72.f, 32.f, 20, 4, true);
     BuildUiText(homeT, "IIUniHome", -503.f, -254.f, 114.f, 32.f, 15, 4, true);
     BuildUiText(backT, "IIUniBack", -373.f, -254.f, 114.f, 32.f, 15, 4, true);
+    // Toast text after the sub-tab labels, before the dropdown popup overlay.
+    {
+        Rect nr = NotifRect();
+        BuildUiText(notifT, "IIUniNotif", nr.cx(), GrpTextCy(nr), nr.w() - 24.f, nr.h() - 8.f, 16, 4, true);
+    }
 
     // Dropdown popup overlay: built AFTER all standard images and texts so UGUI
     // draws the panel above the mod rows and the option texts above the panel.
@@ -762,12 +770,12 @@ void Menu::CreateUI() {
             if (Text_set_resizeTextMinSize.valid()) CallI<void>(Text_set_resizeTextMinSize, t.text, mn);
             if (Text_set_resizeTextMaxSize.valid()) CallI<void>(Text_set_resizeTextMaxSize, t.text, mx);
         };
-        bestFit(notifT, 10, 15);
+        bestFit(notifT, 11, 16);
         for (int i = 0; i < ITEM_SLOTS; i++) {
             bestFit(itemT[i], 12, 20);
             bestFit(itemValT[i], 9, 14);
         }
-        for (int g = 0; g < MAX_GROUPS; g++) bestFit(grpT[g], 9, 13);
+        for (int g = 0; g < MAX_GROUPS; g++) bestFit(grpT[g], 10, 16);
         bestFit(ddTitleT, 12, 18);
         bestFit(ddHintT, 9, 13);
         for (int j = 0; j < DD_SLOTS; j++) bestFit(ddOptT[j], 11, 17);
@@ -777,7 +785,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.1.2");
+    SetUiTextString(headerSubT, "v4.1.3");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(descTitleT, "WELCOME");
     SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
@@ -1064,17 +1072,19 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.1.2";
+    sub += "v4.1.3";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");
 
     std::string ntext;
+    auto topGroups = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+    bool topTabStrip = topGroups.size() > 1;
     if (pendingBind) {
         ntext = "BIND MODE: aim at your player body and click (Trigger / LMB)";
     } else if (notifications && !notif.empty() && realNow < notifUntil) {
         ntext = notif;
-    } else if (showHints) {
+    } else if (showHints && !topTabStrip) {
         ntext = "Trigger: select / drag  |  R-Stick: page  |  L-Stick: tab  |  B: close menu  |  Player: " +
                 (playerGO && IsAlive(playerGO) ? NameOf(playerGO) : std::string("not set"));
     } else {
@@ -1448,20 +1458,32 @@ void Menu::RefreshColors(bool force) {
         }
     }
 
-    // ---- toast / notification pill
-    bool notifActive = pendingBind || (notifications && !notif.empty() && realNow < notifUntil);
-    Color nbg = pendingBind ? Color(1.f, 0.72f, 0.22f, 1.f) : (galaxy ? ColLerp(acc, acc2, 0.35f + 0.25f * p2) : acc);
-    float nA = notifActive ? (galaxy ? 0.34f + 0.12f * uiToastT
-                           : glass ? 0.32f + 0.10f * uiToastT
-                           : minimal ? 0.20f + 0.06f * uiToastT
-                           : bold ? 0.28f + 0.10f * uiToastT
-                           : neon ? 0.22f + 0.12f * np + 0.10f * uiToastT : 0.20f + 0.08f * uiToastT)
-                           : (galaxy ? 0.07f : (glass ? 0.09f : (minimal ? 0.05f : (bold ? 0.06f : 0.04f))));
-    SetUiImageColor(notifBg, Color(nbg.r, nbg.g, nbg.b, nA * op), force);
-    Color nt = pendingBind ? Color(1.f, 0.86f, 0.32f, 1.f)
-                           : (notifActive ? Color(1.f, 0.98f, 0.92f, 1.f) : Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.72f * op));
-    nt.a = op;
-    SetUiTextColor(notifT, nt, force);
+    // ---- toast / notification pill (same slot as the sub-tab strip, drawn above it)
+    bool notifToast = pendingBind || (notifications && !notif.empty() && realNow < notifUntil);
+    bool notifTabStrip = !cats.empty() && GroupNames(catIndex).size() > 1;
+    bool notifHint = !notifToast && showHints && !notifTabStrip;
+    auto luma = [](const Color& c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b; };
+    if (notifToast) {
+        if (pendingBind) {
+            SetUiImageColor(notifBg, Color(1.0f, 0.74f, 0.22f, 0.97f * op), force);
+            SetUiTextColor(notifT, Color(0.07f, 0.045f, 0.01f, op), force);
+        } else {
+            Color nbg = galaxy ? ColLerp(acc, acc2, 0.30f + 0.20f * p2) : acc;
+            Color fill = ColLerp(Color(0.040f, 0.055f, 0.120f, 1.f), nbg, 0.38f);
+            Color fg = luma(fill) > 0.30f ? Color(0.035f, 0.045f, 0.085f, 1.f) : Color(1.f, 0.99f, 0.96f, 1.f);
+            float fillA = 0.985f * op;
+            SetUiImageColor(notifBg, Color(fill.r, fill.g, fill.b, fillA), force);
+            fg.a = op;
+            SetUiTextColor(notifT, fg, force);
+        }
+    } else if (notifHint) {
+        Color hb = galaxy ? ColLerp(acc, acc2, 0.35f) : acc;
+        SetUiImageColor(notifBg, Color(hb.r, hb.g, hb.b, 0.12f * op), force);
+        SetUiTextColor(notifT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.90f * op), force);
+    } else {
+        SetUiImageColor(notifBg, Color(0, 0, 0, 0), force);
+        SetUiTextColor(notifT, Color(0, 0, 0, 0), force);
+    }
 
     // ---- description card
     float descA = glass ? 0.44f : (minimal ? 0.92f : (bold ? 0.82f : 0.72f));
@@ -1573,11 +1595,12 @@ void Menu::RefreshColors(bool force) {
         SetUiImageColor(catDot[i], Color(dotC.r, dotC.g, dotC.b, dotA * op), force);
     }
 
-    // ---- sub-tab strip (per-category mod groups)
+    // ---- sub-tab strip (per-category mod groups) - high-contrast pill buttons
     {
         auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
         int nGroups = (int) gnames.size();
         int selG = catGroup[catIndex];
+        auto luma = [](const Color& c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b; };
         for (int g = 0; g < MAX_GROUPS; g++) {
             bool active = nGroups > 1 && g < nGroups && g == selG;
             bool vis = nGroups > 1 && g < nGroups;
@@ -1585,38 +1608,55 @@ void Menu::RefreshColors(bool force) {
             float h = uiGrpHoverT[g], p = uiGrpPressT[g];
             Color base, hov;
             if (galaxy) {
-                base = active ? ColLerp(ColScale(acc, 0.46f), acc, 0.34f) : Color(0.045f, 0.060f, 0.150f, 1.f);
-                hov = active ? ColLerp(ColScale(acc, 0.72f), ColLerp(acc, acc2, 0.35f), 0.58f)
-                             : Color(0.12f, 0.16f, 0.38f, 1.f);
+                base = active ? ColLerp(ColScale(ColLerp(acc, acc2, 0.20f), 0.72f), ColLerp(acc, acc2, 0.20f), 0.42f)
+                              : ColLerp(Color(0.135f, 0.165f, 0.360f, 1.f), ColLerp(acc, acc2, 0.4f), 0.20f);
+                hov = active ? ColLerp(ColScale(ColLerp(acc, acc2, 0.30f), 0.92f), ColLerp(acc, acc2, 0.30f), 0.62f)
+                             : ColLerp(Color(0.230f, 0.280f, 0.560f, 1.f), ColLerp(acc, acc2, 0.4f), 0.30f);
             } else if (minimal) {
-                base = active ? ColLerp(Color(0.075f, 0.085f, 0.11f, 1.f), acc, 0.14f)
-                              : Color(0.040f, 0.046f, 0.060f, 1.f);
-                hov = active ? ColLerp(Color(0.11f, 0.13f, 0.17f, 1.f), acc, 0.24f)
-                             : Color(0.080f, 0.095f, 0.130f, 1.f);
+                base = active ? ColLerp(ColScale(acc, 0.62f), acc, 0.34f)
+                              : ColLerp(Color(0.120f, 0.140f, 0.195f, 1.f), acc, 0.12f);
+                hov = active ? ColLerp(ColScale(acc, 0.82f), acc, 0.52f)
+                             : ColLerp(Color(0.190f, 0.220f, 0.300f, 1.f), acc, 0.22f);
             } else if (bold) {
-                base = active ? ColLerp(ColScale(acc, 0.55f), acc, 0.36f) : ColLerp(kColBtn, Color(1, 1, 1, 1), 0.05f);
-                hov = active ? ColLerp(ColScale(acc, 0.75f), acc, 0.70f) : ColLerp(kColBtnHover, acc, 0.26f);
+                base = active ? ColLerp(ColScale(acc, 0.74f), acc, 0.46f)
+                              : ColLerp(kColBtnHover, acc, 0.16f);
+                hov = active ? ColLerp(ColScale(acc, 0.94f), acc, 0.66f)
+                             : ColLerp(kColBtnHover, Color(1, 1, 1, 1), 0.14f);
             } else if (neon) {
-                base = active ? ColLerp(ColScale(acc, 0.34f), acc, 0.20f + 0.18f * np)
-                              : ColLerp(kColBtn, acc, 0.05f);
-                hov = active ? ColLerp(ColScale(acc, 0.58f), acc, 0.45f + 0.25f * np)
-                             : ColLerp(kColBtnHover, acc, 0.22f + 0.12f * np);
+                base = active ? ColLerp(ColScale(acc, 0.62f), acc, 0.36f + 0.22f * np)
+                              : ColLerp(kColBtnHover, acc, 0.18f + 0.10f * np);
+                hov = active ? ColLerp(ColScale(acc, 0.84f), acc, 0.58f + 0.26f * np)
+                             : ColLerp(kColBtnHover, acc, 0.40f + 0.18f * np);
             } else if (glass) {
-                base = active ? ColLerp(ColScale(acc, 0.42f), acc, 0.24f) : ColLerp(kColBtn, kColSidebar, 0.45f);
-                hov = active ? ColLerp(ColScale(acc, 0.66f), acc, 0.60f) : ColLerp(kColBtnHover, acc, 0.22f);
+                base = active ? ColLerp(ColScale(acc, 0.72f), acc, 0.46f)
+                              : ColLerp(kColBtnHover, kColSidebar, 0.18f);
+                hov = active ? ColLerp(ColScale(acc, 0.92f), acc, 0.68f)
+                             : ColLerp(kColBtnHover, acc, 0.36f);
             } else {
-                base = active ? ColLerp(ColScale(acc, 0.42f), acc, 0.24f) : ColLerp(kColBtn, Color(1, 1, 1, 1), 0.025f);
-                hov = active ? ColLerp(ColScale(acc, 0.66f), acc, 0.58f) : ColLerp(kColBtnHover, acc, 0.20f);
+                base = active ? ColLerp(ColScale(acc, 0.74f), acc, 0.48f)
+                              : ColLerp(kColBtnHover, kColSidebar, 0.22f);
+                hov = active ? ColLerp(ColScale(acc, 0.94f), acc, 0.68f)
+                             : ColLerp(kColBtnHover, acc, 0.38f);
             }
             Color c = ColLerp(base, hov, h);
             if (p > 0.f) c = ColLerp(c, ColScale(c, 0.55f), p * 0.7f);
-            c.a = (active ? (galaxy ? 0.90f : 0.96f) : (galaxy ? 0.58f : 0.84f) + 0.12f * h) * op;
+            c.a = (active ? 0.98f : (minimal ? 0.95f : 0.93f) + 0.05f * h) * op;
             SetUiImageColor(grpBg[g], c, force);
-            Color ac = active ? ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.30f) : Color(acc.r, acc.g, acc.b, 1.f);
-            float acA = active ? (0.86f + 0.14f * p2) : (0.18f + 0.55f * h);
+            // Thick, bright underline on every tab; active gets a glowing near-white tip.
+            Color gacc = galaxy ? ColLerp(acc, acc2, 0.30f) : Color(acc.r, acc.g, acc.b, 1.f);
+            Color ac = active ? ColLerp(gacc, Color(1.f, 1.f, 1.f, 1.f), 0.45f + 0.10f * p2)
+                              : ColLerp(gacc, Color(1.f, 1.f, 1.f, 1.f), 0.15f);
+            float acA = active ? 1.f : 0.82f + 0.18f * h;
             SetUiImageColor(grpAccent[g], Color(ac.r, ac.g, ac.b, acA * op), force);
-            Color tc = active ? Color(1.f, 1.f, 1.f, op)
-                              : Color(kColText.r, kColText.g, kColText.b, (0.78f + 0.18f * h) * op);
+            Color tc;
+            if (active) {
+                Color tdark = Color(0.030f, 0.040f, 0.075f, 1.f);
+                Color tlight = Color(1.f, 1.f, 1.f, 1.f);
+                tc = ColLerp(tlight, tdark, luma(c) > 0.30f ? 0.94f : 0.f);
+                tc.a = op;
+            } else {
+                tc = Color(0.93f, 0.96f, 1.f, (0.94f + 0.06f * h) * op);
+            }
             SetUiTextColor(grpT[g], tc, force);
         }
     }
@@ -2843,8 +2883,8 @@ void Menu::ResetAnimatedPositions() {
             if (nGroups > 1 && g < nGroups) {
                 Rect gr = GroupTabRect(g, nGroups);
                 PositionUiImage(grpBg[g], gr.cx(), gr.cy(), gr.w(), kGrpH);
-                PositionUiImage(grpAccent[g], gr.cx(), gr.y0 + 2.f, gr.w(), 3.f);
-                PositionUiText(grpT[g], gr.cx(), gr.cy(), gr.w() - 8.f, kGrpH - 2.f);
+                PositionUiImage(grpAccent[g], gr.cx(), GrpAccentCy(gr), gr.w(), kGrpAccentH);
+                PositionUiText(grpT[g], gr.cx(), GrpTextCy(gr), gr.w() - 10.f, kGrpH - 8.f);
                 scale1(grpBg[g].go); scale1(grpAccent[g].go); scale1(grpT[g].go);
             }
         }
@@ -2866,10 +2906,10 @@ void Menu::ResetAnimatedPositions() {
         PositionSliderSlot(i, r.cx(), r.cy(), 1.f);
     }
 
-    // ---- toast
+    // ---- toast / hint pill (matches the sub-tab strip rect, drawn above the tabs)
     Rect nr = NotifRect();
     PositionUiImage(notifBg, nr.cx(), nr.cy(), nr.w(), nr.h());
-    PositionUiText(notifT, 138.f, 308.f, 830.f, 26.f);
+    PositionUiText(notifT, nr.cx(), GrpTextCy(nr), nr.w() - 24.f, nr.h() - 8.f);
     scale1(notifBg.go);
     scale1(notifT.go);
 
@@ -3134,8 +3174,8 @@ void Menu::AnimateUI(float rd) {
             float sc = 1.f + h * 0.035f - p * 0.06f;
             float oy = h * 1.5f;
             PositionUiImage(grpBg[g], r.cx(), r.cy() + oy, r.w(), kGrpH);
-            PositionUiImage(grpAccent[g], r.cx(), r.y0 + 2.f + oy, r.w(), 3.f);
-            PositionUiText(grpT[g], r.cx(), r.cy() + oy, r.w() - 8.f, kGrpH - 2.f);
+            PositionUiImage(grpAccent[g], r.cx(), GrpAccentCy(r) + oy, r.w(), kGrpAccentH);
+            PositionUiText(grpT[g], r.cx(), GrpTextCy(r) + oy, r.w() - 10.f, kGrpH - 8.f);
             setScale(grpBg[g].go, sc);
             setScale(grpAccent[g].go, sc);
             setScale(grpT[g].go, sc);
@@ -3185,13 +3225,15 @@ void Menu::AnimateUI(float rd) {
         PositionSliderSlot(i, x, y, sc);
     }
 
-    // ---- toast slide / pop
-    float toastOff = (1.f - uiToastT) * 12.f;
+    // ---- toast slide / pop (only animates while a toast or bind prompt is active)
+    bool toastOn = pendingBind || (notifications && !notif.empty() && realNow < notifUntil);
+    float toastOff = toastOn ? (1.f - uiToastT) * 10.f : 0.f;
     Rect nr = NotifRect();
     PositionUiImage(notifBg, nr.cx(), nr.cy() + toastOff, nr.w(), nr.h());
-    PositionUiText(notifT, 138.f, 308.f + toastOff, 830.f, 26.f);
-    setScale(notifBg.go, 0.92f + 0.08f * uiToastT);
-    setScale(notifT.go, 0.94f + 0.06f * uiToastT);
+    PositionUiText(notifT, nr.cx(), GrpTextCy(nr) + toastOff, nr.w() - 24.f, nr.h() - 8.f);
+    float ts = toastOn ? (0.94f + 0.06f * uiToastT) : 1.f;
+    setScale(notifBg.go, ts);
+    setScale(notifT.go, ts);
 
     // ---- bottom buttons: hover lift, press sink, page bounce
     {
