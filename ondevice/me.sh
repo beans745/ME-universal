@@ -1,0 +1,718 @@
+#!/system/bin/sh
+# ME Universal Menu v4.1.5 - on-device arm64 injector for rooted Android / Quest.
+# One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
+set -u
+
+VERSION="4.1.5"
+FRIDA_VERSION="17.32.1"
+LIB_MD5="2991aeb1db665ff5b2d69c851775ce5a"
+FRIDA_MD5="d48664aa59adc43180f8b47262ec624d"
+BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || echo /data/local/tmp/me)"
+DIR="${ME_DIR:-$SCRIPT_DIR}"
+SELF="$SCRIPT_DIR/$(basename -- "$0")"
+ZIP="$DIR/me-device.zip"
+LOG="$DIR/last_inject.log"
+
+# Re-exec as root when needed.
+if [ "$(id -u 2>/dev/null)" != "0" ]; then
+  if command -v su >/dev/null 2>&1; then
+    exec su -c "sh '$SELF' $*"
+  fi
+  echo "ERROR: root is required. Run 'su' first, then run this script again." >&2
+  exit 1
+fi
+
+say() { printf '[me] %s\n' "$*"; }
+warn() { printf '[me] %s\n' "$*" >&2; }
+die() { printf '[me] ERROR: %s\n' "$*" >&2; exit 1; }
+
+known_pkg() {
+  case "$1" in
+    fearing) echo "com.TH3GangGames.FearingGorillaVR" ;;
+    gorilla) echo "com.AnotherAxiom.GorillaTag" ;;
+    animal)  echo "woosterGames.animalCompany" ;;
+    dumb)    echo "com.UniversalProductions.Gameoftheyear" ;;
+    kord)    echo "com.pangames.kord" ;;
+  esac
+}
+
+known_label() {
+  case "$1" in
+    fearing) echo "Fearing Gorilla" ;;
+    gorilla) echo "Gorilla Tag" ;;
+    animal)  echo "Animal Company" ;;
+    dumb)    echo "Dumb Fun Sandbox" ;;
+    kord)    echo "Kord" ;;
+  esac
+}
+
+label_for_pkg() {
+  case "$1" in
+    com.TH3GangGames.FearingGorillaVR) echo "Fearing Gorilla" ;;
+    com.AnotherAxiom.GorillaTag) echo "Gorilla Tag" ;;
+    woosterGames.animalCompany) echo "Animal Company" ;;
+    com.UniversalProductions.Gameoftheyear) echo "Dumb Fun Sandbox" ;;
+    com.pangames.kord) echo "Kord" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+is_known_pkg() {
+  case "$1" in
+    com.TH3GangGames.FearingGorillaVR|com.AnotherAxiom.GorillaTag|woosterGames.animalCompany|com.UniversalProductions.Gameoftheyear|com.pangames.kord) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_system_pkg() {
+  case "$1" in
+    com.oculus.*|com.meta.*|com.facebook.*|com.android.*|com.google.android.*|android|system|com.sukisu.*|bin.mt.plus|com.cxinventor.*|com.anagan79.*|ru.zdevs.*|moe.shizuku.*)
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+payload_present() {
+  [ -f "$DIR/frida-inject" ] && [ -f "$DIR/libIIUniversalMenu.so" ] && \
+    [ -f "$DIR/me_dlopen.js.in" ] && [ -f "$DIR/me_onload.js.in" ]
+}
+
+payload_ok() {
+  payload_present || return 1
+  [ "$(md5sum "$DIR/libIIUniversalMenu.so" 2>/dev/null | awk '{print $1}')" = "$LIB_MD5" ] || return 1
+  [ "$(md5sum "$DIR/frida-inject" 2>/dev/null | awk '{print $1}')" = "$FRIDA_MD5" ] || return 1
+  return 0
+}
+
+find_busybox() {
+  if command -v busybox >/dev/null 2>&1; then command -v busybox; return 0; fi
+  for bb in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /system/bin/busybox /system/xbin/busybox; do
+    if [ -x "$bb" ]; then echo "$bb"; return 0; fi
+  done
+  return 1
+}
+
+download_file() {
+  url="$1"; out="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL --connect-timeout 15 --max-time 600 -o "$out" "$url" >/dev/null 2>&1 && return 0
+  fi
+  if command -v wget >/dev/null 2>&1; then
+    wget -q -T 30 -O "$out" "$url" >/dev/null 2>&1 && return 0
+  fi
+  bb="$(find_busybox 2>/dev/null || true)"
+  if [ -n "$bb" ]; then
+    "$bb" wget -q -T 30 -O "$out" "$url" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+extract_bundle() {
+  [ -f "$ZIP" ] || return 1
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -oq "$ZIP" frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt -d "$DIR" >/dev/null 2>&1 && return 0
+    unzip -oq "$ZIP" -d "$DIR" >/dev/null 2>&1 && return 0
+  fi
+  bb="$(find_busybox 2>/dev/null || true)"
+  if [ -n "$bb" ]; then
+    "$bb" unzip -oq "$ZIP" frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt -d "$DIR" >/dev/null 2>&1 && return 0
+    "$bb" unzip -oq "$ZIP" -d "$DIR" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+fetch_bundle() {
+  TMPZIP="$DIR/.me-device.$$.zip"
+  rm -f "$TMPZIP" 2>/dev/null || true
+  say "Downloading ME Universal payload bundle..."
+  if download_file "$BUNDLE_URL" "$TMPZIP" && [ -s "$TMPZIP" ]; then
+    if mv -f "$TMPZIP" "$ZIP" 2>/dev/null; then return 0; fi
+  fi
+  rm -f "$TMPZIP" 2>/dev/null || true
+  return 1
+}
+
+ensure_payload() {
+  if payload_ok; then
+    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
+    return 0
+  fi
+
+  if [ -f "$ZIP" ]; then
+    say "Extracting payload bundle..."
+    extract_bundle || true
+  fi
+
+  if ! payload_ok; then
+    if fetch_bundle; then
+      say "Extracting payload bundle..."
+      extract_bundle || true
+    fi
+  fi
+
+  if ! payload_ok; then
+    die "payload missing or corrupt in $DIR (need frida-inject, libIIUniversalMenu.so, me_dlopen.js.in, me_onload.js.in). Check the Quest's internet connection and re-run the bootstrap command."
+  fi
+  chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
+  chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
+}
+
+refresh_payload() {
+  if fetch_bundle && extract_bundle && payload_ok; then
+    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
+    chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
+    say "Payload refreshed."
+    return 0
+  fi
+  warn "Payload refresh failed; existing payload was left in place if intact."
+  return 1
+}
+
+# Scan for running 64-bit Unity IL2CPP processes. Sets UP_LIST as pid|pkg|uid|user lines.
+scan_unity_procs() {
+  UP_LIST=""
+  for d in /proc/[0-9]*; do
+    [ -r "$d/maps" ] || continue
+    grep -q "libil2cpp.so" "$d/maps" 2>/dev/null || continue
+    cmd="$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null || true)"
+    rawpkg="${cmd%% *}"
+    pkg="${rawpkg%%:*}"
+    case "$pkg" in
+      *.*) ;;
+      *) continue ;;
+    esac
+    case "$pkg" in
+      com.jittles.thedayitbegan) continue ;;
+    esac
+    uid="$(awk '/^Uid:/{print $2; exit}' "$d/status" 2>/dev/null || true)"
+    case "$uid" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    UP_LIST="${UP_LIST}${d#/proc/}|${pkg}|${uid}|$((uid / 100000))
+"
+  done
+}
+
+proc_line_for_pkg() {
+  printf '%s' "$UP_LIST" | awk -F'|' -v p="$1" '$2==p { print; exit }'
+}
+
+proc_count() {
+  if [ -z "$UP_LIST" ]; then echo 0; return; fi
+  printf '%s' "$UP_LIST" | awk 'NF>0 { c++ } END { print c+0 }'
+}
+
+# Parse foreground candidates from dumpsys. Sets FG_LIST as "user pkg" lines.
+parse_fg() {
+  FG_LIST="$(dumpsys activity activities 2>/dev/null | \
+    grep -E 'topResumedActivity=|ResumedActivity:|mResumedActivity:|mFocusedApp=' | \
+    sed -n 's/.* u\([0-9][0-9]*\) \([A-Za-z0-9_.][A-Za-z0-9_.]*\)\/.*/\1 \2/p' | \
+    awk 'NF==2 && !seen[$2]++')"
+  if [ -z "$FG_LIST" ]; then
+    FG_LIST="$(dumpsys window 2>/dev/null | \
+      grep -E 'mCurrentFocus=|mFocusedApp=' | \
+      sed -n 's/.* u\([0-9][0-9]*\) \([A-Za-z0-9_.][A-Za-z0-9_.]*\)\/.*/\1 \2/p' | \
+      awk 'NF==2 && !seen[$2]++')"
+  fi
+}
+
+first_fg() {
+  printf '%s\n' "$FG_LIST" | awk 'NF==2 { print; exit }'
+}
+
+first_game_fg() {
+  if [ -z "$FG_LIST" ]; then return 0; fi
+  printf '%s\n' "$FG_LIST" | while read -r fu fp; do
+    case "$fp" in
+      com.oculus.*|com.meta.*|com.facebook.*|com.android.*|com.google.android.*) continue ;;
+    esac
+    if printf '%s' "$UP_LIST" | awk -F'|' -v p="$fp" '$2==p { found=1 } END { exit !found }'; then
+      printf '%s %s\n' "$fu" "$fp"
+      break
+    fi
+  done
+}
+
+find_install_user() {
+  p="$1"
+  if printf '%s' "$UP_LIST" | awk -F'|' -v p="$p" '$2==p { found=1 } END { exit !found }'; then
+    printf '%s' "$UP_LIST" | awk -F'|' -v p="$p" '$2==p { print $4; exit }'
+    return 0
+  fi
+  users="$(pm list users 2>/dev/null | sed -n 's/.*UserInfo{\([0-9][0-9]*\):.*/\1/p')"
+  for u in $users 10 0; do
+    if pm list packages --user "$u" "$p" 2>/dev/null | grep -q "package:$p"; then
+      echo "$u"
+      return 0
+    fi
+  done
+  return 1
+}
+
+component_for_pkg() {
+  p="$1"
+  dumpsys package "$p" 2>/dev/null | awk -v p="$p/" '/filter/ && index($0,p) { for(i=1;i<=NF;i++) if (index($i,p)==1) { print $i; exit } }'
+}
+
+launch_and_wait() {
+  p="$1"
+  u="$2"
+  comp="$(component_for_pkg "$p")"
+  [ -n "$comp" ] || comp="$p/com.unity3d.player.UnityPlayerActivity"
+  say "Launching $(label_for_pkg "$p") (user $u)..."
+  am start --user "$u" -n "$comp" >/dev/null 2>&1 || cmd activity start-activity --user "$u" -n "$comp" >/dev/null 2>&1 || true
+  waited=0
+  while [ "$waited" -lt 30 ]; do
+    sleep 1
+    waited=$((waited + 1))
+    scan_unity_procs
+    line="$(proc_line_for_pkg "$p")"
+    if [ -n "$line" ]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+  done
+  return 1
+}
+
+nap() {
+  sleep 0.2 2>/dev/null || sleep 1
+}
+
+detach_frida() {
+  fp="$1"
+  if kill -0 "$fp" 2>/dev/null; then
+    kill "$fp" 2>/dev/null || true
+    k=0
+    while kill -0 "$fp" 2>/dev/null && [ "$k" -lt 20 ]; do
+      nap
+      k=$((k + 1))
+    done
+    if kill -0 "$fp" 2>/dev/null; then
+      kill -9 "$fp" 2>/dev/null || true
+    fi
+  fi
+  wait "$fp" 2>/dev/null || true
+}
+
+inject_proc() {
+  pid="$1"; pkg="$2"; uid="$3"; user="$4"
+  case "$pkg" in
+    com.jittles.thedayitbegan)
+      warn "TDiB is intentionally blocked by policy."
+      return 1 ;;
+  esac
+  [ -n "$pid" ] && [ -n "$pkg" ] && [ -n "$uid" ] && [ -n "$user" ] || { warn "invalid process info"; return 1; }
+
+  if ! grep -q "libil2cpp.so" "/proc/$pid/maps" 2>/dev/null; then
+    warn "$pkg (pid $pid) is no longer a running Unity IL2CPP process."
+    return 1
+  fi
+  if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
+    say "ME Universal Menu is already loaded in $(label_for_pkg "$pkg") (pid $pid)."
+    say "Close and reopen the game if you want to reload it."
+    return 0
+  fi
+
+  ensure_payload || return 1
+
+  FILES="/data/user/$user/$pkg/files"
+  mkdir -p "$FILES" 2>/dev/null || { warn "could not create $FILES"; return 1; }
+  CTX="$(stat -c %C "$FILES" 2>/dev/null | tr -d '\r\n' || true)"
+  case "$CTX" in
+    u:object_r:*) ;;
+    *) CTX="u:object_r:app_data_file:s0:c$(( (uid % 100000) % 10000 )),c256,c$((512 + user)),c768" ;;
+  esac
+
+  SRC="$DIR/libIIUniversalMenu.so"
+  DST="$FILES/libIIUniversalMenu.so"
+  TMP="$FILES/.libIIUniversalMenu.so.me"
+  rm -f "$TMP" 2>/dev/null || true
+  cp "$SRC" "$TMP" 2>/dev/null || { warn "could not copy library into $FILES"; return 1; }
+  chown "$uid:$uid" "$TMP" 2>/dev/null || true
+  chmod 755 "$TMP" 2>/dev/null || true
+  chcon "$CTX" "$TMP" 2>/dev/null || true
+
+  SRC_MD5="$(md5sum "$SRC" 2>/dev/null | awk '{print $1}')"
+  TMP_MD5="$(md5sum "$TMP" 2>/dev/null | awk '{print $1}')"
+  if [ -z "$SRC_MD5" ] || [ "$SRC_MD5" != "$TMP_MD5" ]; then
+    rm -f "$TMP" 2>/dev/null || true
+    warn "library checksum mismatch after copy"
+    return 1
+  fi
+  mv -f "$TMP" "$DST" 2>/dev/null || { warn "could not move library into place"; return 1; }
+  chown "$uid:$uid" "$FILES" "$DST" 2>/dev/null || true
+  chmod 771 "$FILES" 2>/dev/null || true
+  chmod 755 "$DST" 2>/dev/null || true
+  chcon "$CTX" "$FILES" "$DST" 2>/dev/null || true
+
+  DL_JS="$DIR/.me_dlopen.$$.js"
+  OL_JS="$DIR/.me_onload.$$.js"
+  DL_LOG="$DIR/.me_dlopen.$$.log"
+  OL_LOG="$DIR/.me_onload.$$.log"
+  sed "s|@LIB_PATH@|$DST|g" "$DIR/me_dlopen.js.in" > "$DL_JS" 2>/dev/null || { warn "could not create dlopen loader script"; return 1; }
+  cp "$DIR/me_onload.js.in" "$OL_JS" 2>/dev/null || { warn "could not create onload loader script"; rm -f "$DL_JS" 2>/dev/null || true; return 1; }
+  chmod 600 "$DL_JS" "$OL_JS" 2>/dev/null || true
+
+  : > "$LOG" 2>/dev/null || true
+  say "Deploying to $DST"
+  say "Injecting into $(label_for_pkg "$pkg") ($pkg, pid $pid, user $user)..."
+
+  # Stage 1: short-lived attach calls dlopen(RTLD_NOW), then detach.
+  : > "$DL_LOG" 2>/dev/null || true
+  "$DIR/frida-inject" -p "$pid" -s "$DL_JS" > "$DL_LOG" 2>&1 &
+  FPID=$!
+  S1_OK=0
+  i=0
+  while [ "$i" -lt 15 ]; do
+    if grep -q "ME_DLOPEN_OK" "$DL_LOG" 2>/dev/null; then S1_OK=1; break; fi
+    if grep -q "ME_DLOPEN_ERR" "$DL_LOG" 2>/dev/null; then break; fi
+    if ! kill -0 "$FPID" 2>/dev/null; then break; fi
+    sleep 1
+    i=$((i + 1))
+  done
+  detach_frida "$FPID"
+  cat "$DL_LOG" >> "$LOG" 2>/dev/null || true
+  if [ "$S1_OK" != "1" ]; then
+    warn "dlopen stage failed."
+    cat "$DL_LOG" 2>/dev/null >&2
+    rm -f "$DL_JS" "$OL_JS" "$DL_LOG" "$OL_LOG" 2>/dev/null || true
+    return 1
+  fi
+  # Let the first session fully detach, then verify the target survived.
+  sleep 1
+  if ! kill -0 "$pid" 2>/dev/null || ! grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
+    warn "Target process died or library was unmapped after dlopen."
+    rm -f "$DL_JS" "$OL_JS" "$DL_LOG" "$OL_LOG" 2>/dev/null || true
+    return 1
+  fi
+
+  # Stage 2: fresh attach calls JNI_OnLoad with the existing JavaVM, then detach.
+  : > "$OL_LOG" 2>/dev/null || true
+  "$DIR/frida-inject" -p "$pid" -s "$OL_JS" > "$OL_LOG" 2>&1 &
+  FPID=$!
+  S2_OK=0
+  i=0
+  while [ "$i" -lt 25 ]; do
+    if grep -q "ME_ONLOAD_OK" "$OL_LOG" 2>/dev/null; then S2_OK=1; break; fi
+    if grep -q "ME_ONLOAD_ERR" "$OL_LOG" 2>/dev/null; then break; fi
+    if ! kill -0 "$FPID" 2>/dev/null; then break; fi
+    sleep 1
+    i=$((i + 1))
+  done
+  detach_frida "$FPID"
+  cat "$OL_LOG" >> "$LOG" 2>/dev/null || true
+  rm -f "$DL_JS" "$OL_JS" "$DL_LOG" "$OL_LOG" 2>/dev/null || true
+
+  if [ "$S2_OK" != "1" ]; then
+    warn "JNI_OnLoad stage failed."
+    cat "$LOG" 2>/dev/null >&2
+    return 1
+  fi
+  # Match the desktop injector's post-JNI_OnLoad stability check.
+  sleep 4
+  if kill -0 "$pid" 2>/dev/null; then
+    say "Injected ME Universal Menu into $(label_for_pkg "$pkg") (pid $pid)."
+    say "Go back to the game and press A on the right controller to open the menu."
+    return 0
+  fi
+  warn "Game process exited after JNI_OnLoad. Check logs: sh $SELF logs"
+  return 1
+}
+
+inject_pkg() {
+  pkg="$1"
+  case "$pkg" in
+    com.jittles.thedayitbegan) warn "TDiB is intentionally blocked by policy."; return 1 ;;
+  esac
+  scan_unity_procs
+  line="$(proc_line_for_pkg "$pkg")"
+  if [ -n "$line" ]; then
+    IFS='|' read -r pid p o_uid o_user <<EOF
+$line
+EOF
+    inject_proc "$pid" "$pkg" "$o_uid" "$o_user"
+    return $?
+  fi
+  u="$(find_install_user "$pkg")" || { warn "$pkg is not installed or not running."; return 1; }
+  line="$(launch_and_wait "$pkg" "$u")" || { warn "could not launch $pkg (or it did not map libil2cpp.so within 30s)."; return 1; }
+  IFS='|' read -r pid p o_uid o_user <<EOF
+$line
+EOF
+  inject_proc "$pid" "$pkg" "$o_uid" "$o_user"
+}
+
+inject_alias_or_pkg() {
+  arg="$1"
+  case "$arg" in
+    fearing|gorilla|animal|dumb|kord) inject_pkg "$(known_pkg "$arg")" ;;
+    tdib|thedayitbegan|com.jittles.thedayitbegan) warn "TDiB is intentionally blocked by policy."; return 1 ;;
+    *.*) inject_pkg "$arg" ;;
+    *) warn "Unknown game/package: $arg"; return 1 ;;
+  esac
+}
+
+inject_auto() {
+  scan_unity_procs
+  parse_fg
+  line="$(first_game_fg)"
+  if [ -n "$line" ]; then
+    set -- $line
+    fu="$1"; fp="$2"
+    pline="$(proc_line_for_pkg "$fp")"
+    if [ -n "$pline" ]; then
+      IFS='|' read -r pid pkg uid user <<EOF
+$pline
+EOF
+      inject_proc "$pid" "$pkg" "$uid" "$user"
+      return $?
+    fi
+  fi
+
+  cnt="$(proc_count)"
+  if [ "$cnt" = "0" ]; then
+    warn "No running 64-bit Unity IL2CPP game found. Open a game first, or pick a game from the menu to launch it."
+    return 1
+  fi
+  if [ "$cnt" = "1" ]; then
+    line="$(printf '%s' "$UP_LIST" | awk 'NF>0 { print; exit }')"
+    IFS='|' read -r pid pkg uid user <<EOF
+$line
+EOF
+    inject_proc "$pid" "$pkg" "$uid" "$user"
+    return $?
+  fi
+
+  say "Multiple Unity games are running. Choose one:"
+  n=0
+  printf '%s' "$UP_LIST" | while IFS='|' read -r pid pkg uid user; do
+    [ -n "${pkg:-}" ] || continue
+    n=$((n + 1))
+    printf '  %2d  %s  (%s, pid %s, user %s)\n' "$n" "$(label_for_pkg "$pkg")" "$pkg" "$pid" "$user"
+  done
+  printf 'Select number: '
+  IFS= read -r pick || return 1
+  case "$pick" in
+    ''|*[!0-9]*) warn "Invalid selection."; return 1 ;;
+  esac
+  line="$(printf '%s' "$UP_LIST" | awk -F'|' -v want="$pick" 'NF>0 { n++; if (n==want) { print; exit } }')"
+  [ -n "$line" ] || { warn "Invalid selection."; return 1; }
+  IFS='|' read -r pid pkg uid user <<EOF
+$line
+EOF
+  inject_proc "$pid" "$pkg" "$uid" "$user"
+}
+
+show_logs() {
+  say "Last injector run log ($LOG):"
+  if [ -s "$LOG" ]; then cat "$LOG"; else echo "  (empty)"; fi
+  echo
+  say "Recent UniversalMenu logcat lines:"
+  logcat -d -t 400 2>/dev/null | grep -i -E 'UniversalMenu|IIUniversalMenu|ME universal' | tail -n 40 || true
+}
+
+show_status() {
+  scan_unity_procs
+  parse_fg
+  echo "  Version       : ME Universal Menu v$VERSION"
+  echo "  Injector      : $SELF"
+  echo "  Payload dir   : $DIR"
+  echo "  Root          : uid $(id -u)"
+  if [ -f "$DIR/frida-inject" ]; then
+    echo "  Frida inject  : $("$DIR/frida-inject" --version 2>/dev/null | head -n 1)"
+  else
+    echo "  Frida inject  : missing"
+  fi
+  fg="$(first_fg)"
+  echo "  Foreground    : ${fg:-not detected}"
+  echo "  Running Unity : $(proc_count)"
+  if [ -n "$UP_LIST" ]; then
+    printf '%s' "$UP_LIST" | while IFS='|' read -r pid pkg uid user; do
+      [ -n "${pkg:-}" ] || continue
+      loaded="not loaded"
+      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then loaded="MENU LOADED"; fi
+      if [ "$pkg" = "com.jittles.thedayitbegan" ]; then loaded="blocked"; fi
+      printf '    %-24s %-42s pid %-7s user %s  [%s]\n' "$(label_for_pkg "$pkg")" "$pkg" "$pid" "$user" "$loaded"
+    done
+  fi
+}
+
+print_menu() {
+  scan_unity_procs
+  parse_fg
+  echo "=============================================================="
+  echo "  ME UNIVERSAL MENU v$VERSION  |  On-Device Arm64 Injector"
+  echo "  Unity IL2CPP only  |  Frida $FRIDA_VERSION  |  no PC needed"
+  echo "=============================================================="
+  fg="$(first_fg)"
+  if [ -n "$fg" ]; then
+    set -- $fg
+    echo "  Foreground : $(label_for_pkg "$2")  ($2, user $1)"
+  else
+    echo "  Foreground : not detected"
+  fi
+  fgline="$(first_game_fg)"
+  if [ -n "$fgline" ]; then
+    set -- $fgline
+    echo "  In-game    : $(label_for_pkg "$2")  ($2, user $1)"
+    echo "               Press 'a' to inject this game now."
+  else
+    echo "  In-game    : no foreground Unity game detected"
+  fi
+  echo
+  echo "  KNOWN GAMES"
+  n=0
+  for key in fearing gorilla animal dumb kord; do
+    n=$((n + 1))
+    kp="$(known_pkg "$key")"
+    kl="$(known_label "$key")"
+    line="$(proc_line_for_pkg "$kp")"
+    if [ -n "$line" ]; then
+      IFS='|' read -r pid p uid user <<EOF
+$line
+EOF
+      tag="running  pid $pid  user $user"
+      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
+        tag="$tag  [MENU LOADED]"
+      fi
+    else
+      u="$(find_install_user "$kp" 2>/dev/null || true)"
+      if [ -n "$u" ]; then tag="not running  (installed user $u)"; else tag="not running"; fi
+    fi
+    printf '  %2d  %-20s %-42s %s\n' "$n" "$kl" "$kp" "$tag"
+  done
+  echo
+
+  echo "  OTHER RUNNING UNITY APPS  (auto-detected)"
+  extra=0
+  if [ -n "$UP_LIST" ]; then
+    while IFS='|' read -r pid pkg uid user; do
+      [ -n "${pkg:-}" ] || continue
+      if is_known_pkg "$pkg"; then continue; fi
+      extra=$((extra + 1))
+      idx=$((5 + extra))
+      tag="running  pid $pid  user $user"
+      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then tag="$tag  [MENU LOADED]"; fi
+      printf '  %2d  %-20s %-42s %s\n' "$idx" "$(label_for_pkg "$pkg")" "$pkg" "$tag"
+    done <<EOF
+$UP_LIST
+EOF
+  fi
+  if [ "$extra" = "0" ]; then
+    echo "      (no other Unity apps running)"
+  fi
+  echo
+  echo "  TOOLS"
+  echo "   a  Auto-detect foreground / running Unity game and inject"
+  echo "   p  Inject by package name"
+  echo "   s  Device, game and payload status"
+  echo "   l  Show injector / UniversalMenu logs"
+  echo "   u  Re-download / refresh payload bundle (internet)"
+  echo "   r  Refresh"
+  echo "   0  Exit"
+  echo
+  echo "  WARNING: Use private/offline lobbies. Modding online games can ban your account."
+  echo
+}
+
+interactive_menu() {
+  while :; do
+    print_menu
+    printf '  Select option to inject (or tool): '
+    IFS= read -r choice || { echo; return 0; }
+    echo
+    case "$choice" in
+      ''|0|q|exit)
+        return 0 ;;
+      a|A|auto)
+        inject_auto ;;
+      p|P|package)
+        printf '  Package name: '
+        IFS= read -r pkg || pkg=""
+        if [ -n "$pkg" ]; then inject_alias_or_pkg "$pkg"; fi ;;
+      s|S|status)
+        show_status ;;
+      l|L|logs)
+        show_logs ;;
+      u|U|update)
+        refresh_payload || true ;;
+      r|R|refresh)
+        continue ;;
+      *[!0-9]*)
+        warn "Invalid option: $choice" ;;
+      *)
+        if [ "$choice" -ge 1 ] && [ "$choice" -le 5 ]; then
+          idx="$choice"
+          i=0
+          for key in fearing gorilla animal dumb kord; do
+            i=$((i + 1))
+            if [ "$i" = "$idx" ]; then
+              inject_pkg "$(known_pkg "$key")"
+              break
+            fi
+          done
+        else
+          # Extra running Unity app by its menu number (6 + extra index - 1).
+          scan_unity_procs
+          found_line="$(printf '%s' "$UP_LIST" | awk -F'|' -v want="$choice" -v known="com.TH3GangGames.FearingGorillaVR,com.AnotherAxiom.GorillaTag,woosterGames.animalCompany,com.UniversalProductions.Gameoftheyear,com.pangames.kord" '
+            BEGIN { n=5; split(known, k, ","); for (i in k) km[k[i]]=1 }
+            NF>0 { if ($2 in km) continue; n++; if (n==want) { print; exit } }')"
+          if [ -n "$found_line" ]; then
+            IFS='|' read -r pid pkg uid user <<EOF
+$found_line
+EOF
+            inject_proc "$pid" "$pkg" "$uid" "$user"
+          else
+            warn "Invalid option: $choice"
+          fi
+        fi ;;
+    esac
+    echo
+    printf '  Press Enter to return to the menu...'
+    IFS= read -r _pause || true
+  done
+}
+
+usage() {
+  echo "ME Universal Menu v$VERSION - on-device arm64 injector"
+  echo
+  echo "Usage:"
+  echo "  sh $SELF                 Interactive menu (detect + choose to inject)"
+  echo "  sh $SELF auto            Auto-inject foreground / only running Unity game"
+  echo "  sh $SELF current         Inject the foreground Unity game"
+  echo "  sh $SELF <game|package>  Inject that game (launches it if needed)"
+  echo "  sh $SELF status          Show status"
+  echo "  sh $SELF logs            Show recent logs"
+  echo "  sh $SELF refresh         Re-download payload bundle (GitHub)"
+  echo
+  echo "Aliases: fearing, gorilla, animal, dumb, kord"
+  echo "Any other 64-bit Unity IL2CPP package can be given as a package name."
+}
+
+case "${1:-}" in
+  ''|menu|ui)
+    ensure_payload || exit 1
+    interactive_menu ;;
+  help|-h|--help)
+    usage ;;
+  version|-v|--version)
+    echo "ME Universal Menu on-device injector v$VERSION (Frida $FRIDA_VERSION)" ;;
+  status|st)
+    ensure_payload || exit 1
+    show_status ;;
+  logs|log)
+    show_logs ;;
+  refresh|update)
+    refresh_payload || exit 1 ;;
+  auto|a)
+    ensure_payload || exit 1
+    inject_auto ;;
+  current|fg|foreground)
+    ensure_payload || exit 1
+    inject_auto ;;
+  *)
+    ensure_payload || exit 1
+    inject_alias_or_pkg "$1" ;;
+esac

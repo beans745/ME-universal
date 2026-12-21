@@ -1,0 +1,50 @@
+(function () {
+  // Stage 2: fresh Frida attach calls JNI_OnLoad with the existing JavaVM.
+  function findGlobalExport(name) {
+    if (Module.findGlobalExportByName) return Module.findGlobalExportByName(name);
+    if (Module.findExportByName) return Module.findExportByName(null, name);
+    return null;
+  }
+
+  try {
+    var mod = Process.findModuleByName("libIIUniversalMenu.so");
+    if (!mod) {
+      console.log("ME_ONLOAD_ERR libIIUniversalMenu.so is not mapped");
+      return;
+    }
+
+    var onLoadAddr = mod.findExportByName("JNI_OnLoad");
+    if (!onLoadAddr) {
+      console.log("ME_ONLOAD_ERR JNI_OnLoad export not found");
+      return;
+    }
+
+    var getVMsAddr = findGlobalExport("JNI_GetCreatedJavaVMs");
+    if (!getVMsAddr) {
+      console.log("ME_ONLOAD_ERR JNI_GetCreatedJavaVMs export not found");
+      return;
+    }
+
+    var vmBuf = Memory.alloc(16);
+    vmBuf.writePointer(ptr(0));
+    var vmCount = Memory.alloc(4);
+    vmCount.writeInt(0);
+    var getVMs = new NativeFunction(getVMsAddr, "int", ["pointer", "int", "pointer"]);
+    var r = getVMs(vmBuf, 1, vmCount);
+    var vm = vmBuf.readPointer();
+    if (r !== 0 || vm.isNull()) {
+      console.log("ME_ONLOAD_ERR no JavaVM (r=" + r + ")");
+      return;
+    }
+
+    var onLoad = new NativeFunction(onLoadAddr, "int", ["pointer", "pointer"]);
+    var ret = onLoad(vm, ptr(0));
+    if (ret <= 0) {
+      console.log("ME_ONLOAD_ERR JNI_OnLoad returned " + ret);
+      return;
+    }
+    console.log("ME_ONLOAD_OK ret=" + ret + " vm=" + vm + " base=" + mod.base);
+  } catch (e) {
+    console.log("ME_ONLOAD_ERR " + e + " " + (e.stack || ""));
+  }
+})();

@@ -1,0 +1,42 @@
+(function () {
+  // Stage 1: direct dlopen(RTLD_NOW) from a short-lived Frida attach.
+  // Do NOT use Module.load() on Unity IL2CPP targets (crashes on gum-js-loop).
+  var LIB_PATH = "@LIB_PATH@";
+
+  function findGlobalExport(name) {
+    if (Module.findGlobalExportByName) return Module.findGlobalExportByName(name);
+    if (Module.findExportByName) return Module.findExportByName(null, name);
+    return null;
+  }
+
+  try {
+    var already = Process.findModuleByName("libIIUniversalMenu.so");
+    if (already) {
+      console.log("ME_DLOPEN_OK already base=" + already.base + " size=" + already.size);
+      return;
+    }
+
+    var dlopenAddr = findGlobalExport("dlopen");
+    if (!dlopenAddr) {
+      console.log("ME_DLOPEN_ERR dlopen export not found");
+      return;
+    }
+    var dlopenFn = new NativeFunction(dlopenAddr, "pointer", ["pointer", "int"]);
+    var pathBuf = Memory.allocUtf8String(LIB_PATH);
+    var handle = dlopenFn(pathBuf, 2); // RTLD_NOW
+
+    var mod = Process.findModuleByName("libIIUniversalMenu.so");
+    if (!mod) mod = Process.findModuleByName("libIIUniversalMenu.so");
+    if (handle.isNull() && !mod) {
+      console.log("ME_DLOPEN_ERR dlopen returned NULL");
+      return;
+    }
+    if (!mod) {
+      console.log("ME_DLOPEN_ERR module not found in maps after dlopen");
+      return;
+    }
+    console.log("ME_DLOPEN_OK base=" + mod.base + " size=" + mod.size);
+  } catch (e) {
+    console.log("ME_DLOPEN_ERR " + e + " " + (e.stack || ""));
+  }
+})();
