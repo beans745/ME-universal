@@ -7,6 +7,9 @@ VERSION="4.1.5"
 FRIDA_VERSION="17.32.1"
 LIB_MD5="2991aeb1db665ff5b2d69c851775ce5a"
 FRIDA_MD5="d48664aa59adc43180f8b47262ec624d"
+LIB_SIZE=13432000
+FRIDA_SIZE=85804960
+PAYLOAD_MARK="$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || echo /data/local/tmp/me)"
@@ -76,13 +79,21 @@ is_system_pkg() {
 
 payload_present() {
   [ -f "$DIR/frida-inject" ] && [ -f "$DIR/libIIUniversalMenu.so" ] && \
-    [ -f "$DIR/me_dlopen.js.in" ] && [ -f "$DIR/me_onload.js.in" ]
+    [ -f "$DIR/me_dlopen.js.in" ] && [ -f "$DIR/me_onload.js.in" ] && \
+    [ "$(stat -c %s "$DIR/frida-inject" 2>/dev/null || true)" = "$FRIDA_SIZE" ] && \
+    [ "$(stat -c %s "$DIR/libIIUniversalMenu.so" 2>/dev/null || true)" = "$LIB_SIZE" ]
 }
 
-payload_ok() {
+payload_verified() {
+  payload_present || return 1
+  [ "$(cat "$DIR/.payload.ok" 2>/dev/null)" = "$PAYLOAD_MARK" ]
+}
+
+verify_payload_deep() {
   payload_present || return 1
   [ "$(md5sum "$DIR/libIIUniversalMenu.so" 2>/dev/null | awk '{print $1}')" = "$LIB_MD5" ] || return 1
   [ "$(md5sum "$DIR/frida-inject" 2>/dev/null | awk '{print $1}')" = "$FRIDA_MD5" ] || return 1
+  printf '%s' "$PAYLOAD_MARK" > "$DIR/.payload.ok" 2>/dev/null || true
   return 0
 }
 
@@ -135,8 +146,13 @@ fetch_bundle() {
 }
 
 ensure_payload() {
-  if payload_ok; then
+  if payload_verified; then
     chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
+    return 0
+  fi
+  if payload_present && verify_payload_deep; then
+    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
+    chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
     return 0
   fi
 
@@ -144,23 +160,26 @@ ensure_payload() {
     say "Extracting payload bundle..."
     extract_bundle || true
   fi
-
-  if ! payload_ok; then
-    if fetch_bundle; then
-      say "Extracting payload bundle..."
-      extract_bundle || true
-    fi
+  if verify_payload_deep; then
+    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
+    chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
+    return 0
   fi
 
-  if ! payload_ok; then
-    die "payload missing or corrupt in $DIR (need frida-inject, libIIUniversalMenu.so, me_dlopen.js.in, me_onload.js.in). Check the Quest's internet connection and re-run the bootstrap command."
+  if fetch_bundle; then
+    say "Extracting payload bundle..."
+    extract_bundle || true
   fi
-  chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
-  chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
+  if verify_payload_deep; then
+    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
+    chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
+    return 0
+  fi
+  die "payload missing or corrupt in $DIR (need frida-inject, libIIUniversalMenu.so, me_dlopen.js.in, me_onload.js.in). Check the Quest's internet connection and re-run the bootstrap command."
 }
 
 refresh_payload() {
-  if fetch_bundle && extract_bundle && payload_ok; then
+  if fetch_bundle && extract_bundle && verify_payload_deep; then
     chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
     chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
     say "Payload refreshed."
@@ -526,7 +545,12 @@ show_status() {
     echo "  Frida inject  : missing"
   fi
   fg="$(first_fg)"
-  echo "  Foreground    : ${fg:-not detected}"
+  if [ -n "$fg" ]; then
+    set -- $fg
+    echo "  Foreground    : $(label_for_pkg "$2")  ($2, user $1)"
+  else
+    echo "  Foreground    : not detected"
+  fi
   echo "  Running Unity : $(proc_count)"
   if [ -n "$UP_LIST" ]; then
     printf '%s' "$UP_LIST" | while IFS='|' read -r pid pkg uid user; do
