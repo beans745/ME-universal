@@ -1,5 +1,6 @@
 ﻿#include "UniversalMenu.hpp"
 #include "Soundboard.hpp"
+#include "Emotes.hpp"
 #include <cstdio>
 
 namespace UM {
@@ -100,6 +101,7 @@ void Menu::Start() {
     BuildMods();
     ApplyBuiltinDescriptions();
     SB::Init();
+    EM::Init(*this);
     InstallHooks();
     initialized = true;
     Log("initialized: game=%s cats=%zu mods=%d ui=%d tm=%d image=%d xr=%d input=%d",
@@ -201,6 +203,7 @@ void Menu::Tick() {
     if (open) HandleMenuPointer();
     else {
         UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        EM::HandleWheelInput(*this);
         if (input.clickEdge) HandleWorldClick();
     }
 
@@ -1300,6 +1303,7 @@ void Menu::ResetAllMods() {
     // cycle reset below cannot restart mic playback on the first file.
     if (ddOpenSlot >= 0) CloseDropdown(false);
     SB::Reset();
+    EM::Reset(*this);
     for (auto& c : cats) {
         for (auto& m : c.mods) {
             if (m.type == ModType::Toggle && m.enabled) {
@@ -1612,6 +1616,7 @@ void Menu::ModsTick(float d, float rd) {
     } else {
         hasLastPos = false;
     }
+    EM::Tick(*this, realDt);
 }
 
 } // namespace UM

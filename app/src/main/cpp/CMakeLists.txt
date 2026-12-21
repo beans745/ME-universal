@@ -98,6 +98,7 @@ add_library(IIUniversalMenu
         Include/UniversalMenuGuns.cpp
         Include/UniversalMenuUI.cpp
         Include/UniversalMenuHooks.cpp
+        Include/Emotes.cpp
         Include/Soundboard.cpp
         Include/stb_vorbis.c
         Include/sam/sam.c

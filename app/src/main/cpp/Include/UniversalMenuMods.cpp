@@ -111,6 +111,9 @@ void Menu::AssignGroups() {
                                                            "fun_ballshower", "fun_hoop", "fun_torus",
                                                            "fun_clearspawned", "funscale"})) g = "Spawner";
                 else if (has(id, {"randomtp", "randomlaunch", "skyhigh"})) g = "Teleport";
+                else if (starts(id, "emote_wheel") || has(id, {"emote_stop", "emote_song_mode",
+                                                               "emote_animspeed", "emote_loop"})) g = "Emote Wheel";
+                else if (starts(id, "emote_")) g = "Emotes";
                 else g = "World FX";
                 break;
             case 9:
@@ -483,10 +486,11 @@ void Menu::BuildMods() {
     BuildHugeMods();
     BuildTrollMods();
     NetSpawnSyncMod();
+    BuildEmoteMods();
     // v4.1.2: upgrade useful multi-option cycles to dropdown selectors (VR popup + web <select>).
     for (const char* id : {"theme", "uistyle", "uianchor", "uitransition", "scale", "dist",
                            "esp_color", "fov", "farclip", "uipack", "sbsound", "sb_custom",
-                           "flymode", "srv_admin_mode"}) {
+                           "flymode", "srv_admin_mode", "emote_song_mode"}) {
         if (auto* m = FindMod(id)) m->dropdown = true;
     }
     AssignGroups();

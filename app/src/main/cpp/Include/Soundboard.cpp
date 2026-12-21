@@ -151,6 +151,11 @@ bool gPreviewPlaying = false;
 bool gPreviewLoop = false;
 std::string gPreviewName;
 
+// Synthetic PCM playback (emote songs): suppress the generic soundboard toasts
+// while starting and remember when the swapped mic audio belongs to an emote.
+bool gQuietNotify = false;
+bool gSyntheticMic = false;
+
 MethodRef gAS_get_clip;
 
 // ---------------------------------------------------------------------------
@@ -2391,16 +2396,16 @@ bool StartMicWithPcm(std::shared_ptr<std::vector<float>> pcm, const std::string&
     void* voice = FindLocalVoice();
     if (!voice) {
         Log("soundboard: local Svyaz.RealtimeAvatarVoice not found (join a lobby)");
-        if (g_menu) g_menu->Notify("Soundboard mic: join a lobby / local voice not found", 2.6f);
+        if (g_menu && !gQuietNotify) g_menu->Notify("Soundboard mic: join a lobby / local voice not found", 2.6f);
         return false;
     }
     if (!MicrophoneActive()) {
         Log("soundboard: Microphone.GetPosition() < 0; refusing mic swap");
-        if (g_menu) g_menu->Notify("Soundboard mic: microphone is not active in this lobby", 2.6f);
+        if (g_menu && !gQuietNotify) g_menu->Notify("Soundboard mic: microphone is not active in this lobby", 2.6f);
         return false;
     }
     if (!EnsureMicResources()) {
-        if (g_menu) g_menu->Notify("Soundboard mic: AudioClip allocation failed", 2.4f);
+        if (g_menu && !gQuietNotify) g_menu->Notify("Soundboard mic: AudioClip allocation failed", 2.4f);
         return false;
     }
 
@@ -2452,7 +2457,7 @@ bool StartMicWithPcm(std::shared_ptr<std::vector<float>> pcm, const std::string&
     gMicPlaying = true;
     Log("soundboard: mic playback start voice=%p clip=%p origClip=%p R=%d unread=%d samples=%zu loop=%d gate=%.1f->-100 bitrate=%d->64000",
         voice, gMicClip, gMicOrigClip, R, gUnread, gMicPcm->size(), loop ? 1 : 0, gOrigGateDb, gOrigBitrateField);
-    if (g_menu) {
+    if (g_menu && !gQuietNotify) {
         g_menu->Notify(std::string(loop ? "Soundboard mic loop: " : "Soundboard mic: ") + name, 2.2f);
     }
     return true;
@@ -2463,7 +2468,7 @@ void StartPreviewClip(const std::shared_ptr<std::vector<float>>& pcm, const std:
     g_menu->InitSoundboard();
     if (!g_menu->sbSource || !IsAlive(g_menu->sbSource)) {
         Log("soundboard: preview AudioSource unavailable");
-        g_menu->Notify("Soundboard preview unavailable", 2.f);
+        if (!gQuietNotify) g_menu->Notify("Soundboard preview unavailable", 2.f);
         return;
     }
     EnsureAudioExtra();
@@ -2514,7 +2519,7 @@ void StartPreviewClip(const std::shared_ptr<std::vector<float>>& pcm, const std:
     }
     if (U::AS_Play.valid()) CallI<void>(U::AS_Play, g_menu->sbSource);
     Log("soundboard: local preview start '%s' samples=%d loop=%d clip=%p", name.c_str(), n, loop ? 1 : 0, clip);
-    g_menu->Notify(std::string("Soundboard preview: ") + name, 2.f);
+    if (!gQuietNotify) g_menu->Notify(std::string("Soundboard preview: ") + name, 2.f);
 }
 
 void StartDecode(int idx, bool loop, int mode) {
@@ -2664,6 +2669,7 @@ void TickMic() {
         Log("soundboard: mic voice destroyed; clearing playback state");
         gMicPlaying = false;
         gMicSwapped = false;
+        gSyntheticMic = false;
         gMicVoice = nullptr;
         gMicPcm.reset();
         gEncObj = nullptr;
@@ -2694,6 +2700,7 @@ void TickMic() {
         gMicPcm.reset();
         gMicExhausted = false;
         gMicLoop = false;
+        gSyntheticMic = false;
         gUnread = 0;
         gEncObj = nullptr;
         gEncTouched = false;
@@ -2721,9 +2728,10 @@ void TickMic() {
     }
 
     if (gMicExhausted && gUnread == 0) {
+        bool synth = gSyntheticMic;
         StopMic(false);
         DisableLoopToggle();
-        if (g_menu) g_menu->Notify("Soundboard mic playback finished", 2.f);
+        if (g_menu && !synth && !gQuietNotify) g_menu->Notify("Soundboard mic playback finished", 2.f);
     }
 }
 
@@ -3243,6 +3251,26 @@ void Tick(float realDt) {
     ProcessWebCommands();
 }
 
+int PlaySyntheticPcm(std::shared_ptr<std::vector<float>> pcm, const std::string& name, bool loop,
+                     bool tryMic, bool tryPreview) {
+    if (!pcm || pcm->empty() || !g_menu) return 0;
+    int result = 0;
+    bool prevQuiet = gQuietNotify;
+    gQuietNotify = true;
+    if (tryPreview) {
+        StartPreviewClip(pcm, name, loop);
+        if (gPreviewPlaying) result |= 2;
+    }
+    if (tryMic) {
+        if (StartMicWithPcm(pcm, name, loop)) {
+            result |= 1;
+            gSyntheticMic = true;
+        }
+    }
+    gQuietNotify = prevQuiet;
+    return result;
+}
+
 void StopMic(bool notify) {
     bool wasPlaying = gMicPlaying || gMicSwapped;
     if (gMicVoice && IsAlive(gMicVoice)) {
@@ -3274,6 +3302,7 @@ void StopMic(bool notify) {
     gMicExhausted = false;
     gMicLoop = false;
     gMicWasLoopToggle = false;
+    gSyntheticMic = false;
     gUnread = 0;
     if (notify && wasPlaying && g_menu) g_menu->Notify("Soundboard mic stopped", 1.6f);
 }

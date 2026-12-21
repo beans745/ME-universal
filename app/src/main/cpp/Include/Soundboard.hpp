@@ -1,6 +1,8 @@
 #pragma once
 
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace UM {
 namespace SB {
@@ -43,6 +45,13 @@ void StopAll();
 bool IsMicPlaying();
 bool IsPreviewPlaying();
 bool IsLoading();
+
+// Synthetic (procedurally generated) PCM playback used by the emote songs.
+// Returns the bitmask of outputs that actually started: 1 = Kord mic routing,
+// 2 = local headset preview. Notifications from the underlying soundboard
+// starters are suppressed so the caller can report one combined toast.
+int PlaySyntheticPcm(std::shared_ptr<std::vector<float>> pcm, const std::string& name, bool loop,
+                     bool tryMic, bool tryPreview);
 
 // Robot voice (SAM text-to-speech)
 // mode: 1 = mic routing, 2 = local preview. QueueTts is safe to call from the

@@ -1,5 +1,6 @@
 ﻿#include "UniversalMenu.hpp"
 #include "Soundboard.hpp"
+#include "Emotes.hpp"
 #include <cstdio>
 
 namespace UM {
@@ -785,7 +786,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.1.3");
+    SetUiTextString(headerSubT, "v4.1.4");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(descTitleT, "WELCOME");
     SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
@@ -825,6 +826,7 @@ void Menu::CreateUI() {
 }
 
 void Menu::DestroyUI() {
+    EM::DestroyWheel(*this);
     if (uiRoot && IsAlive(uiRoot)) Destroy(uiRoot);
     uiRoot = nullptr;
     uiCanvas = nullptr;
@@ -1072,7 +1074,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.1.3";
+    sub += "v4.1.4";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");
@@ -1872,6 +1874,7 @@ void Menu::RefreshColors(bool force) {
             }
         }
     }
+    EM::RefreshWheelColors(*this, force);
 }
 
 int Menu::HitTestUI(float px, float py) const {

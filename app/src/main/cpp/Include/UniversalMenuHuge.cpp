@@ -1617,7 +1617,7 @@ static void HStaticStatusSummary() {
     void* rr = HInvokeGet(FindMethod(HPhotonClass(), "get_CloudRegion", {}, false), nullptr, nullptr, &rok);
     if (rok && rr) region = ReadStringRaw(rr);
     if (region.empty()) region = "?";
-    std::string s = "ME v4.1.3 | mods=" + std::to_string(HCountMods(m)) +
+    std::string s = "ME v4.1.4 | mods=" + std::to_string(HCountMods(m)) +
                     " | room=" + (inRoom ? "yes" : "no") + (master ? "*" : "") +
                     " | players=" + players + " | region=" + region +
                     " | admin=" + (m->netAdminOn ? "on" : "off") +
@@ -3197,11 +3197,11 @@ void Menu::BuildHugeMods() {
                " mods | 30 themes | 11 styles | 16 UI SFX | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
         "Shows the v4.0 huge-update summary with the live mod count, theme/style/UI SFX totals and the always-on web GUI note.");
-    AddMod(0, "m_about41", "About ME universal v4.1.3", ModType::Action, nullptr, [this]() {
-        Notify("ME universal v4.1.3 | " + std::to_string(HCountMods(this)) +
-               " mods | 13 tabs incl. Trolling | bigger top tabs | pool-aware net spawn | Home/Back | always-on Web GUI", 5.f);
+    AddMod(0, "m_about41", "About ME universal v4.1.4", ModType::Action, nullptr, [this]() {
+        Notify("ME universal v4.1.4 | " + std::to_string(HCountMods(this)) +
+               " mods | 64 emotes + Fortnite-style Emote Wheel | mic songs | 13 tabs | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
-        "Shows the v4.1.3 summary with the live mod count, the Trolling tab (category 13), the larger high-contrast top sub-tab strip (with toasts drawn above it), dropdown selectors with the VR option-list popup and web GUI selects, Net Spawn Target selection from real prefab-pool keys with canonical scene-name fallback and clear success/failure messages, and Home/Back navigation.");
+        "Shows the v4.1.4 summary with the live mod count, the 64 emotes plus the toggleable Fortnite-style world-space Emote Wheel (8 pages x 8 slots), emote songs played through the local voice mic and headset preview, the 13 tabs incl. Trolling, bigger top tabs, dropdown selectors, Net Spawn Target pool keys and Home/Back navigation.");
 
     // ======================= MOVEMENT (1) =======================
     addBump(1, "mv_fly_plus", "Fly Speed +", "flyspeed", +1, 1,

@@ -1146,6 +1146,7 @@ public:
     void SetSliderValue(Mod& m, float v, bool notifyChange = false);
     Mod* FindMod(const char* id);
     void BuildMods();
+    void BuildEmoteMods();
     void BuildUniversalExtras();
     void BuildMainMods();
     void BuildMovementMods();

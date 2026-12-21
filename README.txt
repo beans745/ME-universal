@@ -244,6 +244,61 @@ ME universal v4.1.3 "Bigger top tabs + pool-aware net prefab spawner"
   - Mod counts and IDs are unchanged (916 union / 782 on The Day It Began,
     37 Trolling mods); header subtitle reads v4.1.3.
 
+ME universal v4.1.4 "Fortnite-style emote wheel + 64 synced emote songs"
+-----------------------------------------------------------------------
+  - New Fun-tab groups "Emote Wheel" and "Emotes" (72 new mods: 8 wheel /
+    control mods + 64 emote actions):
+      * "Emote Wheel (Fortnite-style)" toggle shows a world-space radial
+        wheel in front of the camera while the menu is closed. 8 emotes
+        per page on an 8-page wheel (64 emotes total), styled with the
+        active theme's colours and rounded corners. Point at a slot and
+        pull Trigger to play that emote and its song; "<" / ">" flip
+        pages, RANDOM plays any of the 64, the centre hub stops the
+        current emote (or starts a random one when idle), and X hides
+        the wheel without stopping the emote. The wheel follows the
+        headset camera and hides whenever the main menu is open or
+        closing.
+      * Wheel controls also available as normal mods: Previous Page,
+        Next Page, Random Emote, Stop Current Emote, Emote Song Output
+        (dropdown: Local + Mic / Local Only / Mute Songs), Emote
+        Animation Speed (0.5x-2.0x slider) and Loop Current Emote.
+      * 64 emotes including Billy Bounce, Floss, Dab, Orange Justice,
+        Take the L, Best Mates, Electro Shuffle, Fresh, Reanimated,
+        Ride the Pony, Default Dance, Hype, Llama Bell, Scenario,
+        Rollie, Windmill, Robot, Breakdown, Star Power, Glitter,
+        Groove Jam, Slide Step, T-Pose, Salute, Clap, Wave, Cheer,
+        Disco, Twist, Pop Lock, Freeze, Bow, Cross Step, Wind Up,
+        Heart Hands, Push It, Twirl, Roof Raiser, Wiggle, Mannequin,
+        Shimmy Pop, Bounce Pump, Slow Sway, Victory Pose, Running Man,
+        Parade Wave, Arm Cross, Windmill Spin, Robo Box, Robot Glide,
+        Spotlight, Rope Twirl, Heart Pop, Twin Push, Cheer Jump,
+        Dab Switch, Jazz Hands, Disco Point, Floss Party, Bounce Bass,
+        Salute Spin, Freeze Frame, Grand Bow and Final Groove. Every
+        emote is an "Emote: <name>" action mod with its own pose routine
+        and its own song.
+  - Original procedural chiptune songs (no bundled audio files, nothing
+    sampled or transcribed from existing music): 16 kHz mono float PCM
+    generated on demand with square/triangle/saw leads, bass, arpeggios
+    and kick/noise drums, matched to each emote's tempo and duration.
+    Only the 8 most recently used songs stay cached (~5 MB total), so
+    the portable folder and APK stay small.
+  - Emote songs play through your microphone by default: "Local + Mic"
+    starts the headset preview and routes the same synthetic PCM through
+    the local Svyaz voice microphone (existing soundboard mic-swap path,
+    Opus 64 kbps) so other players hear the song while the emote happens;
+    both outputs stop when the emote ends (or loop with Loop Current
+    Emote). If the mic path is unavailable (not in a lobby / mic not
+    active) the song still plays locally and the toast reports it.
+    "Local Only" skips the mic; "Mute Songs" animates silently.
+  - Emotes animate the local avatar rig where present (Kord avatar
+    head/hands, Gorilla Tag VRMap override targets, Fearing Gorilla
+    IKRigger override targets, or generic head/hand transforms),
+    adding root-relative limb offsets on top of live player movement and
+    restoring the saved local position/rotation/scale on stop, reset,
+    rig loss or scene change.
+  - Mod counts: 988 union / 854 on The Day It Began (72 new); header
+    subtitle reads v4.1.4.
+
 What is in this folder
 ----------------------
   ConnectHeadset.bat       Windows auto-connect launcher (USB or Wi-Fi).
