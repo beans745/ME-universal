@@ -48,6 +48,10 @@ struct Mod {
     std::string desc; // appended so legacy field offsets stay valid; shown in the UI description bar
     std::function<std::string()> dynValue;
     std::string group; // sub-tab group assigned by AssignGroups(); appended to keep legacy offsets valid
+    // v4.1.2: Cycle mods with dropdown=true render as a list picker (VR popup + web <select>)
+    // instead of click-to-cycle. Keeps type == ModType::Cycle so reset/active/helper logic works.
+    bool dropdown = false;
+    bool IsDropdown() const { return type == ModType::Cycle && dropdown; }
 };
 
 struct Category { std::string name; std::vector<Mod> mods; };
@@ -1176,6 +1180,8 @@ public:
     void ResetNetPrefabScanner();
     void NetSpawnRefreshList();
     void NetSpawnCycleTarget(int dir);
+    void NetSpawnSelectTarget(int idx);
+    void NetSpawnSyncMod();
     void NetSpawnAt(int where, int kind);
     void NetSpawnClear();
     std::string NetSpawnTargetName() const;
@@ -1443,6 +1449,24 @@ public:
     void PushNavHistory();
     void NavHome();
     void NavBack();
+
+    // ---- v4.1.2 reusable dropdown selector popup (appended to preserve offsets)
+    static constexpr int DD_SLOTS = 7; // visible option rows in the popup
+    int ddOpenSlot = -1;               // row slot (100+i) whose dropdown is open, -1 = closed
+    int ddHoverOpt = -1;               // absolute option index hovered, -1 = none
+    int ddScroll = 0;                  // first visible option index
+    UiImage ddPanelBg, ddTitleBg, ddScrollTrack, ddScrollThumb;
+    UiText ddTitleT, ddHintT;
+    UiImage ddOptBg[DD_SLOTS], ddOptAccent[DD_SLOTS];
+    UiText ddOptT[DD_SLOTS];
+    bool DropdownOpen() const { return ddOpenSlot >= 0; }
+    const Mod* DropdownMod() const;
+    Mod* DropdownMod();
+    void OpenDropdown(int slot);
+    void CloseDropdown(bool sound = false);
+    void ClampDropdownScroll();
+    void SelectDropdownOption(int absIdx);
+    void ScrollDropdown(int delta);
 };
 
 extern Menu* g_menu;

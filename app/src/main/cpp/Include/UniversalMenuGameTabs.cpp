@@ -40,11 +40,14 @@ static void* RtInvokeGet(const MethodRef& m, void* self, void** params, bool* ok
     return exc ? nullptr : r;
 }
 
+// IL2CPP runtime_invoke ABI note: reference-type args (string, arrays, class
+// instances) are passed as the raw object pointer; value-type args (int, byte,
+// bool, structs) are passed as a pointer to the value.
 static bool RtStaticStr(const MethodRef& m, const char* s) {
     if (!m.valid()) return false;
     void* a = NewStringRaw(s ? s : "");
     if (!a) return false;
-    void* params[1] = {&a};
+    void* params[1] = {a};
     return RtInvokeOk(m, nullptr, params);
 }
 
@@ -52,7 +55,7 @@ static bool RtInstanceStr(const MethodRef& m, void* self, const char* s) {
     if (!m.valid() || !self) return false;
     void* a = NewStringRaw(s ? s : "");
     if (!a) return false;
-    void* params[1] = {&a};
+    void* params[1] = {a};
     return RtInvokeOk(m, self, params);
 }
 
@@ -61,7 +64,7 @@ static bool RtInstanceStrInt(const MethodRef& m, void* self, const char* s, int 
     void* a = NewStringRaw(s ? s : "");
     if (!a) return false;
     int iv = v;
-    void* params[2] = {&a, &iv};
+    void* params[2] = {a, &iv};
     return RtInvokeOk(m, self, params);
 }
 
@@ -82,8 +85,7 @@ void Menu::NetSetMaster() {
     void* lp = RtInvokeGet(mLocal, nullptr, nullptr);
     bool ok = false;
     if (lp && mSet.valid()) {
-        void* a = lp;
-        void* params[1] = {&a};
+        void* params[1] = {lp};
         ok = RtInvokeOk(mSet, nullptr, params);
     }
     Notify(ok ? "Master client: requested" : "Set Master failed", 2.f);
@@ -105,12 +107,10 @@ void Menu::NetKickAll() {
     for (void* p : others) {
         if (!p) continue;
         if (lp && mSet.valid()) {
-            void* a = lp;
-            void* pa[1] = {&a};
+            void* pa[1] = {lp};
             RtInvokeOk(mSet, nullptr, pa);
         }
-        void* a = p;
-        void* pa[1] = {&a};
+        void* pa[1] = {p};
         if (RtInvokeOk(mClose, nullptr, pa)) n++;
     }
     char b[96];
@@ -137,12 +137,10 @@ void Menu::NetLagAll() {
         for (void* p : others) {
             if (!p) continue;
             if (lp && mSet.valid()) {
-                void* a = lp;
-                void* pa[1] = {&a};
+                void* pa[1] = {lp};
                 RtInvokeOk(mSet, nullptr, pa);
             }
-            void* a = p;
-            void* pa[1] = {&a};
+            void* pa[1] = {p};
             if (RtInvokeOk(mDestroy, nullptr, pa)) sent++;
         }
     }

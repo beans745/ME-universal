@@ -571,7 +571,7 @@ footer{color:#6e7f99;font-size:12px;text-align:center;margin-top:22px}
 .mmod-desc{color:var(--dim);font-size:12.5px;line-height:1.45;margin-top:7px}
 .mmod-ctl{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-top:10px}
 .mbadge{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;padding:4px 8px;border-radius:999px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
-.mbadge.toggle{color:#8fd8ff}.mbadge.action{color:#ffd58a}.mbadge.cycle{color:#c9b4ff}.mbadge.slider{color:#8ef0c0}
+.mbadge.toggle{color:#8fd8ff}.mbadge.action{color:#ffd58a}.mbadge.cycle{color:#c9b4ff}.mbadge.slider{color:#8ef0c0}.mbadge.dropdown{color:#9fe8ff}
 .mbadge.danger{color:#ff9aa8;border-color:#7d2e40}
 .mval{font-weight:700;font-size:13px;background:#0b1220;border:1px solid var(--line);border-radius:8px;padding:6px 9px;min-width:64px;text-align:center}
 .minput{width:96px;background:#0b1220;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:8px 9px;font-size:13px}
@@ -1132,14 +1132,17 @@ function mmRender() {
       ctl = '<button type="button" class="' + (m.enabled ? 'good' : '') + '" data-mact="toggle" data-id="' + idAttr + '">' + (m.enabled ? 'ON - click to turn OFF' : 'OFF - click to turn ON') + '</button>';
     } else if (m.type === 'action') {
       ctl = '<button type="button" class="primary" data-mact="press" data-id="' + idAttr + '">Run</button>';
-    } else if (m.type === 'cycle') {
+    } else if (m.type === 'cycle' || m.type === 'dropdown') {
       const vals = m.values || [];
-      ctl = '<button type="button" class="small" data-mact="cycle" data-dir="-1" data-id="' + idAttr + '">&lt; Prev</button>' +
-            '<span class="mval">' + esc(m.value || '-') + '</span>' +
-            '<button type="button" class="small" data-mact="cycle" data-dir="1" data-id="' + idAttr + '">Next &gt;</button>';
-      if (vals.length > 1) {
-        ctl += '<select data-mact="cycleset" data-id="' + idAttr + '">' +
-          vals.map((v, vi) => '<option value="' + vi + '"' + (vi === m.cycleIndex ? ' selected' : '') + '>' + esc(v) + '</option>').join('') + '</select>';
+      const selHtml = '<select' + (m.type === 'dropdown' ? ' class="mdrop"' : '') + ' data-mact="cycleset" data-id="' + idAttr + '">' +
+        vals.map((v, vi) => '<option value="' + vi + '"' + (vi === m.cycleIndex ? ' selected' : '') + '>' + esc(v) + '</option>').join('') + '</select>';
+      if (m.type === 'dropdown') {
+        ctl = selHtml;
+      } else {
+        ctl = '<button type="button" class="small" data-mact="cycle" data-dir="-1" data-id="' + idAttr + '">&lt; Prev</button>' +
+              '<span class="mval">' + esc(m.value || '-') + '</span>' +
+              '<button type="button" class="small" data-mact="cycle" data-dir="1" data-id="' + idAttr + '">Next &gt;</button>';
+        if (vals.length > 1) ctl += selHtml;
       }
     } else if (m.type === 'slider') {
       const dec = Math.max(0, Math.min(6, Number(m.sliderDecimals) || 0));
@@ -2837,9 +2840,10 @@ std::string BuildMenuSnapshotJson() {
             js += ",\"type\":\"";
             if (mod.type == ModType::Toggle) js += "toggle";
             else if (mod.type == ModType::Action) js += "action";
-            else if (mod.type == ModType::Cycle) js += "cycle";
+            else if (mod.type == ModType::Cycle) js += mod.IsDropdown() ? "dropdown" : "cycle";
             else js += "slider";
-            js += "\",\"enabled\":" + JsonBool(mod.enabled);
+            js += "\",\"dropdown\":" + JsonBool(mod.IsDropdown());
+            js += ",\"enabled\":" + JsonBool(mod.enabled);
             js += ",\"cycleIndex\":" + std::to_string(mod.cycleIndex);
             js += ",\"value\":\"" + JsonEscape(curVal) + "\"";
             js += ",\"values\":[";
@@ -2914,6 +2918,7 @@ void ProcessMenuWebCommand(Menu& M, const std::string& actionRaw, const std::str
             M.PlayUiSound(Menu::SFX_OPEN);
         }
     } else if (action == "close") {
+        if (M.ddOpenSlot >= 0) M.CloseDropdown(false);
         if (M.open) {
             M.open = false;
             M.pendingBind = false;
@@ -2924,6 +2929,7 @@ void ProcessMenuWebCommand(Menu& M, const std::string& actionRaw, const std::str
         M.ResetAllMods();
     } else if (action == "panic") {
         M.ResetAllMods();
+        if (M.ddOpenSlot >= 0) M.CloseDropdown(false);
         M.open = false;
         M.uiDirtyText = true;
     } else if (action == "recenter") {

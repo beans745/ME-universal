@@ -482,6 +482,13 @@ void Menu::BuildMods() {
     BuildUniversalExtras();
     BuildHugeMods();
     BuildTrollMods();
+    NetSpawnSyncMod();
+    // v4.1.2: upgrade useful multi-option cycles to dropdown selectors (VR popup + web <select>).
+    for (const char* id : {"theme", "uistyle", "uianchor", "uitransition", "scale", "dist",
+                           "esp_color", "fov", "farclip", "uipack", "sbsound", "sb_custom",
+                           "flymode", "srv_admin_mode"}) {
+        if (auto* m = FindMod(id)) m->dropdown = true;
+    }
     AssignGroups();
 }
 
@@ -5494,12 +5501,12 @@ void Menu::BuildServerMods() {
         NetPrefabScanNow();
     }, nullptr, {}, false, nullptr,
         "Runs an immediate net prefab scan and writes every active networked prefab's name, view ID, ownership and distance to the UniversalMenu log, with a notification showing the total and nearest prefab. Also refreshes the spawn target list.");
-    if (Mod* tm = AddMod(10, "netspawn_target", "Net Spawn Target", ModType::Action, nullptr, [this]() {
-        NetSpawnCycleTarget(1);
-    }, nullptr, {}, false, nullptr,
-        "Cycles the prefab name used by the Net Spawn actions through the scanned networked prefabs plus common fallback names. Click to advance to the next target; the current target is shown on the row. Rescan after joining a lobby to pick up the prefabs actually present in that game.")) {
-        tm->dynLabel = [this]() { return "Net Spawn Target: " + NetSpawnTargetName(); };
-        tm->dynValue = []() { return std::string("CYCLE"); };
+    if (Mod* tm = AddMod(10, "netspawn_target", "Net Spawn Target", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+        NetSpawnSelectTarget(idx);
+    }, {"Cube"}, false, nullptr,
+        "Dropdown selector for the prefab name used by the Net Spawn actions. Click the row in VR (or pick from the dropdown in the web GUI) to choose from the scanned networked prefabs plus common fallback names; the current target is shown on the row. Use Net Spawn: Rescan Prefabs after joining a private lobby to pick up prefabs actually present in that game.")) {
+        tm->dropdown = true;
+        tm->values = {"Cube", "Sphere", "Player", "Ball", "Grenade", "Platform", "Box", "Rock"};
     }
     AddMod(10, "netspawn_rescan", "Net Spawn: Rescan Prefabs", ModType::Action, nullptr, [this]() {
         NetSpawnRefreshList();

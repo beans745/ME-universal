@@ -51,7 +51,7 @@ Quick start (Windows)
        group its mods (for example "Net Prefabs" under Server); L-Stick
        switches tabs, R-Stick scrolls pages. The Trolling tab (#13) is
        after the game tab, and HOME / BACK buttons sit bottom-left above
-       the status card (see the v4.1.1 section below).
+       the status card (see the version sections below).
      - The Net Prefab scanner and spawner now live in Server > Net Prefabs.
        Spawning is for PRIVATE LOBBIES ONLY (account-ban risk).
   4. Choose "Stop Frida server" in the menu (or run "InjectMenu.bat stop") to
@@ -170,6 +170,41 @@ ME universal v4.1.1 "Trolling + Home/Back + admin crash fix"
   - Trolling network pranks carry the same private-lobby / account-ban
     warning as the Server tab tools.
 
+ME universal v4.1.2 "Dropdown selectors + net spawn ABI fix"
+-----------------------------------------------------------
+  - New reusable dropdown selector:
+      * VR: clicking a dropdown row opens a modal option-list popup over the
+        mod list (7 visible rows, scrollbar when there are more). Point and
+        pull the trigger to choose an option; R-Stick / Up-Down (or
+        PageUp/PageDown) scrolls long lists; click outside the list, press
+        Back/Home, or close the menu to cancel. The selected option is marked
+        with ">" and the row pill always shows the current value.
+      * Web GUI Menu Control: dropdown mods are rendered as a <select> that
+        posts action=set (reusing the existing cycle setter); /api/menu now
+        emits "type":"dropdown" plus "dropdown":true alongside cycleIndex,
+        values and value.
+  - Converted 15 multi-option settings to dropdowns: Net Spawn Target, UI
+    Theme (30 themes), Menu Style (11 styles), Menu Position, Page Transition
+    Style, Menu Scale, Menu Distance, ESP Color Mode, Camera FOV, Far Clip
+    Plane, UI Sound Pack, Soundboard: Select Sound, Soundboard: Custom Sound,
+    Fly Mode and Privilege Mode.
+  - Net Spawn Target is now a proper dropdown backed by the scanned
+    networked prefab names plus the common fallback names. Rescanning or
+    selecting in either VR or the web GUI keeps the list, index and row value
+    in sync.
+  - Fixed the live SIGBUS/SIGSEGV crash in the net prefab spawner
+    (NetSpawnAt / Destroy Spawned): il2cpp_runtime_invoke reference-type
+    arguments must be raw object pointers, not pointers to pointers. The same
+    ABI audit fixed other reference-arg call sites (room/network helpers,
+    Photon custom properties, admin privilege helpers and Hashtable CopyTo).
+    Verified live on The Day It Began: prefab rescan and target selection,
+    aim/front/feet/room/scene spawn attempts and Destroy Spawned now report
+    graceful OK/FAILED notifications instead of crashing; admin ON/OFF stays
+    crash-free. PRIVATE LOBBIES ONLY - spawning and admin tools risk account
+    bans.
+  - Mod counts and IDs are unchanged (916 union / 782 on The Day It Began,
+    37 Trolling mods); header subtitle reads v4.1.2.
+
 What is in this folder
 ----------------------
   ConnectHeadset.bat       Windows auto-connect launcher (USB or Wi-Fi).
@@ -254,12 +289,13 @@ Soundboard web GUI (always on, full menu control)
     play-and-hear (mic + local), loop, gain, robot-voice text-to-speech
     with voice presets and stop controls. Typed robot words work through
     the mic path and mic+local playback, with a local preview fallback.
-  - Menu Control tab: live access to every category, group, toggle, cycle,
-    slider and action, plus theme/style switching, open/close, recenter,
-    reset and panic. Home/Back buttons and the "home"/"back" /api/menu
-    actions jump to Main or step back through navigation history. Changes
-    made in the headset appear in the browser and commands from the browser
-    apply in the headset.
+  - Menu Control tab: live access to every category, group, toggle, cycle
+    or dropdown, slider and action, plus theme/style switching, open/close,
+    recenter, reset and panic. Dropdown mods use a <select> that applies the
+    chosen option immediately. Home/Back buttons and the "home"/"back"
+    /api/menu actions jump to Main or step back through navigation history.
+    Changes made in the headset appear in the browser and commands from the
+    browser apply in the headset.
   - Main endpoints: / (web GUI), /health, /list, /upload, /tts, /tts/stop,
     /stop, /api/menu (GET snapshot, POST commands), plus /api/state, /file,
     /play, /select and /delete used by the page.

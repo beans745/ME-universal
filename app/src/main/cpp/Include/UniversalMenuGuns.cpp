@@ -1842,6 +1842,14 @@ void Menu::FireGunAtAim() {
     }
 }
 
+static std::vector<std::string> NetDefaultSpawnNames() {
+    static const char* kDefaults[] = {"Cube", "Sphere", "Player", "Ball", "Grenade", "Platform", "Box", "Rock"};
+    std::vector<std::string> v;
+    v.reserve(8);
+    for (const char* d : kDefaults) v.emplace_back(d);
+    return v;
+}
+
 static void NetBuildSpawnNamesFromTargets(Menu& menu, bool notify) {
     std::vector<std::string> names;
     names.reserve(32);
@@ -1850,10 +1858,9 @@ static void NetBuildSpawnNamesFromTargets(Menu& menu, bool notify) {
         if (std::find(names.begin(), names.end(), t.name) == names.end()) names.push_back(t.name);
         if (names.size() >= 24) break;
     }
-    static const char* kDefaults[] = {"Cube", "Sphere", "Player", "Ball", "Grenade", "Platform", "Box", "Rock"};
-    for (const char* d : kDefaults) {
+    for (const std::string& d : NetDefaultSpawnNames()) {
         if (names.size() >= 32) break;
-        if (std::find(names.begin(), names.end(), std::string(d)) == names.end()) names.push_back(d);
+        if (std::find(names.begin(), names.end(), d) == names.end()) names.push_back(d);
     }
     std::string cur;
     if (gNetSpawnIdx >= 0 && gNetSpawnIdx < (int) gNetSpawnNames.size()) cur = gNetSpawnNames[gNetSpawnIdx];
@@ -1876,7 +1883,7 @@ static void NetBuildSpawnNamesFromTargets(Menu& menu, bool notify) {
         menu.Notify(b, 3.0f);
         Log("%s", b);
     }
-    menu.uiDirtyText = true;
+    menu.NetSpawnSyncMod();
 }
 
 static void* NetResolvePhotonNetwork() {
@@ -1918,6 +1925,42 @@ void Menu::NetSpawnRefreshList() {
     if (!gNetScanOn) ClearNetPrefabs();
 }
 
+void Menu::NetSpawnSyncMod() {
+    if (gNetSpawnNames.empty()) gNetSpawnNames = NetDefaultSpawnNames();
+    int n = (int) gNetSpawnNames.size();
+    if (n <= 0) return;
+    if (gNetSpawnIdx < 0 || gNetSpawnIdx >= n) gNetSpawnIdx = 0;
+    if (Mod* m = FindMod("netspawn_target")) {
+        m->values = gNetSpawnNames;
+        m->cycleIndex = gNetSpawnIdx;
+        m->dropdown = true;
+    }
+    if (ddOpenSlot >= 0) ClampDropdownScroll();
+    uiDirtyText = true;
+    uiDirtyLayout = true;
+}
+
+void Menu::NetSpawnSelectTarget(int idx) {
+    if (gNetSpawnNames.empty()) {
+        gNetSpawnNames = NetDefaultSpawnNames();
+        gNetSpawnIdx = 0;
+    }
+    int n = (int) gNetSpawnNames.size();
+    if (n <= 0) return;
+    idx %= n;
+    if (idx < 0) idx += n;
+    gNetSpawnIdx = idx;
+    if (Mod* m = FindMod("netspawn_target")) {
+        m->values = gNetSpawnNames;
+        m->cycleIndex = idx;
+    }
+    std::string s = "Net Spawn target: " + NetSpawnTargetName() + " (" + std::to_string(gNetSpawnIdx + 1) + "/" +
+                    std::to_string(n) + ")";
+    Notify(s, 2.2f);
+    Log("%s", s.c_str());
+    uiDirtyText = true;
+}
+
 void Menu::NetSpawnCycleTarget(int dir) {
     if (gNetSpawnNames.empty()) {
         NetSpawnRefreshList();
@@ -1927,6 +1970,10 @@ void Menu::NetSpawnCycleTarget(int dir) {
     if (n <= 0) return;
     if (dir == 0) dir = 1;
     gNetSpawnIdx = ((gNetSpawnIdx + dir) % n + n) % n;
+    if (Mod* m = FindMod("netspawn_target")) {
+        m->values = gNetSpawnNames;
+        m->cycleIndex = gNetSpawnIdx;
+    }
     std::string s = "Net Spawn target: " + NetSpawnTargetName() + " (" + std::to_string(gNetSpawnIdx + 1) + "/" +
                     std::to_string(n) + ")";
     Notify(s, 2.2f);
@@ -1975,11 +2022,14 @@ void Menu::NetSpawnAt(int where, int kind) {
     }
     uint8_t group = 0;
     void* data = nullptr;
-    void* a5[5] = {&str, &pos, &rot, &group, &data};
-    void* a4[4] = {&str, &pos, &rot, &group};
-    void* a3[3] = {&str, &pos, &rot};
-    void* a2[2] = {&str, &pos};
-    void* a1[1] = {&str};
+    // IL2CPP runtime_invoke ABI: reference-type args (string, object[], Hashtable,
+    // GameObject, ...) are passed as the raw object pointer; value-type args
+    // (Vector3, Quaternion, byte, int, ...) are passed as a pointer to the value.
+    void* a5[5] = {str, &pos, &rot, &group, data};
+    void* a4[4] = {str, &pos, &rot, &group};
+    void* a3[3] = {str, &pos, &rot};
+    void* a2[2] = {str, &pos};
+    void* a1[1] = {str};
     void** params = argc == 5 ? a5 : (argc == 4 ? a4 : (argc == 3 ? a3 : (argc == 2 ? a2 : a1)));
     void* exc = nullptr;
     void* ret = api.runtime_invoke(m.info, nullptr, params, &exc);
@@ -2006,8 +2056,7 @@ void Menu::NetSpawnClear() {
     for (void* go : gNetSpawned) {
         if (!go || !IsAlive(go)) continue;
         if (mDestroy.valid() && mDestroy.info && api.runtime_invoke) {
-            void* a = go;
-            void* p[1] = {&a};
+            void* p[1] = {go};
             void* exc = nullptr;
             api.runtime_invoke(mDestroy.info, nullptr, p, &exc);
             if (!exc) n++;

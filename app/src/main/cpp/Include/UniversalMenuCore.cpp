@@ -188,6 +188,7 @@ void Menu::Tick() {
             uiPageSlide = 0.f;
             uiCatPulse = 0.6f;
         }
+        if (!open && ddOpenSlot >= 0) CloseDropdown(false);
         uiOpenTarget = open ? 1.f : 0.f;
         if (!open && wasOpen) uiAnimActive = true;
     }
@@ -1297,6 +1298,7 @@ void Menu::RestoreEngineOverrides() {
 void Menu::ResetAllMods() {
     // Stop custom soundboard/mic/server before resetting mod values so the
     // cycle reset below cannot restart mic playback on the first file.
+    if (ddOpenSlot >= 0) CloseDropdown(false);
     SB::Reset();
     for (auto& c : cats) {
         for (auto& m : c.mods) {

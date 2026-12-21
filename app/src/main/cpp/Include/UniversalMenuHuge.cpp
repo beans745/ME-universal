@@ -171,7 +171,8 @@ static bool HInvokeStr1(const MethodRef& m, void* self, HugePins& pins, const ch
     if (!m.valid() || !m.info || !api.runtime_invoke) return false;
     void* a = pins.str(s ? s : "");
     if (!a) return false;
-    void* p[1] = {&a};
+    // IL2CPP runtime_invoke ABI: reference args are the raw object pointer.
+    void* p[1] = {a};
     return HInvokeOk(m, self, p);
 }
 
@@ -180,7 +181,7 @@ static bool HInvokeStr2(const MethodRef& m, void* self, HugePins& pins, const ch
     void* a = pins.str(s1 ? s1 : "");
     void* b = pins.str(s2 ? s2 : "");
     if (!a || !b) return false;
-    void* p[2] = {&a, &b};
+    void* p[2] = {a, b};
     return HInvokeOk(m, self, p);
 }
 
@@ -190,7 +191,7 @@ static bool HInvokeStr1RetBool(const MethodRef& m, void* self, HugePins& pins, c
     if (!m.valid() || !m.info || !api.runtime_invoke) return false;
     void* a = pins.str(s ? s : "");
     if (!a) return false;
-    void* p[1] = {&a};
+    void* p[1] = {a};
     return HInvokeBoolRet(m, self, p, ret);
 }
 
@@ -441,7 +442,8 @@ static void HHashtableEntries(void* ht, std::vector<std::pair<void*, void*>>& ou
                 if (arr) {
                     GcHandle arrHandle = api.gchandle_new ? api.gchandle_new(arr, true) : 0;
                     int32_t idx = 0;
-                    void* p[2] = {&arr, &idx};
+                    // runtime_invoke ABI: reference args are raw pointers (arr), value args are pointers (&idx).
+                    void* p[2] = {arr, &idx};
                     bool copied = HInvokeOk(mCopy, keys, p);
                     if (copied) {
                         for (int i = 0; i < want; i++) {
@@ -717,9 +719,7 @@ static bool HInvokePlayerSetProps(void* player, void* ht) {
         MethodRef m = FindMethod(cls, "SetCustomProperties",
                                  {TS::Wildcard(), TS::Wildcard(), TS::Wildcard()}, false);
         if (m.valid()) {
-            void* nullA = nullptr;
-            void* nullB = nullptr;
-            void* p[3] = {&ht, &nullA, &nullB};
+            void* p[3] = {ht, nullptr, nullptr};
             bool ret = false;
             if (HInvokeBoolRet(m, player, p, &ret)) return ret;
         }
@@ -727,8 +727,7 @@ static bool HInvokePlayerSetProps(void* player, void* ht) {
     {
         MethodRef m = FindMethod(cls, "SetCustomProperties", {TS::Wildcard(), TS::Wildcard()}, false);
         if (m.valid()) {
-            void* nullA = nullptr;
-            void* p[2] = {&ht, &nullA};
+            void* p[2] = {ht, nullptr};
             bool ret = false;
             if (HInvokeBoolRet(m, player, p, &ret)) return ret;
         }
@@ -736,7 +735,7 @@ static bool HInvokePlayerSetProps(void* player, void* ht) {
     {
         MethodRef m = FindMethod(cls, "SetCustomProperties", {TS::Wildcard()}, false);
         if (m.valid()) {
-            void* p[1] = {&ht};
+            void* p[1] = {ht};
             bool ret = false;
             if (HInvokeBoolRet(m, player, p, &ret)) return ret;
         }
@@ -977,9 +976,7 @@ static bool HInvokeSetCustomProps(void* target, void* ht) {
         MethodRef m = FindMethod(cls, "SetCustomProperties",
                                  {TS::Wildcard(), TS::Wildcard(), TS::Wildcard()}, false);
         if (m.valid()) {
-            void* nullA = nullptr;
-            void* nullB = nullptr;
-            void* p[3] = {&ht, &nullA, &nullB};
+            void* p[3] = {ht, nullptr, nullptr};
             bool ret = false;
             if (HInvokeBoolRet(m, target, p, &ret)) return ret;
         }
@@ -987,8 +984,7 @@ static bool HInvokeSetCustomProps(void* target, void* ht) {
     {
         MethodRef m = FindMethod(cls, "SetCustomProperties", {TS::Wildcard(), TS::Wildcard()}, false);
         if (m.valid()) {
-            void* nullA = nullptr;
-            void* p[2] = {&ht, &nullA};
+            void* p[2] = {ht, nullptr};
             bool ret = false;
             if (HInvokeBoolRet(m, target, p, &ret)) return ret;
         }
@@ -996,7 +992,7 @@ static bool HInvokeSetCustomProps(void* target, void* ht) {
     {
         MethodRef m = FindMethod(cls, "SetCustomProperties", {TS::Wildcard()}, false);
         if (m.valid()) {
-            void* p[1] = {&ht};
+            void* p[1] = {ht};
             bool ret = false;
             if (HInvokeBoolRet(m, target, p, &ret)) return ret;
         }
@@ -1313,8 +1309,7 @@ static bool HAdminRequestMaster() {
     if (!pn || !lp) return false;
     MethodRef m = FindMethod(pn, "SetMasterClient", {TS::Wildcard(0)}, false);
     if (!m.valid()) return false;
-    void* a = lp;
-    void* p[1] = {&a};
+    void* p[1] = {lp};
     bool ret = false;
     if (!HInvokeBoolRet(m, nullptr, p, &ret)) return false;
     return ret;
@@ -1533,7 +1528,9 @@ static bool HugeNetEventEx(int kind, bool notifyUser) {
     memset(sendOpts, 0, sizeof(sendOpts));
     int32_t reliable = 1; // SendOptions.DeliveryMode = Reliable
     memcpy(sendOpts, &reliable, sizeof(reliable));
-    void* p[4] = {&code, &payload, &opts, sendOpts};
+    // RaiseEvent(byte eventCode, object eventContent, RaiseEventOptions options, SendOptions sendOptions):
+    // byte -> &code, hashtable/options refs raw, SendOptions struct -> buffer.
+    void* p[4] = {&code, payload, opts, sendOpts};
     void* exc = nullptr;
     api.runtime_invoke(m.info, nullptr, p, &exc);
     if (exc) {
@@ -1620,7 +1617,7 @@ static void HStaticStatusSummary() {
     void* rr = HInvokeGet(FindMethod(HPhotonClass(), "get_CloudRegion", {}, false), nullptr, nullptr, &rok);
     if (rok && rr) region = ReadStringRaw(rr);
     if (region.empty()) region = "?";
-    std::string s = "ME v4.1.1 | mods=" + std::to_string(HCountMods(m)) +
+    std::string s = "ME v4.1.2 | mods=" + std::to_string(HCountMods(m)) +
                     " | room=" + (inRoom ? "yes" : "no") + (master ? "*" : "") +
                     " | players=" + players + " | region=" + region +
                     " | admin=" + (m->netAdminOn ? "on" : "off") +
@@ -1938,9 +1935,8 @@ static void HTdibDictEntries(void* dict, std::vector<std::pair<std::string, std:
     void* arr = api.array_new(strCls, (size_t) cnt);
     if (!arr) return;
     GcHandle ah = api.gchandle_new ? api.gchandle_new(arr, true) : 0;
-    void* a = arr;
     int32_t zi = 0;
-    void* p[2] = {&a, &zi};
+    void* p[2] = {arr, &zi};
     bool copied = HInvokeOk(mCopy, keys, p);
     if (copied) {
         MethodRef mGet = FindMethod(cls, "get_Item", {TS::Wildcard(0)}, false);
@@ -1948,8 +1944,7 @@ static void HTdibDictEntries(void* dict, std::vector<std::pair<std::string, std:
             void* k = ArrayGet<void*>(arr, (uint32_t) i);
             if (!k) continue;
             std::string ks = ReadStringRaw(k);
-            void* kp = k;
-            void* p1[1] = {&kp};
+            void* p1[1] = {k};
             bool vok = false;
             void* v = HInvokeGet(mGet, dict, p1, &vok);
             std::string vs = (vok && v) ? ReadStringRaw(v) : std::string();
@@ -1983,7 +1978,7 @@ static bool HTdibDictSet(void* dict, const std::string& key, const std::string& 
     void* k = pins.str(key.c_str());
     void* v = pins.str(val.c_str());
     if (!k || !v) return false;
-    void* p[2] = {&k, &v};
+    void* p[2] = {k, v};
     return HInvokeOk(mSet, dict, p);
 }
 
@@ -2085,8 +2080,7 @@ static bool HTdibPushCosmetics(Menu* m, void* dict, const std::vector<std::pair<
         }
     }
     if (dict && mSetAll.valid()) {
-        void* d = dict;
-        void* p[1] = {&d};
+        void* p[1] = {dict};
         if (HInvokeOk(mSetAll, mgr, p)) any = true;
     }
     return any;
@@ -3203,11 +3197,11 @@ void Menu::BuildHugeMods() {
                " mods | 30 themes | 11 styles | 16 UI SFX | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
         "Shows the v4.0 huge-update summary with the live mod count, theme/style/UI SFX totals and the always-on web GUI note.");
-    AddMod(0, "m_about41", "About ME universal v4.1.1", ModType::Action, nullptr, [this]() {
-        Notify("ME universal v4.1.1 | " + std::to_string(HCountMods(this)) +
-               " mods | 13 tabs incl. Trolling | Home/Back | always-on Web GUI | admin giver crash fix", 5.f);
+    AddMod(0, "m_about41", "About ME universal v4.1.2", ModType::Action, nullptr, [this]() {
+        Notify("ME universal v4.1.2 | " + std::to_string(HCountMods(this)) +
+               " mods | 13 tabs incl. Trolling | Dropdown selectors | Home/Back | always-on Web GUI | net spawn fix", 5.f);
     }, nullptr, {}, false, nullptr,
-        "Shows the v4.1.1 summary with the live mod count, the Trolling tab (category 13), the bottom-left Home/Back navigation buttons, the always-on web GUI and the Admin/Owner privilege giver crash fix.");
+        "Shows the v4.1.2 summary with the live mod count, the Trolling tab (category 13), dropdown selectors with the VR option-list popup and web GUI selects, Net Spawn Target selection and the il2cpp_runtime_invoke ABI fix for the net spawner.");
 
     // ======================= MOVEMENT (1) =======================
     addBump(1, "mv_fly_plus", "Fly Speed +", "flyspeed", +1, 1,

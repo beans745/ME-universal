@@ -212,6 +212,14 @@ static Rect DescRect() { return Rect{-284.f, -336.f, 560.f, -228.f}; }
 static Rect ScrollTrackRect() { return Rect{560.f, -160.f, 590.f, 288.f}; }
 static Rect SideInfoRect() { return Rect{-564.f, -374.f, -312.f, -283.f}; }
 
+// ---- v4.1.2 dropdown popup geometry (overlays the mod list area) ----
+static Rect DdPanelRect() { return Rect{-290.f, -172.f, 564.f, 272.f}; }
+static Rect DdOptionRect(int j) {
+    float cy = 196.f - (float) j * 46.f; // j = 0..DD_SLOTS-1
+    return Rect{-268.f, cy - 20.f, 524.f, cy + 20.f};
+}
+static Rect DdTrackRect() { return Rect{537.f, -100.f, 549.f, 216.f}; }
+
 void Menu::ResolveFont() {
     if (uiFont) return;
     if (!cFont) return;
@@ -727,6 +735,26 @@ void Menu::CreateUI() {
     BuildUiText(homeT, "IIUniHome", -503.f, -254.f, 114.f, 32.f, 15, 4, true);
     BuildUiText(backT, "IIUniBack", -373.f, -254.f, 114.f, 32.f, 15, 4, true);
 
+    // Dropdown popup overlay: built AFTER all standard images and texts so UGUI
+    // draws the panel above the mod rows and the option texts above the panel.
+    if (uiUseUGUI) {
+        BuildUiImage(ddPanelBg, "IIUniDdPanel", 137.f, 50.f, 854.f, 444.f);
+        BuildUiImage(ddTitleBg, "IIUniDdTitleBg", 137.f, 248.f, 842.f, 40.f);
+        BuildUiImage(ddScrollTrack, "IIUniDdTrack", 543.f, 58.f, 8.f, 316.f);
+        BuildUiImage(ddScrollThumb, "IIUniDdThumb", 543.f, 216.f, 12.f, 32.f);
+        for (int j = 0; j < DD_SLOTS; j++) {
+            Rect orc = DdOptionRect(j);
+            BuildUiImage(ddOptBg[j], "IIUniDdOptBg", orc.cx(), orc.cy(), orc.w(), orc.h());
+            BuildUiImage(ddOptAccent[j], "IIUniDdOptAccent", orc.x0 + 14.f, orc.cy(), 7.f, orc.h() - 14.f);
+        }
+    }
+    BuildUiText(ddTitleT, "IIUniDdTitleT", 137.f, 248.f, 812.f, 34.f, 18, 3, true);
+    for (int j = 0; j < DD_SLOTS; j++) {
+        Rect orc = DdOptionRect(j);
+        BuildUiText(ddOptT[j], "IIUniDdOptT", orc.x0 + 42.f + (orc.w() - 56.f) * 0.5f, orc.cy(), orc.w() - 56.f, 32.f, 17, 3, false);
+    }
+    BuildUiText(ddHintT, "IIUniDdHint", 137.f, -135.f, 812.f, 24.f, 13, 4, false);
+
     if (uiUseUGUI) {
         auto bestFit = [](UiText& t, int mn, int mx) {
             if (!t.text) return;
@@ -740,13 +768,16 @@ void Menu::CreateUI() {
             bestFit(itemValT[i], 9, 14);
         }
         for (int g = 0; g < MAX_GROUPS; g++) bestFit(grpT[g], 9, 13);
+        bestFit(ddTitleT, 12, 18);
+        bestFit(ddHintT, 9, 13);
+        for (int j = 0; j < DD_SLOTS; j++) bestFit(ddOptT[j], 11, 17);
         if (descT.text && Text_set_horizontalOverflow.valid()) CallI<void>(Text_set_horizontalOverflow, descT.text, 0);
     }
 
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.1.1");
+    SetUiTextString(headerSubT, "v4.1.2");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(descTitleT, "WELCOME");
     SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
@@ -803,6 +834,9 @@ void Menu::DestroyUI() {
     uiToastT = 0.f;
     hoverSlot = -1;
     lastHoverSlot = -2;
+    ddOpenSlot = -1;
+    ddHoverOpt = -1;
+    ddScroll = 0;
     lastUiScale = -1.f;
     lastUiDist = -1.f;
     uiDirtyLayout = true;
@@ -839,6 +873,15 @@ void Menu::DestroyUI() {
     backT = UiText{};
     homeBg = UiImage{};
     backBg = UiImage{};
+    ddPanelBg = UiImage{};
+    ddTitleBg = UiImage{};
+    ddScrollTrack = UiImage{};
+    ddScrollThumb = UiImage{};
+    ddTitleT = UiText{};
+    ddHintT = UiText{};
+    for (int j = 0; j < DD_SLOTS; j++) {
+        ddOptBg[j] = UiImage{}; ddOptAccent[j] = UiImage{}; ddOptT[j] = UiText{};
+    }
     for (int i = 0; i < MAX_CATS; i++) {
         catBg[i] = UiImage{}; catAccent[i] = UiImage{}; catT[i] = UiText{};
         catGlow[i] = UiImage{}; catDot[i] = UiImage{}; catNumT[i] = UiText{};
@@ -888,6 +931,17 @@ void Menu::RefreshLayout() {
     if (page >= pages) page = pages - 1;
     catLastPage[catIndex] = page;
 
+    // Dropdown popup validity: close it if the row no longer holds a dropdown mod.
+    if (ddOpenSlot >= 0) {
+        if (!DropdownMod()) {
+            ddOpenSlot = -1;
+            ddHoverOpt = -1;
+            ddScroll = 0;
+        } else {
+            ClampDropdownScroll();
+        }
+    }
+
     for (int i = 0; i < MAX_CATS; i++) {
         bool vis = i < nCats;
         SetGoActive(catGlow[i].go, vis);
@@ -934,6 +988,26 @@ void Menu::RefreshLayout() {
     if (backBg.go && IsAlive(backBg.go)) SetActive(backBg.go, true);
     if (homeT.go && IsAlive(homeT.go)) SetActive(homeT.go, true);
     if (backT.go && IsAlive(backT.go)) SetActive(backT.go, true);
+
+    // Dropdown popup overlay visibility.
+    {
+        const Mod* ddm = ddOpenSlot >= 0 ? DropdownMod() : nullptr;
+        bool ddOpen = ddm != nullptr;
+        int ddN = ddm ? (int) ddm->values.size() : 0;
+        SetGoActive(ddPanelBg.go, ddOpen);
+        SetGoActive(ddTitleBg.go, ddOpen);
+        SetGoActive(ddTitleT.go, ddOpen);
+        SetGoActive(ddHintT.go, ddOpen);
+        bool ddScrollable = ddOpen && ddN > DD_SLOTS;
+        SetGoActive(ddScrollTrack.go, ddScrollable);
+        SetGoActive(ddScrollThumb.go, ddScrollable);
+        for (int j = 0; j < DD_SLOTS; j++) {
+            bool vis = ddOpen && (ddScroll + j) < ddN;
+            SetGoActive(ddOptBg[j].go, vis);
+            SetGoActive(ddOptAccent[j].go, vis);
+            SetGoActive(ddOptT[j].go, vis);
+        }
+    }
     if (kbUiShown) HideNormalContentForKeyboard();
     ResetAnimatedPositions();
     uiDirtyLayout = false;
@@ -969,7 +1043,7 @@ static std::string ModRowValue(const Mod& m) {
 
 static const char* ModTypeName(const Mod& m) {
     if (m.type == ModType::Toggle) return "TOGGLE";
-    if (m.type == ModType::Cycle) return "CYCLE";
+    if (m.type == ModType::Cycle) return m.IsDropdown() ? "DROPDOWN" : "CYCLE";
     if (m.type == ModType::Slider) return "SLIDER";
     return m.danger ? "DANGEROUS ACTION" : "ACTION";
 }
@@ -990,7 +1064,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.1.1";
+    sub += "v4.1.2";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");
@@ -1014,7 +1088,19 @@ void Menu::RefreshTexts() {
     int nCats = std::min((int) cats.size(), MAX_CATS);
     std::string dtitle, dbody;
     bool descOn = showDescBar;
-    if (hoverSlot >= 0 && hoverSlot < nCats) {
+    if (ddOpenSlot >= 0 && DropdownMod()) {
+        const Mod* dm = DropdownMod();
+        dtitle = std::string("DROPDOWN  /  ") + ModRowLabel(*dm);
+        dbody = "Choose a value from the list. Trigger an option to apply it; R-Stick or Up/Down scrolls long lists. Click outside the list or press Back / Home to cancel.";
+        if (hoverSlot >= 400 && hoverSlot < 400 + DD_SLOTS) {
+            int abs = ddScroll + (hoverSlot - 400);
+            if (abs >= 0 && abs < (int) dm->values.size()) {
+                dtitle = "SELECT  /  " + dm->values[abs];
+                dbody = std::string(abs == dm->cycleIndex ? "Currently selected option. " : "Click to select this option. ") +
+                        "Trigger: confirm  |  R-Stick or Up/Down: scroll  |  Click outside / Back: cancel.";
+            }
+        }
+    } else if (hoverSlot >= 0 && hoverSlot < nCats) {
         dtitle = "CATEGORY  /  " + cats[hoverSlot].name;
         auto gs = GroupNames(hoverSlot);
         dbody = std::to_string((int) cats[hoverSlot].mods.size()) +
@@ -1039,6 +1125,7 @@ void Menu::RefreshTexts() {
             dtitle = std::string(ModTypeName(m)) + "  /  " + ModRowLabel(m);
             dbody = ModDesc(m);
             if (m.type == ModType::Slider) dbody += "  (Click or drag along the bar to adjust.)";
+            if (m.IsDropdown()) dbody += "  (Click the row to open the option list.)";
         }
     } else if (hoverSlot == 200) {
         dtitle = "PREVIOUS PAGE";
@@ -1109,6 +1196,35 @@ void Menu::RefreshTexts() {
     }
     SetUiTextString(pageT, "PAGE " + std::to_string(page + 1) + " / " + std::to_string(pages));
 
+    // ---- dropdown popup overlay text
+    {
+        const Mod* ddm = ddOpenSlot >= 0 ? DropdownMod() : nullptr;
+        if (ddm) {
+            ClampDropdownScroll();
+            int ddN = (int) ddm->values.size();
+            int sel = ddm->cycleIndex;
+            if (sel < 0) sel = 0;
+            if (sel >= ddN) sel = ddN > 0 ? ddN - 1 : 0;
+            SetUiTextString(ddTitleT, "SELECT  /  " + ModRowLabel(*ddm) + "  (" + std::to_string(sel + 1) + " / " +
+                                          std::to_string(ddN) + ")");
+            SetUiTextString(ddHintT, "Trigger: choose an option  |  R-Stick / Up-Down: scroll  |  Click outside: cancel");
+            for (int j = 0; j < DD_SLOTS; j++) {
+                int abs = ddScroll + j;
+                if (abs < ddN) {
+                    std::string s = ddm->values[(size_t) abs];
+                    if (abs == sel) s = "> " + s;
+                    SetUiTextString(ddOptT[j], s);
+                } else {
+                    SetUiTextString(ddOptT[j], std::string());
+                }
+            }
+        } else {
+            SetUiTextString(ddTitleT, std::string());
+            SetUiTextString(ddHintT, std::string());
+            for (int j = 0; j < DD_SLOTS; j++) SetUiTextString(ddOptT[j], std::string());
+        }
+    }
+
     // Scrollbar thumb geometry.
     if (pages > 1) {
         float trackH = kScrollTopY - kScrollBotY;
@@ -1146,6 +1262,100 @@ void Menu::PositionSliderSlot(int i, float rowX, float rowY, float scale) {
     if (void* t = GOTransform(itemTrack[i].go)) SetLocalScale(t, Vector3(scale, scale, 1.f));
     if (void* t = GOTransform(itemFill[i].go)) SetLocalScale(t, Vector3(scale, scale, 1.f));
     if (void* t = GOTransform(itemThumb[i].go)) SetLocalScale(t, Vector3(scale, scale, 1.f));
+}
+
+// ---- v4.1.2 dropdown selector popup helpers ---------------------------------
+const Mod* Menu::DropdownMod() const {
+    if (ddOpenSlot < 100 || ddOpenSlot >= 100 + ITEM_SLOTS || cats.empty()) return nullptr;
+    if (catIndex < 0 || catIndex >= (int) cats.size()) return nullptr;
+    const Mod* m = VisibleModAt(catIndex, page * ITEM_SLOTS + (ddOpenSlot - 100));
+    if (!m || !m->IsDropdown() || m->values.empty()) return nullptr;
+    return m;
+}
+
+Mod* Menu::DropdownMod() {
+    return const_cast<Mod*>(static_cast<const Menu*>(this)->DropdownMod());
+}
+
+void Menu::ClampDropdownScroll() {
+    const Mod* dm = DropdownMod();
+    if (!dm) {
+        ddScroll = 0;
+        return;
+    }
+    int maxScroll = std::max(0, (int) dm->values.size() - DD_SLOTS);
+    if (ddScroll < 0) ddScroll = 0;
+    if (ddScroll > maxScroll) ddScroll = maxScroll;
+}
+
+void Menu::OpenDropdown(int slot) {
+    if (slot < 100 || slot >= 100 + ITEM_SLOTS) return;
+    ddOpenSlot = slot;
+    ddHoverOpt = -1;
+    ddScroll = 0;
+    if (const Mod* dm = DropdownMod()) {
+        int n = (int) dm->values.size();
+        int sel = dm->cycleIndex;
+        if (sel < 0) sel = 0;
+        if (sel >= n) sel = n > 0 ? n - 1 : 0;
+        int maxScroll = std::max(0, n - DD_SLOTS);
+        ddScroll = std::max(0, std::min(maxScroll, sel - DD_SLOTS / 2));
+    }
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    uiAnimActive = true;
+}
+
+void Menu::CloseDropdown(bool sound) {
+    if (ddOpenSlot < 0) return;
+    ddOpenSlot = -1;
+    ddHoverOpt = -1;
+    ddScroll = 0;
+    hoverSlot = -1;
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    if (sound) PlayUiSound(SFX_BACK, 0.8f);
+}
+
+void Menu::ScrollDropdown(int delta) {
+    if (ddOpenSlot < 0) return;
+    const Mod* dm = DropdownMod();
+    if (!dm) return;
+    int maxScroll = std::max(0, (int) dm->values.size() - DD_SLOTS);
+    int ns = ddScroll + delta;
+    if (ns < 0) ns = 0;
+    if (ns > maxScroll) ns = maxScroll;
+    if (ns == ddScroll) return;
+    ddScroll = ns;
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    PlayUiSound(SFX_HOVER, 0.65f);
+}
+
+void Menu::SelectDropdownOption(int absIdx) {
+    Mod* dm = DropdownMod();
+    if (!dm || absIdx < 0 || absIdx >= (int) dm->values.size()) {
+        CloseDropdown(true);
+        return;
+    }
+    std::string id = dm->id;
+    std::string name = dm->label;
+    std::string val = dm->values[(size_t) absIdx];
+    bool changed = dm->cycleIndex != absIdx;
+    dm->cycleIndex = absIdx;
+    ddOpenSlot = -1;
+    ddHoverOpt = -1;
+    ddScroll = 0;
+    if (dm->onCycle) dm->onCycle(absIdx);
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    uiAnimActive = true;
+    PlayUiSound(SFX_CYCLE, 0.9f);
+    Haptic(0.32f, 0.03f);
+    if (changed) Notify(name + ": " + val, 1.9f);
+    else Notify(name + ": " + val + " (already selected)", 1.5f);
+    Log("dropdown: %s = '%s' (idx %d)", id.c_str(), val.c_str(), absIdx);
+    hoverSlot = -1;
 }
 
 void Menu::RefreshColors(bool force) {
@@ -1419,6 +1629,7 @@ void Menu::RefreshColors(bool force) {
         const Mod& m = *mp;
         int ai = MAX_CATS + i;
         float h = uiHoverT[ai], p = uiPressT[ai], fl = uiFlashT[i];
+        if (ddOpenSlot == 100 + i) h = std::max(h, 0.85f);
         bool on = m.type == ModType::Toggle && m.enabled;
         bool isSlider = m.type == ModType::Slider;
         bool cyc = m.type == ModType::Cycle && m.cycleIndex > 0;
@@ -1491,8 +1702,9 @@ void Menu::RefreshColors(bool force) {
         if (m.type == ModType::Toggle) {
             pill = on ? Color(0.055f, 0.285f, 0.205f, 0.94f) : Color(0.055f, 0.070f, 0.13f, 0.78f);
         } else if (m.type == ModType::Cycle) {
-            pill = cyc ? Color(0.13f, 0.20f, 0.50f, 0.92f) : Color(0.070f, 0.090f, 0.175f, 0.78f);
-            if (galaxy && cyc) pill = Color(0.14f, 0.22f, 0.52f, 0.88f);
+            bool strong = cyc || m.IsDropdown();
+            pill = strong ? Color(0.13f, 0.20f, 0.50f, 0.92f) : Color(0.070f, 0.090f, 0.175f, 0.78f);
+            if (galaxy && strong) pill = Color(0.14f, 0.22f, 0.52f, 0.88f);
         } else if (m.type == ModType::Slider) {
             pill = Color(0.095f, 0.125f, 0.32f, 0.88f);
             if (galaxy) pill = Color(0.10f, 0.14f, 0.36f, 0.84f);
@@ -1508,7 +1720,7 @@ void Menu::RefreshColors(bool force) {
         if (m.type == ModType::Toggle) {
             vtc = on ? Color(0.72f, 1.f, 0.86f, 1.f) : Color(0.68f, 0.75f, 0.90f, 1.f);
         } else if (m.type == ModType::Cycle) {
-            vtc = cyc ? Color(0.88f, 0.94f, 1.f, 1.f) : Color(0.74f, 0.80f, 0.94f, 1.f);
+            vtc = (cyc || m.IsDropdown()) ? Color(0.88f, 0.94f, 1.f, 1.f) : Color(0.74f, 0.80f, 0.94f, 1.f);
         } else if (m.type == ModType::Slider) {
             vtc = Color(0.84f, 0.95f, 1.f, 1.f);
         } else {
@@ -1577,9 +1789,62 @@ void Menu::RefreshColors(bool force) {
     SetUiTextColor(backT, Color(kColText.r, kColText.g, kColText.b, op), force);
     SetUiTextColor(pageT, Color(kColText.r, kColText.g, kColText.b, 0.86f * op), force);
     SetUiTextColor(footerT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.72f * op), force);
+
+    // ---- dropdown popup overlay
+    if (ddOpenSlot >= 0) {
+        const Mod* dm = DropdownMod();
+        if (dm) {
+            int ddN = (int) dm->values.size();
+            int sel = dm->cycleIndex;
+            float panelA = glass ? 0.88f : 0.975f;
+            Color pcol = galaxy ? Color(0.016f + acc.r * 0.022f, 0.020f + acc.g * 0.018f, 0.052f + acc.b * 0.034f, panelA * op)
+                        : minimal ? Color(0.026f, 0.030f, 0.042f, panelA * op)
+                        : Color(0.028f + acc.r * 0.026f, 0.036f + acc.g * 0.026f, 0.070f + acc.b * 0.036f, panelA * op);
+            SetUiImageColor(ddPanelBg, pcol, force);
+            Color tbg = ColLerp(ColScale(acc, 0.34f), Color(0.045f, 0.060f, 0.15f, 1.f), 0.35f);
+            tbg.a = 0.90f * op;
+            SetUiImageColor(ddTitleBg, tbg, force);
+            Color ttc = ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.35f);
+            SetUiTextColor(ddTitleT, Color(ttc.r, ttc.g, ttc.b, op), force);
+            SetUiTextColor(ddHintT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.86f * op), force);
+            for (int j = 0; j < DD_SLOTS; j++) {
+                int abs = ddScroll + j;
+                bool vis = abs < ddN;
+                bool selected = vis && abs == sel;
+                bool hovered = vis && ddHoverOpt == abs;
+                Color base = selected ? (galaxy ? Color(0.028f, 0.225f, 0.235f, 1.f) : ColLerp(kColCycle, kColOn, 0.55f))
+                                      : (galaxy ? Color(0.040f, 0.056f, 0.155f, 1.f) : kColBtn);
+                Color hov = galaxy ? Color(0.115f, 0.165f, 0.400f, 1.f) : ColLerp(kColBtnHover, acc, 0.18f);
+                Color c = hovered ? ColLerp(base, hov, 0.88f) : base;
+                c.a = (galaxy ? (selected ? 0.88f : 0.74f) : (selected ? 0.98f : 0.94f)) * op;
+                SetUiImageColor(ddOptBg[j], c, force);
+                Color ac = selected ? Color(0.34f, 1.0f, 0.76f, 1.f) : ColLerp(acc, acc2, 0.35f + 0.25f * p1);
+                float acA = selected ? 0.95f : (hovered ? 0.88f : 0.34f);
+                SetUiImageColor(ddOptAccent[j], Color(ac.r, ac.g, ac.b, acA * op), force);
+                Color tc = selected ? Color(0.88f, 1.f, 0.93f, op)
+                                    : Color(kColText.r, kColText.g, kColText.b, (hovered ? 1.f : 0.90f) * op);
+                SetUiTextColor(ddOptT[j], tc, force);
+            }
+            if (ddN > DD_SLOTS) {
+                SetUiImageColor(ddScrollTrack, Color(1.f, 1.f, 1.f, 0.10f * op), force);
+                Color stc = ColLerp(acc, acc2, 0.30f + 0.30f * p1);
+                SetUiImageColor(ddScrollThumb, Color(stc.r, stc.g, stc.b, 0.88f * op), force);
+            }
+        }
+    }
 }
 
 int Menu::HitTestUI(float px, float py) const {
+    // Modal dropdown popup: options + close button are clickable, anything else cancels it.
+    if (ddOpenSlot >= 0) {
+        if (const Mod* dm = DropdownMod()) {
+            if (CloseRect().contains(px, py)) return 202;
+            int ddN = (int) dm->values.size();
+            for (int j = 0; j < DD_SLOTS && ddScroll + j < ddN; j++)
+                if (DdOptionRect(j).contains(px, py)) return 400 + j;
+            return 399;
+        }
+    }
     int nCats = std::min((int) cats.size(), MAX_CATS);
     if (!cats.empty() && catIndex >= 0 && catIndex < (int) cats.size()) {
         auto gnames = GroupNames(catIndex);
@@ -1607,6 +1872,7 @@ int Menu::HitTestUI(float px, float py) const {
 void Menu::SetCategory(int idx) {
     int nCats = std::min((int) cats.size(), MAX_CATS);
     if (idx < 0 || idx >= nCats) return;
+    if (ddOpenSlot >= 0) CloseDropdown(false);
     if (catIndex == idx) { PlayUiSound(SFX_CLICK, 0.7f); return; }
     PushNavHistory();
     if (catIndex >= 0 && catIndex < MAX_CATS) catLastPage[catIndex] = page;
@@ -1634,6 +1900,7 @@ void Menu::SetGroup(int g) {
     auto gnames = GroupNames(catIndex);
     int nGroups = (int) gnames.size();
     if (nGroups <= 1 || g < 0 || g >= nGroups) return;
+    if (ddOpenSlot >= 0) CloseDropdown(false);
     if (catGroup[catIndex] == g) { PlayUiSound(SFX_CLICK, 0.7f); return; }
     PushNavHistory();
     catGroup[catIndex] = g;
@@ -1655,6 +1922,7 @@ void Menu::SetPage(int p, int dir) {
     int nMods = VisibleModCount(catIndex);
     int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
     if (pages <= 1) return;
+    if (ddOpenSlot >= 0) CloseDropdown(false);
     p %= pages;
     if (p < 0) p += pages;
     if (p == page) return;
@@ -1688,6 +1956,7 @@ void Menu::PushNavHistory() {
 
 void Menu::NavHome() {
     if (cats.empty()) return;
+    if (ddOpenSlot >= 0) CloseDropdown(false);
     bool atHome = catIndex == 0 && page == 0 && catGroup[0] == 0;
     if (atHome) {
         PlayUiSound(SFX_CLICK, 0.8f);
@@ -1716,6 +1985,7 @@ void Menu::NavHome() {
 
 void Menu::NavBack() {
     if (cats.empty()) return;
+    if (ddOpenSlot >= 0) { CloseDropdown(false); return; }
     if (navHistCount <= 0) {
         PlayUiSound(SFX_ERROR, 0.7f);
         Notify("Back: no previous location yet", 1.5f);
@@ -1812,6 +2082,15 @@ void Menu::HandleSlotClick(int slot) {
     if (uiHaptics) Haptic(0.22f, 0.02f);
     uiAnimActive = true;
     dragSliderSlot = -1;
+    if (slot == 399) {
+        CloseDropdown(true);
+        return;
+    }
+    if (slot >= 400 && slot < 400 + DD_SLOTS) {
+        int abs = ddScroll + (slot - 400);
+        SelectDropdownOption(abs);
+        return;
+    }
     if (slot >= 0 && slot < MAX_CATS) {
         SetCategory(slot);
         return;
@@ -1828,6 +2107,13 @@ void Menu::HandleSlotClick(int slot) {
             Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
             if (!mp) return;
             Mod& m = *mp;
+            if (m.IsDropdown()) {
+                OpenDropdown(slot);
+                uiFlashT[i] = 1.f;
+                uiCatPulse = std::max(uiCatPulse, 0.35f);
+                PlayUiSound(SFX_CLICK, 0.85f);
+                return;
+            }
             ActivateMod(m);
             uiCatPulse = std::max(uiCatPulse, 0.35f);
             uiFlashT[i] = 1.f;
@@ -1857,6 +2143,7 @@ void Menu::HandleSlotClick(int slot) {
         SetPage(page + 1, 1);
         if (page != before) uiPageBounce = 1.f;
     } else if (slot == 202) {
+        if (ddOpenSlot >= 0) CloseDropdown(false);
         open = false;
         uiOpenTarget = 0.f;
         uiAnimActive = true;
@@ -2619,6 +2906,39 @@ void Menu::ResetAnimatedPositions() {
     }
     scale1(pageThumbBg.go);
 
+    // ---- dropdown popup overlay (built last, drawn above the rows)
+    {
+        ClampDropdownScroll();
+        const Mod* ddm = ddOpenSlot >= 0 ? DropdownMod() : nullptr;
+        int ddN = ddm ? (int) ddm->values.size() : 0;
+        Rect dpr = DdPanelRect();
+        PositionUiImage(ddPanelBg, dpr.cx(), dpr.cy(), dpr.w(), dpr.h());
+        PositionUiImage(ddTitleBg, 137.f, 248.f, 842.f, 40.f);
+        PositionUiText(ddTitleT, 137.f, 248.f, 812.f, 34.f);
+        PositionUiText(ddHintT, 137.f, -135.f, 812.f, 24.f);
+        scale1(ddPanelBg.go); scale1(ddTitleBg.go); scale1(ddTitleT.go); scale1(ddHintT.go);
+        for (int j = 0; j < DD_SLOTS; j++) {
+            Rect orc = DdOptionRect(j);
+            PositionUiImage(ddOptBg[j], orc.cx(), orc.cy(), orc.w(), orc.h());
+            PositionUiImage(ddOptAccent[j], orc.x0 + 14.f, orc.cy(), 7.f, orc.h() - 14.f);
+            PositionUiText(ddOptT[j], orc.x0 + 42.f + (orc.w() - 56.f) * 0.5f, orc.cy(), orc.w() - 56.f, 32.f);
+            scale1(ddOptBg[j].go); scale1(ddOptAccent[j].go); scale1(ddOptT[j].go);
+        }
+        if (ddN > DD_SLOTS) {
+            Rect tr = DdTrackRect();
+            float trackH = tr.h();
+            float vis = (float) DD_SLOTS / (float) ddN;
+            float th = std::max(28.f, trackH * std::min(1.f, vis));
+            int maxScroll = std::max(1, ddN - DD_SLOTS);
+            int sc = std::min(std::max(0, ddScroll), maxScroll);
+            float frac = (float) sc / (float) maxScroll;
+            float cy = tr.y1 - th * 0.5f - frac * (trackH - th);
+            PositionUiImage(ddScrollTrack, tr.cx(), tr.cy(), 8.f, trackH);
+            PositionUiImage(ddScrollThumb, tr.cx(), cy, 12.f, th);
+            scale1(ddScrollTrack.go); scale1(ddScrollThumb.go);
+        }
+    }
+
     for (int i = 0; i < ITEM_SLOTS; i++) uiFlashT[i] = 0.f;
     uiPageBounce = 0.f;
 }
@@ -3219,7 +3539,35 @@ void Menu::HandleMenuPointer() {
     }
 
     // ---- quick navigation: R-Stick pages, L-Stick categories, keyboard on desktop
-    if (dragSliderSlot < 0) {
+    // While the dropdown popup is open, R-Stick / Up-Down scroll the option list instead.
+    if (ddOpenSlot >= 0) {
+        navPageDir = 0;
+        navCatDir = 0;
+        if (input.xrActive) {
+            int dir = input.rightStick.y < -0.55f ? 1 : (input.rightStick.y > 0.55f ? -1 : 0);
+            if (dir != 0) {
+                if (navPageDir != dir) {
+                    navPageDir = dir;
+                    ScrollDropdown(dir);
+                    navPageRepeatAt = realNow + 0.34f;
+                } else if (realNow >= navPageRepeatAt) {
+                    navPageRepeatAt = realNow + 0.17f;
+                    ScrollDropdown(dir);
+                }
+            } else {
+                navPageDir = 0;
+                navPageRepeatAt = 0.f;
+            }
+        } else {
+            int dir = 0;
+            bool b = false;
+            if (InputKey(274, Input_GetKeyDown, b) && b) dir = 1;        // DownArrow
+            else if (InputKey(281, Input_GetKeyDown, b) && b) dir = 1;   // PageDown
+            else if (InputKey(273, Input_GetKeyDown, b) && b) dir = -1;  // UpArrow
+            else if (InputKey(280, Input_GetKeyDown, b) && b) dir = -1;  // PageUp
+            if (dir != 0) ScrollDropdown(dir);
+        }
+    } else if (dragSliderSlot < 0) {
         int nCatsNav = std::min((int) cats.size(), MAX_CATS);
         if (input.xrActive) {
             int dir = input.rightStick.y < -0.55f ? 1 : (input.rightStick.y > 0.55f ? -1 : 0);
@@ -3285,6 +3633,9 @@ void Menu::HandleMenuPointer() {
                 hoverSlot = newHover;
                 uiDirtyText = true;
             }
+        }
+        if (ddOpenSlot >= 0) {
+            ddHoverOpt = (inside && hoverSlot >= 400 && hoverSlot < 400 + DD_SLOTS) ? ddScroll + (hoverSlot - 400) : -1;
         }
         if (hitPlane) {
             dotPos = TransformPoint(uiRootTr, Vector3(px.x, px.y, kPointerPlaneZ));
