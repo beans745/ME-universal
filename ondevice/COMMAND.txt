@@ -6,7 +6,7 @@ this single line.  Nothing needs to be pre-installed on the headset: it
 downloads the payload bundle, verifies it, extracts it to
 /data/local/tmp/me, then starts the interactive injector.
 
-D=/data/local/tmp/me; M=bdf6f0ef4f08b3cf218b1d577e73d191; if [ "$(cat "$D/.bundle.md5" 2>/dev/null)" != "$M" ] || [ ! -f "$D/me.sh" ] || [ ! -f "$D/frida-inject" ]; then mkdir -p "$D" && B=$(command -v busybox 2>/dev/null || echo /data/adb/ksu/bin/busybox) && "$B" wget -q -T 30 -O "$D/me-device.zip" "https://raw.githubusercontent.com/beans745/ME-universal/efb8ecbaa774ab2edd141abcefe9d51033f9c868/ondevice/me-device.zip" && [ "$(md5sum "$D/me-device.zip" | cut -d' ' -f1)" = "$M" ] && unzip -oq "$D/me-device.zip" -d "$D" && echo "$M" > "$D/.bundle.md5" || { echo "ME download failed"; exit 1; }; fi; sh "$D/me.sh"
+D=/data/local/tmp/me; M=bdf6f0ef4f08b3cf218b1d577e73d191; if [ "$(cat "$D/.bundle.md5" 2>/dev/null)" != "$M" ] || [ ! -f "$D/me.sh" ] || [ ! -f "$D/frida-inject" ]; then mkdir -p "$D" && B=$(command -v busybox 2>/dev/null || echo /data/adb/ksu/bin/busybox) && "$B" wget -q -T 30 -O "$D/me-device.zip" "https://raw.githubusercontent.com/beans745/ME-universal/7332b3223f3a43b39804d2dda29341c5cde2911f/ondevice/me-device.zip" && [ "$(md5sum "$D/me-device.zip" | cut -d' ' -f1)" = "$M" ] && unzip -oq "$D/me-device.zip" -d "$D" && echo "$M" > "$D/.bundle.md5" || { echo "ME download failed"; exit 1; }; fi; sh "$D/me.sh"
 
 The first run downloads ~40 MB (frida-inject + libIIUniversalMenu.so);
 later runs use the cached copy.  Once the menu appears:
