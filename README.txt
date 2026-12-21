@@ -49,7 +49,9 @@ Quick start (Windows)
   3. In the game, press A on the right controller to open the menu.
      - Every menu section now has sub-tabs along the top of the mod list to
        group its mods (for example "Net Prefabs" under Server); L-Stick
-       switches tabs, R-Stick scrolls pages.
+       switches tabs, R-Stick scrolls pages. The Trolling tab (#13) is
+       after the game tab, and HOME / BACK buttons sit bottom-left above
+       the status card (see the v4.1 section below).
      - The Net Prefab scanner and spawner now live in Server > Net Prefabs.
        Spawning is for PRIVATE LOBBIES ONLY (account-ban risk).
   4. Choose "Stop Frida server" in the menu (or run "InjectMenu.bat stop") to
@@ -124,6 +126,38 @@ ME universal v4.0 "huge update"
   - Extra UI polish: ambient animations, reactive glow, page transitions,
     extra themes/styles/sound packs and startup/tab/slider sounds.
     Reduce Motion, Animation Speed and all sound volume controls still work.
+
+ME universal v4.1 "Trolling + Home/Back"
+----------------------------------------
+  - 916 mods total (38 new since v4.0: 37 in the new Trolling tab plus an
+    "About ME universal v4.1" status action in Main).
+  - New Trolling tab (#13 in the sidebar, after the game tab) with three
+    sub-tabs:
+      Chaos & Auras  - Chaos Aura toggle with a 0.2-3.0s interval slider
+                       (default 0.8s), Launch Nearby Objects, Push/Pull
+                       Aura Pulse, Shockwave Outward/Inward, Freeze Nearby
+                       and Slow Nearby Objects.
+      Spawn Pranks   - Auto Fireworks Show toggle, Fireworks Surprise,
+                       Ball Pit Around Me, Ball Shower at Aim, Cube Shower
+                       at Aim, Rainbow Ball/Cube at Aim, Wall in Front of
+                       Aim, Platform at Feet, Grease Nearby Objects toggle
+                       and Clean Up My Pranks.
+      Network Pranks - Fake Presence/Countdown/Broadcast events, Event
+                       Ping Burst x5, Auto Broadcast Events, Kick/Lag
+                       Everyone, Grab Master Client, Disconnect/Reconnect/
+                       Rejoin, Enable/Disable Admin + Owner Giver, Show
+                       Player List, Tag/Clear/Show ME Room Properties.
+                       PRIVATE LOBBIES ONLY - account-ban risk.
+  - New bottom-left HOME and BACK buttons between the category rail and
+    the status card: HOME jumps to the Main tab, first sub-tab and page 1;
+    BACK walks back through up to 24 previous tab, sub-tab and page
+    changes. Both work with the in-game pointer and from the web GUI Menu
+    tab (Home/Back buttons, /api/menu actions "home" and "back").
+  - Sidebar category rows are now compact 44px steps with 40-42px style
+    heights so all 13 tabs plus Home/Back and the status card fit cleanly
+    in every theme and menu style. Header subtitle reads v4.1.
+  - Trolling network pranks carry the same private-lobby / account-ban
+    warning as the Server tab tools.
 
 What is in this folder
 ----------------------
@@ -211,8 +245,10 @@ Soundboard web GUI (always on, full menu control)
     the mic path and mic+local playback, with a local preview fallback.
   - Menu Control tab: live access to every category, group, toggle, cycle,
     slider and action, plus theme/style switching, open/close, recenter,
-    reset and panic. Changes made in the headset appear in the browser and
-    commands from the browser apply in the headset.
+    reset and panic. Home/Back buttons and the "home"/"back" /api/menu
+    actions jump to Main or step back through navigation history. Changes
+    made in the headset appear in the browser and commands from the browser
+    apply in the headset.
   - Main endpoints: / (web GUI), /health, /list, /upload, /tts, /tts/stop,
     /stop, /api/menu (GET snapshot, POST commands), plus /api/state, /file,
     /play, /select and /delete used by the page.

@@ -697,6 +697,8 @@ input[type=range].mslider{flex:1;min-width:130px;accent-color:#52d6ff}
         <div id="mmGroups" class="mgchips"></div>
         <div class="mheadrow">
           <div class="mtop" style="margin-top:0">
+            <button type="button" class="small" id="mmHome" title="Jump to Main tab, first group, first page">Home</button>
+            <button type="button" class="small" id="mmBack" title="Go back to the previous menu location">Back</button>
             <button type="button" class="small" id="mmPrevPage">Prev Page</button>
             <span class="mpill">Page <b id="mmPage">1</b> / <b id="mmPages">1</b></span>
             <button type="button" class="small" id="mmNextPage">Next Page</button>
@@ -1301,6 +1303,8 @@ function mmInit() {
   $('tabBtnMenu').onclick = () => mmShowTab('menu');
   $('mmCats').addEventListener('click', e => { const b = e.target.closest('[data-cat]'); if (b) mmPickCategory(Number(b.getAttribute('data-cat'))); });
   $('mmGroups').addEventListener('click', e => { const b = e.target.closest('[data-group]'); if (b) mmPickGroup(Number(b.getAttribute('data-group'))); });
+  $('mmHome').onclick = () => mmCommand({ action: 'home' }, 260);
+  $('mmBack').onclick = () => mmCommand({ action: 'back' }, 260);
   $('mmPrevPage').onclick = () => mmSetPage(MM.page - 1);
   $('mmNextPage').onclick = () => mmSetPage(MM.page + 1);
   $('mmSearch').addEventListener('input', () => { MM.query = $('mmSearch').value; MM.page = 1; mmRender(); });
@@ -2886,6 +2890,10 @@ void ProcessMenuWebCommand(Menu& M, const std::string& actionRaw, const std::str
     } else if (action == "page") {
         int idx = ParseIntStr(value, ParseIntStr(id, -1));
         if (idx >= 0) M.SetPage(idx);
+    } else if (action == "home") {
+        M.NavHome();
+    } else if (action == "back") {
+        M.NavBack();
     } else if (action == "theme") {
         int idx = ParseIntStr(value, ParseIntStr(id, -1));
         if (idx >= 0 && idx < THEME_COUNT) {

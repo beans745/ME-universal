@@ -198,9 +198,10 @@ public:
     struct GrabState { void* rb = nullptr; bool wasKinematic = false; float dist = 3.f; } grabbed;
 
     // ---- UI state
-    static constexpr int MAX_CATS = 12;
+    static constexpr int MAX_CATS = 13;
     static constexpr int MAX_GROUPS = 10;
     static constexpr int ITEM_SLOTS = 8;
+    static constexpr int ANIM_SLOTS = MAX_CATS + ITEM_SLOTS + 5; // rail + rows + prev/next/close/home/back
     static constexpr float PANEL_W = 1180.f, PANEL_H = 800.f;
     static constexpr float BASE_SCALE = 0.00082f;
 
@@ -278,8 +279,8 @@ public:
     int uiPageDir = 1;
     bool uiAnimActive = false;
     float uiBaseScale = 1.f;
-    float uiHoverT[MAX_CATS + ITEM_SLOTS + 3] = {};
-    float uiPressT[MAX_CATS + ITEM_SLOTS + 3] = {};
+    float uiHoverT[ANIM_SLOTS] = {};
+    float uiPressT[ANIM_SLOTS] = {};
     float uiFlashT[ITEM_SLOTS] = {};
     float uiPageBounce = 0.f;
     int dragSliderSlot = -1;
@@ -1418,6 +1419,30 @@ public:
     void HugeNetEvent(int kind);
     std::string ThemeName(int idx) const;
     std::string StyleName(int idx) const;
+
+    // ---- v4.1: Trolling tab state, Home/Back navigation history + buttons (appended)
+    struct NavEntry { int cat = 0; int page = 0; int group = 0; };
+    NavEntry navHist[24];
+    int navHistCount = 0;
+    bool navNoPush = false;
+    bool trollChaosOn = false;
+    bool trollAutoFireOn = false;
+    bool trollGreaseOn = false;
+    bool trollAutoBroadcastOn = false;
+    float trollGreaseSavedDrag = 0.f;
+    float trollChaosRate = 0.8f;
+    float trollChaosNext = 0.f;
+    float trollFireNext = 0.f;
+    float trollGreaseNext = 0.f;
+    float trollBcastNext = 0.f;
+    int trollChaosStep = 0;
+    UiImage homeBg, backBg;
+    UiText homeT, backT;
+    void BuildTrollMods();
+    void TrollTick(float rd);
+    void PushNavHistory();
+    void NavHome();
+    void NavBack();
 };
 
 extern Menu* g_menu;

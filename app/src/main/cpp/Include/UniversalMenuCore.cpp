@@ -1420,6 +1420,20 @@ void Menu::ResetAllMods() {
     if (auto* um = FindMod("uiambient")) um->enabled = true;
     if (auto* gm = FindMod("uiglow")) gm->enabled = true;
     if (auto* tm = FindMod("uitransition")) tm->cycleIndex = 0;
+    // v4.1: Trolling tick state + Home/Back navigation history.
+    trollChaosOn = false;
+    trollAutoFireOn = false;
+    trollGreaseOn = false;
+    trollAutoBroadcastOn = false;
+    trollChaosRate = 0.8f;
+    trollChaosNext = 0.f;
+    trollFireNext = 0.f;
+    trollGreaseNext = 0.f;
+    trollBcastNext = 0.f;
+    trollChaosStep = 0;
+    trollGreaseSavedDrag = 0.f;
+    navHistCount = 0;
+    navNoPush = false;
     // Web GUI is always-on: restore auto-start and keep its toggle enabled.
     if (auto* wm = FindMod("sb_custom_net")) wm->enabled = true;
     SB::SetAutoStart(true);
@@ -1447,6 +1461,7 @@ void Menu::ResetAllMods() {
 void Menu::ModsTick(float d, float rd) {
     SB::Tick(rd);
     HugeTick(rd);
+    TrollTick(rd);
     if (overlayCleanupPending) {
         overlayCleanupPending = false;
         if (!espEnabled && !tracersEnabled && !NetPrefabScannerActive()) CleanupOverlayPools();

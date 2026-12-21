@@ -130,6 +130,11 @@ void Menu::AssignGroups() {
                 else if (starts(id, "srv_player")) g = "Players";
                 else g = "Server Tools";
                 break;
+            case 12:
+                if (starts(id, "troll_net_")) g = "Network Pranks";
+                else if (starts(id, "troll_spawn_")) g = "Spawn Pranks";
+                else g = "Chaos & Auras";
+                break;
             default:
                 if (isTdib || c == tdibCat) {
                     if (has(id, {"tdib_longarms", "tdib_highjump", "tdib_speedlimit", "tdib_scale",
@@ -198,9 +203,10 @@ void Menu::AssignGroups() {
 
 void Menu::BuildMods() {
     cats.clear();
-    // Universal categories 0..9 + Server(10) + game/Universal tab (11). Always 12 cats so
-    // MAX_CATS=12 and the shared UI layout stay identical in every supported and unknown game.
-    cats.resize(12);
+    // Universal categories 0..9 + Server(10) + game/Universal tab (11) + Trolling(12).
+    // Always 13 cats (MAX_CATS=13) so the shared UI layout stays identical in every
+    // supported and unknown game; the per-game tab stays at index 11.
+    cats.resize(13);
     cats[0].name = "Main";
     cats[1].name = "Movement";
     cats[2].name = "Player";
@@ -213,6 +219,7 @@ void Menu::BuildMods() {
     cats[9].name = "Settings";
     cats[10].name = "Server";
     cats[11].name = "Universal";
+    cats[12].name = "Trolling";
     fgCat = -1;
     gtCat = -1;
     acCat = -1;
@@ -474,6 +481,7 @@ void Menu::BuildMods() {
     BuildGameTabs();
     BuildUniversalExtras();
     BuildHugeMods();
+    BuildTrollMods();
     AssignGroups();
 }
 

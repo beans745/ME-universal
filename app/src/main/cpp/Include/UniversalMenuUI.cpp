@@ -72,9 +72,9 @@ static float StyleItemH(int st) {
     return st == 7 ? 42.f : (st == 4 ? 44.f : (st == 0 ? 50.f : 48.f));
 }
 static float StyleCatH(int st) {
-    if (st == 8 || st == 10) return 46.f;
-    if (st == 9) return 40.f;
-    return (st == 7 || st == 4) ? 40.f : (st == 0 ? 46.f : 44.f);
+    // 13 tabs share the sidebar rail: keep every style's tab height at 40-42px.
+    if (st == 4 || st == 7 || st == 9) return 40.f;
+    return 42.f;
 }
 static float StyleItemAccentW(int st) {
     if (st == 8) return 9.f;
@@ -127,7 +127,8 @@ static constexpr float kRowRightInset = 26.f;  // row x1 -> slider track end
 static constexpr float kSidebarCx = -438.f;
 static constexpr float kSidebarW = 280.f;
 static constexpr float kSidebarRowX0 = -564.f, kSidebarRowX1 = -312.f;
-static constexpr float kCatTopCy = 310.f, kCatStride = 48.f;
+static constexpr float kCatTopCy = 316.f, kCatStride = 44.f;
+static constexpr float kCatRowHalfH = 21.f;
 static constexpr float kItemTopCy = 250.f, kItemStride = 56.f;
 static constexpr float kScrollTopY = 274.f, kScrollBotY = -166.f;
 static constexpr float kGrpTopY = 302.f, kGrpH = 26.f, kGrpX0 = -284.f, kGrpX1 = 560.f;
@@ -142,7 +143,7 @@ static inline float RowSliderRight(const Rect& r) { return r.x1 - kRowRightInset
 
 Rect Menu::CatRect(int i) const {
     float cy = kCatTopCy - (float) i * kCatStride;
-    return Rect{kSidebarRowX0, cy - 22.f, kSidebarRowX1, cy + 22.f};
+    return Rect{kSidebarRowX0, cy - kCatRowHalfH, kSidebarRowX1, cy + kCatRowHalfH};
 }
 Rect Menu::ItemRect(int i) const {
     float cy = kItemTopCy - (float) i * kItemStride;
@@ -204,10 +205,12 @@ const Mod* Menu::VisibleModAt(int cat, int visIdx) const {
 static Rect PrevRect() { return Rect{-284.f, -217.f, -124.f, -175.f}; }
 static Rect NextRect() { return Rect{400.f, -217.f, 560.f, -175.f}; }
 static Rect CloseRect() { return Rect{492.f, 345.f, 568.f, 379.f}; }
+static Rect HomeRect() { return Rect{-564.f, -271.f, -442.f, -237.f}; }
+static Rect BackRect() { return Rect{-434.f, -271.f, -312.f, -237.f}; }
 static Rect NotifRect() { return Rect{-290.f, 293.f, 566.f, 323.f}; }
 static Rect DescRect() { return Rect{-284.f, -336.f, 560.f, -228.f}; }
 static Rect ScrollTrackRect() { return Rect{560.f, -160.f, 590.f, 288.f}; }
-static Rect SideInfoRect() { return Rect{-564.f, -367.f, -312.f, -263.f}; }
+static Rect SideInfoRect() { return Rect{-564.f, -374.f, -312.f, -283.f}; }
 
 void Menu::ResolveFont() {
     if (uiFont) return;
@@ -686,6 +689,8 @@ void Menu::CreateUI() {
         BuildUiImage(prevBg, "IIUniPrevBg", -204.f, -196.f, 160.f, 42.f);
         BuildUiImage(nextBg, "IIUniNextBg", 480.f, -196.f, 160.f, 42.f);
         BuildUiImage(closeBg, "IIUniCloseBg", 530.f, 362.f, 76.f, 34.f);
+        BuildUiImage(homeBg, "IIUniHomeBg", -503.f, -254.f, 122.f, 34.f);
+        BuildUiImage(backBg, "IIUniBackBg", -373.f, -254.f, 122.f, 34.f);
     }
 
     BuildUiText(catTitleT, "IIUniCatTitle", -452.f, 356.f, 200.f, 22.f, 14, 3, true);
@@ -697,7 +702,7 @@ void Menu::CreateUI() {
     BuildUiText(pageT, "IIUniPage", 138.f, -196.f, 380.f, 36.f, 17, 4, true);
     BuildUiText(descTitleT, "IIUniDescTitle", 134.f, -250.f, 760.f, 22.f, 15, 3, true);
     BuildUiText(descT, "IIUniDesc", 134.f, -296.f, 760.f, 64.f, 15, 3, false);
-    BuildUiText(sideInfoT, "IIUniSideInfo", -438.f, -315.f, 226.f, 92.f, 13, 3, false);
+    BuildUiText(sideInfoT, "IIUniSideInfo", -438.f, -328.5f, 226.f, 86.f, 13, 3, false);
     BuildUiText(footerT, "IIUniFooter", 138.f, -366.f, 856.f, 22.f, 13, 4, false);
     for (int i = 0; i < nCats; i++) {
         Rect r = CatRect(i);
@@ -719,6 +724,8 @@ void Menu::CreateUI() {
     BuildUiText(prevT, "IIUniPrev", -204.f, -196.f, 152.f, 38.f, 18, 4, true);
     BuildUiText(nextT, "IIUniNext", 480.f, -196.f, 152.f, 38.f, 18, 4, true);
     BuildUiText(closeT, "IIUniClose", 530.f, 362.f, 72.f, 32.f, 20, 4, true);
+    BuildUiText(homeT, "IIUniHome", -503.f, -254.f, 114.f, 32.f, 15, 4, true);
+    BuildUiText(backT, "IIUniBack", -373.f, -254.f, 114.f, 32.f, 15, 4, true);
 
     if (uiUseUGUI) {
         auto bestFit = [](UiText& t, int mn, int mx) {
@@ -739,7 +746,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v3.6");
+    SetUiTextString(headerSubT, "v4.1");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(descTitleT, "WELCOME");
     SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
@@ -747,6 +754,8 @@ void Menu::CreateUI() {
     SetUiTextString(prevT, "< PREV");
     SetUiTextString(nextT, "NEXT >");
     SetUiTextString(closeT, "X");
+    SetUiTextString(homeT, "HOME");
+    SetUiTextString(backT, "BACK");
 
     if (uiUseUGUI) BuildAsciiBackground();
     BuildKeyboardUI();
@@ -826,6 +835,10 @@ void Menu::DestroyUI() {
     prevBg = UiImage{};
     nextBg = UiImage{};
     closeBg = UiImage{};
+    homeT = UiText{};
+    backT = UiText{};
+    homeBg = UiImage{};
+    backBg = UiImage{};
     for (int i = 0; i < MAX_CATS; i++) {
         catBg[i] = UiImage{}; catAccent[i] = UiImage{}; catT[i] = UiText{};
         catGlow[i] = UiImage{}; catDot[i] = UiImage{}; catNumT[i] = UiText{};
@@ -917,6 +930,10 @@ void Menu::RefreshLayout() {
     if (nextBg.go && IsAlive(nextBg.go)) SetActive(nextBg.go, true);
     if (closeT.go && IsAlive(closeT.go)) SetActive(closeT.go, true);
     if (closeBg.go && IsAlive(closeBg.go)) SetActive(closeBg.go, true);
+    if (homeBg.go && IsAlive(homeBg.go)) SetActive(homeBg.go, true);
+    if (backBg.go && IsAlive(backBg.go)) SetActive(backBg.go, true);
+    if (homeT.go && IsAlive(homeT.go)) SetActive(homeT.go, true);
+    if (backT.go && IsAlive(backT.go)) SetActive(backT.go, true);
     if (kbUiShown) HideNormalContentForKeyboard();
     ResetAnimatedPositions();
     uiDirtyLayout = false;
@@ -973,7 +990,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v3.6";
+    sub += "v4.1";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");
@@ -1035,6 +1052,12 @@ void Menu::RefreshTexts() {
     } else if (hoverSlot == 203) {
         dtitle = "SCROLLBAR";
         dbody = "Drag up or down to jump through pages in this tab. Hover a row to see its description here.";
+    } else if (hoverSlot == 204) {
+        dtitle = "HOME";
+        dbody = "Jumps back to the Main tab, first sub-tab and first page. Your current spot is saved in history so Back returns here.";
+    } else if (hoverSlot == 205) {
+        dtitle = "BACK";
+        dbody = "Returns to the previous tab, sub-tab or page (up to 24 steps of history). Home also saves your spot so Back can return to it.";
     } else {
         dtitle = "ME universal  /  " + (cats.empty() ? std::string("MENU") : cats[catIndex].name);
         dbody = "Point at a category, mod or button to see what it does. Trigger selects and drags sliders. "
@@ -1541,12 +1564,17 @@ void Menu::RefreshColors(bool force) {
         return c;
     };
     int bPrev = MAX_CATS + ITEM_SLOTS, bNext = bPrev + 1, bClose = bPrev + 2;
+    int bHome = bPrev + 3, bBack = bPrev + 4;
     SetUiImageColor(prevBg, btnColor(bPrev, kColBtn, kColBtnHover), force);
     SetUiImageColor(nextBg, btnColor(bNext, kColBtn, kColBtnHover), force);
     SetUiImageColor(closeBg, btnColor(bClose, kColDanger, kColDangerHover), force);
+    SetUiImageColor(homeBg, btnColor(bHome, kColBtn, kColBtnHover), force);
+    SetUiImageColor(backBg, btnColor(bBack, kColBtn, kColBtnHover), force);
     SetUiTextColor(prevT, Color(kColText.r, kColText.g, kColText.b, op), force);
     SetUiTextColor(nextT, Color(kColText.r, kColText.g, kColText.b, op), force);
     SetUiTextColor(closeT, Color(1, 1, 1, op), force);
+    SetUiTextColor(homeT, Color(kColText.r, kColText.g, kColText.b, op), force);
+    SetUiTextColor(backT, Color(kColText.r, kColText.g, kColText.b, op), force);
     SetUiTextColor(pageT, Color(kColText.r, kColText.g, kColText.b, 0.86f * op), force);
     SetUiTextColor(footerT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.72f * op), force);
 }
@@ -1566,6 +1594,8 @@ int Menu::HitTestUI(float px, float py) const {
     if (PrevRect().contains(px, py)) return 200;
     if (NextRect().contains(px, py)) return 201;
     if (CloseRect().contains(px, py)) return 202;
+    if (HomeRect().contains(px, py)) return 204;
+    if (BackRect().contains(px, py)) return 205;
     int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
     int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
     if (pages > 1 && ScrollTrackRect().contains(px, py)) return 203;
@@ -1578,6 +1608,7 @@ void Menu::SetCategory(int idx) {
     int nCats = std::min((int) cats.size(), MAX_CATS);
     if (idx < 0 || idx >= nCats) return;
     if (catIndex == idx) { PlayUiSound(SFX_CLICK, 0.7f); return; }
+    PushNavHistory();
     if (catIndex >= 0 && catIndex < MAX_CATS) catLastPage[catIndex] = page;
     catIndex = idx;
     int nMods = VisibleModCount(catIndex);
@@ -1604,6 +1635,7 @@ void Menu::SetGroup(int g) {
     int nGroups = (int) gnames.size();
     if (nGroups <= 1 || g < 0 || g >= nGroups) return;
     if (catGroup[catIndex] == g) { PlayUiSound(SFX_CLICK, 0.7f); return; }
+    PushNavHistory();
     catGroup[catIndex] = g;
     page = 0;
     uiPageSlide = 1.f;
@@ -1626,6 +1658,7 @@ void Menu::SetPage(int p, int dir) {
     p %= pages;
     if (p < 0) p += pages;
     if (p == page) return;
+    PushNavHistory();
     if (dir == 0) dir = (p > page) ? 1 : -1;
     page = p;
     uiPageSlide = 1.f;
@@ -1636,6 +1669,91 @@ void Menu::SetPage(int p, int dir) {
     uiDirtyText = true;
     uiFadeT = 1.f;
     PlayUiSound(dir < 0 ? SFX_BACK : SFX_PAGE);
+}
+
+// ---- v4.1 navigation history for the bottom-left HOME / BACK buttons -------------
+void Menu::PushNavHistory() {
+    if (navNoPush || cats.empty() || catIndex < 0 || catIndex >= (int) cats.size()) return;
+    int g = (catIndex < MAX_CATS) ? catGroup[catIndex] : 0;
+    if (navHistCount > 0) {
+        const NavEntry& l = navHist[navHistCount - 1];
+        if (l.cat == catIndex && l.page == page && l.group == g) return;
+    }
+    if (navHistCount >= 24) {
+        for (int i = 1; i < 24; i++) navHist[i - 1] = navHist[i];
+        navHistCount = 23;
+    }
+    navHist[navHistCount++] = NavEntry{catIndex, page, g};
+}
+
+void Menu::NavHome() {
+    if (cats.empty()) return;
+    bool atHome = catIndex == 0 && page == 0 && catGroup[0] == 0;
+    if (atHome) {
+        PlayUiSound(SFX_CLICK, 0.8f);
+        Notify("Already at Home (Main tab)", 1.3f);
+        return;
+    }
+    PushNavHistory();
+    bool old = navNoPush;
+    navNoPush = true;
+    if (catIndex != 0) SetCategory(0);
+    catGroup[0] = 0;
+    page = 0;
+    catLastPage[0] = 0;
+    navNoPush = old;
+    hoverSlot = -1;
+    dragSliderSlot = -1;
+    uiPageSlide = 1.f;
+    uiPageDir = -1;
+    uiPageBounce = 1.f;
+    uiFadeT = 1.f;
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    PlayUiSound(SFX_TAB, 0.85f);
+    Notify("Home: Main tab", 1.4f);
+}
+
+void Menu::NavBack() {
+    if (cats.empty()) return;
+    if (navHistCount <= 0) {
+        PlayUiSound(SFX_ERROR, 0.7f);
+        Notify("Back: no previous location yet", 1.5f);
+        return;
+    }
+    NavEntry e = navHist[--navHistCount];
+    int nCats = std::min((int) cats.size(), MAX_CATS);
+    if (nCats <= 0) return;
+    if (e.cat < 0 || e.cat >= nCats) e.cat = 0;
+    bool old = navNoPush;
+    navNoPush = true;
+    if (e.cat != catIndex) SetCategory(e.cat);
+    auto gs = GroupNames(catIndex);
+    int ng = (int) gs.size();
+    int g = (ng > 1 && e.group >= 0 && e.group < ng) ? e.group : 0;
+    if (catGroup[catIndex] != g) {
+        if (ng > 1) SetGroup(g);
+        else catGroup[catIndex] = 0;
+    }
+    int nMods = VisibleModCount(catIndex);
+    int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
+    int pg = e.page;
+    if (pg < 0) pg = 0;
+    if (pg >= pages) pg = pages - 1;
+    if (pg != page) SetPage(pg, -1);
+    else page = pg;
+    if (catIndex >= 0 && catIndex < MAX_CATS) catLastPage[catIndex] = page;
+    navNoPush = old;
+    hoverSlot = -1;
+    dragSliderSlot = -1;
+    uiPageSlide = 1.f;
+    uiPageDir = -1;
+    uiPageBounce = 1.f;
+    uiFadeT = 1.f;
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    PlayUiSound(SFX_BACK, 0.9f);
+    Notify("Back: " + cats[catIndex].name, 1.4f);
 }
 
 void Menu::ScrubPageFromY(float py, bool finish) {
@@ -1690,7 +1808,7 @@ void Menu::SetSliderValue(Mod& m, float v, bool notifyChange) {
 
 void Menu::HandleSlotClick(int slot) {
     int ai = AnimIndexForSlot(slot);
-    if (ai >= 0 && ai < MAX_CATS + ITEM_SLOTS + 3) uiPressT[ai] = 1.f;
+    if (ai >= 0 && ai < ANIM_SLOTS) uiPressT[ai] = 1.f;
     if (uiHaptics) Haptic(0.22f, 0.02f);
     uiAnimActive = true;
     dragSliderSlot = -1;
@@ -1747,6 +1865,10 @@ void Menu::HandleSlotClick(int slot) {
     } else if (slot == 203) {
         dragSliderSlot = 203;
         pageBarDragOffset = 0.f;
+    } else if (slot == 204) {
+        NavHome();
+    } else if (slot == 205) {
+        NavBack();
     }
 }
 
@@ -1893,6 +2015,8 @@ void Menu::ApplyUiStyle(int idx) {
     slice(prevBg);
     slice(nextBg);
     slice(closeBg);
+    slice(homeBg);
+    slice(backBg);
     for (int i = 0; i < MAX_CATS; i++) {
         slice(catGlow[i]);
         slice(catBg[i]);
@@ -2374,6 +2498,8 @@ int Menu::AnimIndexForSlot(int slot) const {
     if (slot == 200) return MAX_CATS + ITEM_SLOTS;
     if (slot == 201) return MAX_CATS + ITEM_SLOTS + 1;
     if (slot == 202) return MAX_CATS + ITEM_SLOTS + 2;
+    if (slot == 204) return MAX_CATS + ITEM_SLOTS + 3;
+    if (slot == 205) return MAX_CATS + ITEM_SLOTS + 4;
     return -1;
 }
 
@@ -2403,7 +2529,7 @@ void Menu::ResetAnimatedPositions() {
     PositionUiText(catTitleT, -452.f, 356.f, 200.f, 22.f);
     Rect sir = SideInfoRect();
     PositionUiImage(sideInfoBg, sir.cx(), sir.cy(), sir.w(), sir.h());
-    PositionUiText(sideInfoT, -438.f, -315.f, 226.f, 92.f);
+    PositionUiText(sideInfoT, -438.f, -328.5f, 226.f, 86.f);
     scale1(brandBg.go); scale1(activeBg.go); scale1(closeBg.go);
     scale1(brandT.go); scale1(activeT.go); scale1(closeT.go);
 
@@ -2476,6 +2602,12 @@ void Menu::ResetAnimatedPositions() {
     PositionUiText(prevT, pr.cx(), pr.cy(), pr.w() - 8.f, 38.f);
     PositionUiText(nextT, nx.cx(), nx.cy(), nx.w() - 8.f, 38.f);
     scale1(prevBg.go); scale1(nextBg.go); scale1(prevT.go); scale1(nextT.go);
+    Rect hr = HomeRect(), br = BackRect();
+    PositionUiImage(homeBg, hr.cx(), hr.cy(), hr.w(), hr.h());
+    PositionUiImage(backBg, br.cx(), br.cy(), br.w(), br.h());
+    PositionUiText(homeT, hr.cx(), hr.cy(), hr.w() - 8.f, 32.f);
+    PositionUiText(backT, br.cx(), br.cy(), br.w() - 8.f, 32.f);
+    scale1(homeBg.go); scale1(backBg.go); scale1(homeT.go); scale1(backT.go);
     PositionUiImage(pageTrackBg, 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 6.f, kScrollTopY - kScrollBotY);
     {
         float trackH = kScrollTopY - kScrollBotY;
@@ -2569,14 +2701,14 @@ void Menu::AnimateUI(float rd) {
         if (std::fabs(target - uiHoverT[ai]) < 0.002f) uiHoverT[ai] = target;
     }
     int bBase = MAX_CATS + ITEM_SLOTS;
-    for (int b = 0; b < 3; b++) {
+    for (int b = 0; b < 5; b++) {
         int ai = bBase + b;
-        int slot = 200 + b;
+        int slot = b < 3 ? 200 + b : 204 + (b - 3);
         float target = (hoverSlot == slot) ? 1.f : 0.f;
         uiHoverT[ai] += (target - uiHoverT[ai]) * kH;
         if (std::fabs(target - uiHoverT[ai]) < 0.002f) uiHoverT[ai] = target;
     }
-    for (int i = 0; i < MAX_CATS + ITEM_SLOTS + 3; i++) {
+    for (int i = 0; i < ANIM_SLOTS; i++) {
         uiPressT[i] *= kP;
         if (uiPressT[i] < 0.008f) uiPressT[i] = 0.f;
     }
@@ -2612,7 +2744,7 @@ void Menu::AnimateUI(float rd) {
     bool anim = std::fabs(uiOpenT - uiOpenTarget) > 0.003f || uiPageSlide > 0.f || uiCatPulse > 0.f ||
                 std::fabs(uiToastT - toastTarget) > 0.003f || uiPageBounce > 0.f || uiFadeT > 0.f;
     if (uiAmbientFx && uiGlowOn && !reduceMotion) anim = true;
-    for (int i = 0; i < MAX_CATS + ITEM_SLOTS + 3; i++) {
+    for (int i = 0; i < ANIM_SLOTS; i++) {
         if (uiHoverT[i] > 0.001f && uiHoverT[i] < 0.999f) anim = true;
         if (uiPressT[i] > 0.f) anim = true;
     }
@@ -2743,13 +2875,13 @@ void Menu::AnimateUI(float rd) {
 
     // ---- bottom buttons: hover lift, press sink, page bounce
     {
-        Rect br[3] = {PrevRect(), NextRect(), CloseRect()};
-        UiImage* bi[3] = {&prevBg, &nextBg, &closeBg};
-        UiText* bt[3] = {&prevT, &nextT, &closeT};
-        float bh[3] = {38.f, 38.f, 32.f};
-        float bpad[3] = {8.f, 8.f, 4.f};
+        Rect br[5] = {PrevRect(), NextRect(), CloseRect(), HomeRect(), BackRect()};
+        UiImage* bi[5] = {&prevBg, &nextBg, &closeBg, &homeBg, &backBg};
+        UiText* bt[5] = {&prevT, &nextT, &closeT, &homeT, &backT};
+        float bh[5] = {38.f, 38.f, 32.f, 32.f, 32.f};
+        float bpad[5] = {8.f, 8.f, 4.f, 6.f, 6.f};
         float bounce = uiPageBounce > 0.f ? std::sin(uiPageBounce * 3.14159265f) * 9.f : 0.f;
-        for (int b = 0; b < 3; b++) {
+        for (int b = 0; b < 5; b++) {
             int ai = bBase + b;
             float h = uiHoverT[ai], p = uiPressT[ai];
             float sc = 1.f + h * 0.05f - p * 0.085f;
@@ -2865,6 +2997,10 @@ void Menu::HideNormalContentForKeyboard() {
     SetGoActive(nextT.go, false);
     SetGoActive(closeBg.go, false);
     SetGoActive(closeT.go, false);
+    SetGoActive(homeBg.go, false);
+    SetGoActive(backBg.go, false);
+    SetGoActive(homeT.go, false);
+    SetGoActive(backT.go, false);
     SetGoActive(pageTrackBg.go, false);
     SetGoActive(pageThumbBg.go, false);
     for (int g = 0; g < MAX_GROUPS; g++) {
