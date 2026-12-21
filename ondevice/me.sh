@@ -190,28 +190,32 @@ refresh_payload() {
 }
 
 # Scan for running 64-bit Unity IL2CPP processes. Sets UP_LIST as pid|pkg|uid|user lines.
+# One awk pass reads candidate app maps (much faster than forking grep per /proc/*).
 scan_unity_procs() {
-  UP_LIST=""
-  for d in /proc/[0-9]*; do
-    [ -r "$d/maps" ] || continue
-    grep -q "libil2cpp.so" "$d/maps" 2>/dev/null || continue
-    cmd="$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null || true)"
-    rawpkg="${cmd%% *}"
-    pkg="${rawpkg%%:*}"
-    case "$pkg" in
-      *.*) ;;
-      *) continue ;;
-    esac
-    case "$pkg" in
-      com.jittles.thedayitbegan) continue ;;
-    esac
-    uid="$(awk '/^Uid:/{print $2; exit}' "$d/status" 2>/dev/null || true)"
-    case "$uid" in
-      ''|*[!0-9]*) continue ;;
-    esac
-    UP_LIST="${UP_LIST}${d#/proc/}|${pkg}|${uid}|$((uid / 100000))
-"
-  done
+  UP_LIST="$(ps -A -o PID,NAME 2>/dev/null | awk '
+    NR > 1 && NF >= 2 {
+      pid = $1; name = $2;
+      if (name ~ /^\[/) next;
+      if (name !~ /\./) next;
+      sub(/:.*/, "", name);
+      if (name == "com.jittles.thedayitbegan") next;
+      if (name ~ /^(com\.oculus\.|com\.meta\.|com\.facebook\.|com\.android\.|com\.google\.android\.|android\.|system\.|com\.sukisu\.|bin\.mt\.plus|ru\.zdevs\.|com\.cxinventor\.|com\.anagan79\.|moe\.shizuku\.)/) next;
+      f = "/proc/" pid "/maps";
+      found = 0;
+      while ((getline line < f) > 0) {
+        if (index(line, "libil2cpp.so") > 0) { found = 1; break; }
+      }
+      close(f);
+      if (!found) next;
+      uid = "";
+      sf = "/proc/" pid "/status";
+      while ((getline sline < sf) > 0) {
+        if (index(sline, "Uid:") == 1) { split(sline, a, /[ \t]+/); uid = a[2]; break; }
+      }
+      close(sf);
+      if (uid == "") next;
+      printf "%s|%s|%s|%d\n", pid, name, uid, int(uid / 100000);
+    }')"
 }
 
 proc_line_for_pkg() {
