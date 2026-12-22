@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.9.7** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v5.0.0** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,7 +46,7 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v4.9.7 payload in its own app
+3. The app extracts and verifies the bundled v5.0.0 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
    when the bundle changes, ~40 MB), runs the one-time stale-library sweep and
    opens the interactive injector menu in the output panel.
@@ -100,7 +100,7 @@ Payload update reliability (v4.9.0+):
   prepares the payload at startup/refresh), `me.sh` walks all users' app data
   through init's mount namespace (`/proc/1/root`) plus `/data/data`,
   `/data/local/tmp` and `/data/media`, and atomically replaces every stale
-  `libIIUniversalMenu*.so` copy with the verified v4.9.7 library. Owner,
+  `libIIUniversalMenu*.so` copy with the verified v5.0.0 library. Owner,
   group, mode and the directory's SELinux label are preserved, each
   replacement is MD5-verified, and TDiB paths plus `*tdib*` backups are
   always skipped. A version+hash-keyed `.libsweep` marker makes this a
@@ -114,11 +114,11 @@ Payload update reliability (v4.9.0+):
   must match `LIB_MD5`, and the inode(s) mapped in `/proc/<pid>/maps` must
   equal the deployed inode after dlopen and after the stability wait.
 - Library version guard (v4.9.6): `libIIUniversalMenu.so` exports
-  `IIUniversalMenuVersion()` returning `40907`. Stage 1 checks it after every
+  `IIUniversalMenuVersion()` returning `50000`. Stage 1 checks it after every
   dlopen attempt (and rejects an already-mapped older library) and logs
-  `ME_DLOPEN_OK ... version=40907`; stage 2 checks it before `JNI_OnLoad` and
-  logs `ME_LIB_VERSION 40907` (stale libraries log `ME_ONLOAD_ERR stale ...`
-  and never report success). `me.sh` requires `ME_LIB_VERSION 40907` plus
+  `ME_DLOPEN_OK ... version=50000`; stage 2 checks it before `JNI_OnLoad` and
+  logs `ME_LIB_VERSION 50000` (stale libraries log `ME_ONLOAD_ERR stale ...`
+  and never report success). `me.sh` requires `ME_LIB_VERSION 50000` plus
   `ME_INIT 1`, re-checks the mapped inode, and stores a `.loaded.<pid>`
   marker (version:md5:inode:starttime) so status survives logcat rotation.
 - Fast startup fix (v4.9.6): stale-session cleanup now uses one
@@ -237,6 +237,47 @@ verified, versionCode 495 / versionName 4.9.5, embedded
 alignment, `v4.9.5` strings present, `v4.9.4` absent, exports `JNI_OnLoad`,
 `IIUniversalStart`, `IIUniversalSetAnchorMode`, `IIUniversalIsInitialized`).
 
+v5.0.0 adds server-synced Gorilla Tag cosmetics and menu upgrades:
+
+- **Online Sync (Cosmetics tab):** before each serve, menu-granted cosmetic ids
+  are re-added to `VRRig._playerOwnedCosmetics` /
+  `concatStringCosmeticsAllowed` when Gorilla Tag's PlayFab inventory callback
+  clears them, then `CosmeticsController.UpdateWornCosmetics(true)` merges the
+  worn set and sends `RPC_UpdateCosmeticsWithTryonPacked` to the private lobby.
+  Auto Resync re-applies on outfit/rig/allow-list changes and every few
+  seconds; Send Worn Now forces an immediate sync; Status & Limits reports
+  sync state and the visibility limits.
+- **ME-to-ME Display:** other ME clients add the cosmetic ids received from a
+  remote rig's `cosmeticSet`/`mergedSet` to that rig's `_temporaryCosmetics`
+  set and call `SetCosmeticsActive(false)`, so ME-synced outfits render even
+  when the local account does not own them. Vanilla Gorilla Tag clients still
+  enforce `VRRig.IsItemAllowed` and will not render unowned items; permanent
+  server-side unlocks are out of scope. GT 1.1.155: private lobby and a
+  secondary account are strongly recommended (account-ban risk).
+- **ESP / player tags 2.0:** pooled TextMesh name/distance labels with mode
+  (name+distance / name / distance), color, scale and range settings, name
+  extraction from GT rigs, camera billboarding, cap 32 tags.
+- **Net prefab browser + spawn presets:** 3 saved spawn presets
+  (slot/save/load/spawn/clear/info) persisted with the active position/kind.
+- **Mod profiles, favorites, recents:** 3 profile slots save/restore all
+  toggle/cycle/slider mods; Favorites / Recent virtual sub-tabs appear when
+  populated; press B (right controller secondary) or F while hovering a row
+  to favorite it. Persisted in the host app's private
+  `files/UniversalMenu/store.cfg` with a 0.45 s debounced atomic flush.
+- **UI polish:** 42 themes (Cobalt, Magma, Jade, Rose Gold, Abyss, Citrus,
+  Lavender, Titanium, Firefly, Glacier, Royal Blood, Hologram added) and 10 UI
+  sound packs; crash-hardening across movement/world/game mods (validated
+  wrapper headers before `IsAlive`/`op_Equality`, guarded component caches).
+- **Versions:** v5.0.0 / versionCode 500 / library version 50000 across APK,
+  `me.sh` and `libIIUniversalMenu.so`. Built artifacts: `ME-Injector.apk`
+  40370529 bytes md5 `def1e1c69314434aedc50cd3c5d799fa`; `me-device.zip`
+  40189453 bytes md5 `c355a7b20a5f843a05981d077688da55`; `libIIUniversalMenu.so`
+  14801784 bytes md5 `d451a296b25c9819090f82b8446f3b2f`. Deployed on Quest 3S
+  (Android 14): APK installed on user 0 and user 10; payload markers
+  `.menu.version 5.0.0`, `.payload.ok 5.0.0:d451a2...:1fac4a...`,
+  `.bundle.md5 c355a7...`; the one-time sweep replaced 38 stale libraries
+  (TDiB and `dev.vrfrida` untouched).
+
 v4.9.7 adds Lethal Ape (`com.Karma.LethalApe`, Unity 6000.2.6f2) support
 after the reported `JNI_OnLoad returned -1`:
 
@@ -268,7 +309,7 @@ after the reported `JNI_OnLoad returned -1`:
   4.9.7:e5d869...`. Lethal Ape was restarted (pid 17947, user 10) and
   injected with `me.sh lethal`; `last_inject.log` showed `ME_DLOPEN_OK
   base=0x7bfc87a000 size=14913536 via=dlopen-now version=40907`,
-  `ME_LIB_VERSION 40907`, `ME_ANCHOR req=3 ret=3 state=ok`, `ME_INIT 1`,
+  `ME_LIB_VERSION 50000`, `ME_ANCHOR req=3 ret=3 state=ok`, `ME_INIT 1`,
   `ME_ONLOAD_OK ret=65542 vm=0xb400007f6a389540 base=0x7bfc87a000 init=1`,
   `.loaded.17947 = 4.9.7:e5d869736b64ebc0f71eaae783a08446:6406419:454346`,
   and mapped inode 6406419 matched. Logcat showed `il2cpp symbols

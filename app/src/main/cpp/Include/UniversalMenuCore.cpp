@@ -1,5 +1,6 @@
 ﻿#include "UniversalMenu.hpp"
 #include "Soundboard.hpp"
+#include "UniversalMenuStore.hpp"
 #include <atomic>
 #include <cstdio>
 
@@ -21,7 +22,7 @@ extern "C" __attribute__((visibility("default"))) int IIUniversalSetAnchorMode(i
 // older libIIUniversalMenu.so (for example a stale copy left in another user
 // or app data dir) must never be reported as a successful injection.
 extern "C" __attribute__((visibility("default"))) int IIUniversalMenuVersion() {
-    return 40907;
+    return 50000;
 }
 
 void* FindClassAnywhere(const char* name) {
@@ -111,11 +112,13 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v4.9.7 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v5.0.0 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
+    UM::Store::Init();
     BuildMods();
     ApplyBuiltinDescriptions();
+    LoadStoreState();
     SB::Init();
     InstallHooks();
     initialized = true;
@@ -190,6 +193,7 @@ void Menu::Tick() {
             pendingBind = false;
             uiDirtyText = true;
             PlayUiSound(SFX_CLOSE);
+            SaveStoreState();
         }
         Haptic(0.3f, 0.03f);
         Log("menu %s", open ? "opened" : "closed");
@@ -230,6 +234,14 @@ void Menu::Tick() {
     }
 
     ModsTick(dt, realDt);
+    {
+        UM::Store::Tick(realNow);
+        static float nextStoreSave = 0.f;
+        if (realNow >= nextStoreSave) {
+            nextStoreSave = realNow + 3.f;
+            if (initialized) SaveStoreState();
+        }
+    }
 
     if (!open && searchTyping) CloseSearchKeyboard(false);
     if (uiCreated) {
@@ -302,7 +314,7 @@ void Menu::EnsureRefs(bool force) {
         }
         if (isDumb && !playerRb) {
             void* dp = DumbPlayer();
-            if (dp) {
+            if (dp && IsPlausibleObject(dp) && IsReadableAddress(reinterpret_cast<char*>(dp) + 0x78, sizeof(void*))) {
                 void* rb = *reinterpret_cast<void**>(reinterpret_cast<char*>(dp) + 0x78);
                 if (rb && IsAlive(rb)) playerRb = rb;
             }
@@ -367,7 +379,8 @@ void Menu::EnsurePlayer(bool force) {
             if (go && tr && IsAlive(go) && IsAlive(tr)) {
                 playerGO = go;
                 playerT = tr;
-                playerRb = *reinterpret_cast<void**>(reinterpret_cast<char*>(dp) + 0x78);
+                playerRb = (IsReadableAddress(reinterpret_cast<char*>(dp) + 0x78, sizeof(void*)))
+                        ? *reinterpret_cast<void**>(reinterpret_cast<char*>(dp) + 0x78) : nullptr;
                 if (!playerRb || !IsAlive(playerRb))
                     playerRb = cRigidbody ? GOGetComponent(go, cRigidbody) : nullptr;
                 playerCC = cCharacterController ? GOGetComponent(go, cCharacterController) : nullptr;
@@ -390,8 +403,10 @@ void Menu::EnsurePlayer(bool force) {
                 playerGO = go;
                 playerT = tr;
                 playerRb = GetInstObject(kp, kordPlayerCls, "dci");
-                if (!playerRb || !IsAlive(playerRb))
-                    playerRb = *reinterpret_cast<void**>(reinterpret_cast<char*>(kp) + 0x78);
+                if (!playerRb || !IsAlive(playerRb)) {
+                    if (IsReadableAddress(reinterpret_cast<char*>(kp) + 0x78, sizeof(void*)))
+                        playerRb = *reinterpret_cast<void**>(reinterpret_cast<char*>(kp) + 0x78);
+                }
                 if (!playerRb || !IsAlive(playerRb))
                     playerRb = cRigidbody ? GOGetComponent(go, cRigidbody) : nullptr;
                 playerCC = cCharacterController ? GOGetComponent(go, cCharacterController) : nullptr;
@@ -801,7 +816,7 @@ void Menu::RefreshAimHand() {
     if (!found && isDumb) {
         // Dumb Fun Sandbox: GorillaLocomotion.Player right-hand transform (+0x40).
         void* dp = DumbPlayer();
-        if (dp) {
+        if (dp && IsPlausibleObject(dp) && IsReadableAddress(reinterpret_cast<char*>(dp) + 0x40, sizeof(void*))) {
             void* tr = *reinterpret_cast<void**>(reinterpret_cast<char*>(dp) + 0x40);
             if (tr && IsAlive(tr) && Distance(GetPosition(tr), camPos) <= 1.7f) found = tr;
         }
@@ -1259,6 +1274,16 @@ void Menu::ActivateMod(Mod& m) {
     } else {
         if (m.onAction) m.onAction();
     }
+    {
+        int foundCat = -1;
+        for (int c = 0; c < (int) cats.size() && c < MAX_CATS && foundCat < 0; c++) {
+            for (auto& mm : cats[(size_t) c].mods) {
+                if (&mm == &m) { foundCat = c; break; }
+            }
+        }
+        if (foundCat >= 0) RecordRecentMod(foundCat, m.id);
+        if (IsPersistedSettingId(m.id)) SaveStoreState();
+    }
     uiDirtyText = true;
 }
 
@@ -1542,6 +1567,7 @@ void Menu::ResetAllMods() {
     for (int i = 0; i < ITEM_SLOTS; i++) uiFlashT[i] = 0.f;
     uiDirtyLayout = true;
     uiDirtyText = true;
+    if (storeLoaded) SaveStoreState();
     Notify("All mods reset", 2.5f);
 }
 
@@ -1553,7 +1579,7 @@ void Menu::ModsTick(float d, float rd) {
     LagTick(rd);
     if (overlayCleanupPending) {
         overlayCleanupPending = false;
-        if (!espEnabled && !tracersEnabled && !NetPrefabScannerActive()) CleanupOverlayPools();
+        if (!espEnabled && !tracersEnabled && !espTagsOn && !NetPrefabScannerActive()) CleanupOverlayPools();
     }
     if (flyEnabled) FlyTick(d);
     if (noclipActive) NoclipTick();
@@ -1662,7 +1688,7 @@ void Menu::ModsTick(float d, float rd) {
         }
     }
     if (fogOffActive && RSGetFog()) RSSetFog(false);
-    if (espEnabled || tracersEnabled || NetPrefabScannerActive()) UpdateESP(realNow);
+    if (espEnabled || tracersEnabled || espTagsOn || NetPrefabScannerActive()) UpdateESP(realNow);
 
     bool anyAudio = audioMuteAll || audioLoopAll || audioSpatialOff || audioDopplerOff ||
                     audioPaused || audioPitchIdx > 0 || audioVolIdx > 0 ||

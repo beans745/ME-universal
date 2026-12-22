@@ -17,31 +17,35 @@ namespace UM {
 // use private lobbies and be aware of anti-cheat / account-ban risk.
 // ---------------------------------------------------------------------------
 
+static bool KRawOk(void* inst, size_t off, size_t n) {
+    if (!inst || off > 0x20000 || !IsPlausibleObject(inst)) return false;
+    return IsReadableAddress(reinterpret_cast<char*>(inst) + off, n);
+}
 static void* KRawPtr(void* inst, size_t off) {
-    if (!inst) return nullptr;
+    if (!KRawOk(inst, off, sizeof(void*))) return nullptr;
     return *reinterpret_cast<void**>(reinterpret_cast<char*>(inst) + off);
 }
 static float KRawFloat(void* inst, size_t off, float def = 0.f) {
-    if (!inst) return def;
+    if (!KRawOk(inst, off, sizeof(float))) return def;
     return *reinterpret_cast<float*>(reinterpret_cast<char*>(inst) + off);
 }
 static void KRawSetFloat(void* inst, size_t off, float v) {
-    if (inst) *reinterpret_cast<float*>(reinterpret_cast<char*>(inst) + off) = v;
+    if (KRawOk(inst, off, sizeof(float))) *reinterpret_cast<float*>(reinterpret_cast<char*>(inst) + off) = v;
 }
 static int KRawInt(void* inst, size_t off, int def = 0) {
-    if (!inst) return def;
+    if (!KRawOk(inst, off, sizeof(int))) return def;
     return *reinterpret_cast<int*>(reinterpret_cast<char*>(inst) + off);
 }
 static bool KRawBool(void* inst, size_t off, bool def = false) {
-    if (!inst) return def;
+    if (!KRawOk(inst, off, sizeof(unsigned char))) return def;
     return *reinterpret_cast<unsigned char*>(reinterpret_cast<char*>(inst) + off) != 0;
 }
 static Vector2 KRawVec2(void* inst, size_t off, Vector2 def = {0.f, 0.f}) {
-    if (!inst) return def;
+    if (!KRawOk(inst, off, sizeof(Vector2))) return def;
     return *reinterpret_cast<Vector2*>(reinterpret_cast<char*>(inst) + off);
 }
 static Vector3 KRawVec3(void* inst, size_t off, Vector3 def = {0.f, 0.f, 0.f}) {
-    if (!inst) return def;
+    if (!KRawOk(inst, off, sizeof(Vector3))) return def;
     return *reinterpret_cast<Vector3*>(reinterpret_cast<char*>(inst) + off);
 }
 static std::string KRawStr(void* inst, size_t off) {

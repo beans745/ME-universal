@@ -33,7 +33,7 @@ static std::string HFmt(const char* fmt, ...) {
 }
 
 static void* HClassOf(void* obj) {
-    if (!obj) return nullptr;
+    if (!obj || !IsReadableAddress(obj, 8)) return nullptr;
     return *reinterpret_cast<void**>(obj);
 }
 
@@ -1617,7 +1617,7 @@ static void HStaticStatusSummary() {
     void* rr = HInvokeGet(FindMethod(HPhotonClass(), "get_CloudRegion", {}, false), nullptr, nullptr, &rok);
     if (rok && rr) region = ReadStringRaw(rr);
     if (region.empty()) region = "?";
-    std::string s = "ME v4.9.7 | mods=" + std::to_string(HCountMods(m)) +
+    std::string s = "ME v5.0.0 | mods=" + std::to_string(HCountMods(m)) +
                     " | room=" + (inRoom ? "yes" : "no") + (master ? "*" : "") +
                     " | players=" + players + " | region=" + region +
                     " | admin=" + (m->netAdminOn ? "on" : "off") +
@@ -1880,13 +1880,18 @@ static bool HFieldWriteStringPtr(void* obj, void* cls, const char* name, size_t 
 // ---------------------------------------------------------------------------
 static const char* kHNames[5] = {nullptr, "Admin", "Owner", "Moderator", "ME v4.0"};
 
+static bool HOkAt(void* inst, size_t off, size_t n) {
+    if (!inst || off > 0x40000 || !IsPlausibleObject(inst)) return false;
+    return IsReadableAddress(reinterpret_cast<char*>(inst) + off, n);
+}
+
 static void* HPtrAt(void* inst, size_t off) {
-    if (!inst) return nullptr;
+    if (!HOkAt(inst, off, sizeof(void*))) return nullptr;
     return *reinterpret_cast<void**>(reinterpret_cast<char*>(inst) + off);
 }
 
 static int HIntAt(void* inst, size_t off, int def = 0) {
-    if (!inst) return def;
+    if (!HOkAt(inst, off, sizeof(int))) return def;
     return *reinterpret_cast<int*>(reinterpret_cast<char*>(inst) + off);
 }
 
@@ -3197,11 +3202,11 @@ void Menu::BuildHugeMods() {
                " mods | 30 themes | 11 styles | 16 UI SFX | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
         "Shows the v4.0 huge-update summary with the live mod count, theme/style/UI SFX totals and the always-on web GUI note.");
-    AddMod(0, "m_about41", "About ME universal v4.9.7", ModType::Action, nullptr, [this]() {
-        Notify("ME universal v4.9.7 | " + std::to_string(HCountMods(this)) +
-               " mods | fingertip touch ball | Y (left) toggle | menu search | handheld menu | auto cosmetics | 12 tabs", 5.f);
+    AddMod(0, "m_about41", "About ME universal v5.0.0", ModType::Action, nullptr, [this]() {
+        Notify("ME universal v5.0.0 | " + std::to_string(HCountMods(this)) +
+               " mods | synced cosmetics | ESP tags 2.0 | net prefabs + presets | profiles + favorites | themes + sounds", 5.f);
     }, nullptr, {}, false, nullptr,
-        "Shows the v4.9.7 summary with the live mod count: menu opens/closes with Y on the LEFT controller, handheld touch clicks at your gorilla index fingertip with a small visible ball at the click point, and the SEARCH keyboard/result flow is complete (type, DONE, paged results, edit/exit). Also keeps the v4.9 high-contrast menu redesign, handheld panel ON by default, stealth injection, auto cosmetics, game lag and always-on Web GUI. v4.9.7 adds support for Lethal Ape's obfuscated IL2CPP runtime exports (Unity 6000.2) while keeping the global stale-library sweep and loaded-library verification of earlier releases.");
+        "Shows the v5.0.0 summary with the live mod count: ONLINE SYNCED COSMETICS (sends equipped cosmetics via Gorilla Tag's own RPC_UpdateCosmeticsWithTryonPacked, auto-resyncs when the allow-list is cleared, and ME clients can display ME-sent outfits), ESP / player tags 2.0 (pooled TextMesh name / distance labels with modes, colors, scale and range), Net prefab browser + 3 spawn presets, 3 mod profiles + Favorites / Recent sub-tabs, and 42 themes / 10 UI sound packs. Keeps the v4.9 menu redesign, handheld fingertip touch ball, Y (left controller) toggle, search flow, stealth injection, stale-library sweep and library version guard. GT 1.1.155: modifying cosmetics can risk your account - use a private lobby and a secondary account; permanent server-side unlocks are out of scope.");
 
     // ======================= MOVEMENT (1) =======================
     addBump(1, "mv_fly_plus", "Fly Speed +", "flyspeed", +1, 1,

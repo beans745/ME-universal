@@ -1,4 +1,4 @@
-ME Universal Menu v4.9.7 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v5.0.0 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.9.7
-                         (md5 e5d869736b64ebc0f71eaae783a08446,
-                         14159232 bytes; 16 KB segment-aligned)
+  libIIUniversalMenu.so  ME Universal Menu v5.0.0
+                         (md5 d451a296b25c9819090f82b8446f3b2f,
+                         14801784 bytes; 16 KB segment-aligned)
   me_dlopen.js.in        Stage 1 loader: dlopen with dlerror diagnostics,
                          lazy-binding and android_dlopen_ext(fd) fallback
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
@@ -61,6 +61,24 @@ Updating the payload:
   - `sh me.sh status` shows the active menu version.
   - Injector branding (v4.9.4+): ME-Injector.apk uses the galaxy "ME"
     logo for its launcher icon and in the app header.
+  - Server-synced cosmetics + v5.0.0:
+      * Cosmetics tab -> Online Sync: the menu adds equipped items to the
+        local allow-list and calls CosmeticsController.UpdateWornCosmetics(true)
+        so the packed cosmetic set is sent to the private lobby with
+        RPC_UpdateCosmeticsWithTryonPacked.  Auto Resync re-adds menu-granted
+        ids after Gorilla Tag's PlayFab inventory callback clears them and
+        re-sends when your outfit, rig or allow-list changes.  ME-to-ME Display
+        lets other ME users' clients render your ME-synced cosmetics by adding
+        the ids they receive to that remote rig's _temporaryCosmetics set.
+        Vanilla clients still block unowned items via VRRig.IsItemAllowed;
+        permanent server-side unlocks are out of scope.  GT 1.1.155: use a
+        private lobby and a secondary account (account-ban risk).
+      * ESP / player tags 2.0 (pooled TextMesh name / distance labels with mode,
+        color, scale and range settings), Net prefab browser + 3 spawn presets,
+        3 mod profiles + Favorites / Recent sub-tabs, 42 themes and 10 UI sound
+        packs.  Crash-hardening pass across movement / world / game mods.
+      * Settings, favorites, recents, profiles and net presets persist in the
+        host app's private files dir: files/UniversalMenu/store.cfg.
   - Lethal Ape support (v4.9.7): Lethal Ape (com.Karma.LethalApe, Unity
     6000.2) obfuscates its IL2CPP runtime exports in libil2cpp.so: its 241
     standard il2cpp_* exports are replaced by per-build random names (in
@@ -77,7 +95,7 @@ Updating the payload:
         (/data/user/*/*/files, cache/bundled-payload, code_cache, no_backup),
         /data/data, /data/local/tmp and /data/media through init's mount
         namespace (/proc/1/root), and atomically replaces every stale
-        libIIUniversalMenu*.so with the verified v4.9.7 library.  Owner,
+        libIIUniversalMenu*.so with the verified v5.0.0 library.  Owner,
         group, mode and the directory's SELinux label are preserved, the
         replacement is MD5-verified, and TDiB
         (com.jittles.thedayitbegan, and *tdib* backups) is always skipped.
@@ -91,16 +109,16 @@ Updating the payload:
         deployed MD5 is re-verified and the mapped inode(s) in
         /proc/<pid>/maps must equal the deployed inode after dlopen and
         after the stability wait.
-      * The library exports IIUniversalMenuVersion() returning 40907.
+      * The library exports IIUniversalMenuVersion() returning 50000.
         Stage 1 checks it after dlopen (and rejects an already-mapped older
-        library) and logs `ME_DLOPEN_OK ... version=40907`.  Stage 2 checks it
-        before JNI_OnLoad and logs `ME_LIB_VERSION 40907`; stale libraries
+        library) and logs `ME_DLOPEN_OK ... version=50000`.  Stage 2 checks it
+        before JNI_OnLoad and logs `ME_LIB_VERSION 50000`; stale libraries
         log `ME_ONLOAD_ERR stale libIIUniversalMenu.so ...` and are not
         loaded.  me.sh requires the version marker plus `ME_INIT 1` and
         writes a per-process `.loaded.<pid>` marker
         (version:md5:inode:starttime), so status no longer depends on logcat
-        rotation.  Status/menus show `MENU LOADED v4.9.7`,
-        `MAPPED v4.9.7 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
+        rotation.  Status/menus show `MENU LOADED v5.0.0`,
+        `MAPPED v5.0.0 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
   - Fast startup fix (v4.9.6): stale-session cleanup now runs a single
     `ps -A -o PID,ARGS | awk` pass instead of looping /proc/[0-9]* with
     tr/sed per process (which forked thousands of processes, adding tens of
@@ -180,7 +198,7 @@ Stage 1 dlopen diagnostics (v4.9.5):
     namespace or lazy-symbol quirks can still succeed.
   - Since v4.9.6 it also verifies IIUniversalMenuVersion() == 40907 after
     every load attempt (and for an already-mapped library), logging
-    `ME_DLOPEN_OK ... version=40907` or `ME_DLOPEN_ERR stale ...` and
+    `ME_DLOPEN_OK ... version=50000` or `ME_DLOPEN_ERR stale ...` and
     stopping instead of reporting a stale library as loaded.
   - The deployed library is copied into the app's own files/ directory with
     the app UID, mode 755 and the SELinux label taken from the app's

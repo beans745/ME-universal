@@ -662,6 +662,15 @@ bool SetStaticFieldRaw(const void* field, const void* in, size_t size) {
 
 bool GetInstanceFieldRaw(void* obj, const void* field, void* out, size_t size) {
     if (!obj || !field || !out || !api.field_get_value) return false;
+    // Hardening (v5.0): never hand an unreadable instance pointer or a field
+    // offset outside the object to il2cpp_field_get_value. Stale Unity wrapper
+    // pointers used to crash here during noclip/scene-change cleanup.
+    if (!IsReadableAddress(obj, 0x10)) return false;
+    if (api.field_get_offset) {
+        size_t off = api.field_get_offset(field);
+        if (off >= 0x10 && size > 0 && !IsReadableAddress(reinterpret_cast<char*>(obj) + off, size))
+            return false;
+    }
     memset(out, 0, size);
     api.field_get_value(obj, field, out);
     return true;
@@ -669,6 +678,12 @@ bool GetInstanceFieldRaw(void* obj, const void* field, void* out, size_t size) {
 
 bool SetInstanceFieldRaw(void* obj, const void* field, const void* in, size_t size) {
     if (!obj || !field || !in || !api.field_set_value) return false;
+    if (!IsReadableAddress(obj, 0x10)) return false;
+    if (api.field_get_offset) {
+        size_t off = api.field_get_offset(field);
+        if (off >= 0x10 && size > 0 && !IsReadableAddress(reinterpret_cast<char*>(obj) + off, size))
+            return false;
+    }
     if (UrFieldIsReference(field)) {
         if (size < sizeof(void*)) return false;
         void* ref = nullptr;
@@ -686,7 +701,7 @@ void* NewStringRaw(const char* s) {
 }
 
 std::string ReadStringRaw(void* monoString) {
-    if (!monoString) return "";
+    if (!monoString || !IsReadableAddress(monoString, 0x14)) return "";
     int32_t len = 0;
     const uint16_t* chars = nullptr;
     if (api.string_length && api.string_chars) {
@@ -696,7 +711,7 @@ std::string ReadStringRaw(void* monoString) {
         memcpy(&len, reinterpret_cast<char*>(monoString) + 0x10, sizeof(len));
         chars = reinterpret_cast<const uint16_t*>(reinterpret_cast<char*>(monoString) + 0x14);
     }
-    if (len <= 0 || !chars) return "";
+    if (len <= 0 || len > 65536 || !chars || !IsReadableAddress(chars, (size_t) len * 2)) return "";
     std::string out;
     out.reserve((size_t) len * 2);
     for (int32_t i = 0; i < len; i++) {

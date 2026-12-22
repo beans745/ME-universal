@@ -44,7 +44,7 @@ namespace {
 // ---------------------------------------------------------------------------
 // tiny reflection helpers (unique to this translation unit)
 // ---------------------------------------------------------------------------
-void* LClassOf(void* obj) { return obj ? *reinterpret_cast<void**>(obj) : nullptr; }
+void* LClassOf(void* obj) { return (obj && IsReadableAddress(obj, 8)) ? *reinterpret_cast<void**>(obj) : nullptr; }
 
 const char* LClsName(const void* cls) {
     return (cls && api.class_get_name) ? api.class_get_name(cls) : nullptr;

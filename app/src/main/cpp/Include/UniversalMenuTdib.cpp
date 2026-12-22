@@ -11,30 +11,34 @@ namespace UM {
 // MovementWatch / IntegrityReport - use private lobbies and client-side mods.
 // ---------------------------------------------------------------------------
 
+static bool RawOk(void* inst, size_t off, size_t n) {
+    if (!inst || off > 0x40000 || !IsPlausibleObject(inst)) return false;
+    return IsReadableAddress(reinterpret_cast<char*>(inst) + off, n);
+}
 static void* RawPtr(void* inst, size_t off) {
-    if (!inst) return nullptr;
+    if (!RawOk(inst, off, sizeof(void*))) return nullptr;
     return *reinterpret_cast<void**>(reinterpret_cast<char*>(inst) + off);
 }
 static float RawFloat(void* inst, size_t off, float def = 0.f) {
-    if (!inst) return def;
+    if (!RawOk(inst, off, sizeof(float))) return def;
     return *reinterpret_cast<float*>(reinterpret_cast<char*>(inst) + off);
 }
 static void RawSetFloat(void* inst, size_t off, float v) {
-    if (inst) *reinterpret_cast<float*>(reinterpret_cast<char*>(inst) + off) = v;
+    if (RawOk(inst, off, sizeof(float))) *reinterpret_cast<float*>(reinterpret_cast<char*>(inst) + off) = v;
 }
 static bool RawBool(void* inst, size_t off, bool def = false) {
-    if (!inst) return def;
+    if (!RawOk(inst, off, sizeof(bool))) return def;
     return *reinterpret_cast<bool*>(reinterpret_cast<char*>(inst) + off) != 0;
 }
 static void RawSetBool(void* inst, size_t off, bool v) {
-    if (inst) *reinterpret_cast<bool*>(reinterpret_cast<char*>(inst) + off) = v ? 1 : 0;
+    if (RawOk(inst, off, sizeof(bool))) *reinterpret_cast<bool*>(reinterpret_cast<char*>(inst) + off) = v ? 1 : 0;
 }
 static int RawInt(void* inst, size_t off, int def = 0) {
-    if (!inst) return def;
+    if (!RawOk(inst, off, sizeof(int))) return def;
     return *reinterpret_cast<int*>(reinterpret_cast<char*>(inst) + off);
 }
 static void RawSetInt(void* inst, size_t off, int v) {
-    if (inst) *reinterpret_cast<int*>(reinterpret_cast<char*>(inst) + off) = v;
+    if (RawOk(inst, off, sizeof(int))) *reinterpret_cast<int*>(reinterpret_cast<char*>(inst) + off) = v;
 }
 
 void* Menu::TdibPlayer() {

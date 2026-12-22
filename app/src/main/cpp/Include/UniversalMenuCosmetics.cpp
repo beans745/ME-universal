@@ -34,7 +34,7 @@ namespace {
 // ---------------------------------------------------------------------------
 // basic managed helpers
 // ---------------------------------------------------------------------------
-void* CClassOf(void* obj) { return obj ? *reinterpret_cast<void**>(obj) : nullptr; }
+void* CClassOf(void* obj) { return (obj && IsReadableAddress(obj, 8)) ? *reinterpret_cast<void**>(obj) : nullptr; }
 
 const char* CClsName(void* cls) {
     return (cls && api.class_get_name) ? api.class_get_name(cls) : nullptr;
@@ -435,6 +435,28 @@ struct CosState {
     bool unlockApplied = false;
     std::string lastError;
     bool diagLogged = false;
+
+    // ---- v5.0 server-synced cosmetics (UpdateWornCosmetics(bool) + ME-to-ME display)
+    struct SyncRemoteRig {
+        void* rig = nullptr;
+        void* temp = nullptr;
+        GcHandle rigHandle = 0;
+        std::vector<std::string> added;
+        std::string sig;
+        bool seen = false;
+    };
+    bool syncAuto = true;         // auto re-allow / re-sync local worn cosmetics
+    bool meAllowRemote = true;    // ME-to-ME: allow remote rigs' synced items client-side
+    void* syncLocalRig = nullptr;
+    void* syncOwnedSet = nullptr;
+    std::vector<std::string> syncGrantedIds;
+    std::unordered_set<std::string> syncGrantedSet;
+    std::vector<std::string> syncLastWorn;
+    int syncProbeIdx = 0;
+    float syncNextTick = 0.f;
+    float syncNextResync = 0.f;
+    std::vector<SyncRemoteRig> syncRemoteRigs;
+    bool syncLoggedOnce = false;
 };
 
 CosState g_cos;
@@ -1271,11 +1293,180 @@ void CScanGT(void* cls) {
                    (inst ? (fast ? "" : " (fallback catalog)") : " (instance not found - enter a lobby)");
 }
 
+// ---- v5.0 sync helpers ----------------------------------------------------
+// Cheap allow-list ensure used before applying/syncing worn items: adds the ids
+// to VRRig._playerOwnedCosmetics and concatStringCosmeticsAllowed only (no
+// wardrobe refresh, no notification). Returns how many ids were newly added.
+int CGTAllowIdsQuiet(const std::vector<std::string>& ids) {
+    if (ids.empty()) return 0;
+    void* cls = g_cos.adapterClass;
+    void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
+    g_cos.adapterInst = inst;
+    int added = 0;
+    void* rig = CGTGetLocalRig();
+    void* owned = CGTGetOwnedSet(rig);
+    if (owned) {
+        for (const std::string& id : ids) {
+            if (id.empty() || id == "NOTHING" || id == "null" || id.size() > 120) continue;
+            if (CListAddString(owned, id)) {
+                g_cos.addedListItems.push_back({owned, id});
+                added++;
+            }
+        }
+    }
+    if (cls && inst) {
+        void* cf = FindField(cls, "concatStringCosmeticsAllowed");
+        if (!cf) cf = FindField(cls, "concatStringOfCosmeticsAllowed");
+        if (cf && CFieldKind(cf) == 0x0e) {
+            void* csp = nullptr;
+            std::string orig;
+            if (GetInstanceFieldRaw(inst, cf, &csp, sizeof(csp)) && csp && CReadable(csp, 0x14))
+                orig = ReadStringRaw(csp);
+            if (orig.size() > 512 * 1024) orig.resize(512 * 1024);
+            std::string next = orig;
+            int concatAdded = 0;
+            for (const std::string& id : ids) {
+                if (id.empty() || id == "NOTHING" || id == "null" || id.size() > 120) continue;
+                if (next.find(id) != std::string::npos) continue;
+                next += id;
+                concatAdded++;
+            }
+            if (concatAdded > 0) {
+                bool saved = false;
+                for (auto& s : g_cos.savedStrings)
+                    if (s.obj == inst && s.field == cf) { saved = true; break; }
+                if (!saved && g_cos.savedStrings.size() < 64)
+                    g_cos.savedStrings.push_back({inst, cf, orig});
+                CWriteInstStr(inst, cf, next);
+            }
+        }
+    }
+    return added;
+}
+
+// Resolve CosmeticsController.UpdateWornCosmetics(bool sync) (fallback: the
+// no-arg overload) once per class. Cached because method scanning every sync
+// would be wasteful on the game thread.
+MethodRef CGTFindUpdateWornMethod(void* cls) {
+    static std::unordered_map<void*, MethodRef> cache;
+    auto it = cache.find(cls);
+    if (it != cache.end()) return it->second;
+    MethodRef boolOne, noArg;
+    const void* cur = cls;
+    for (int depth = 0; cur && depth < 6; depth++) {
+        void* iter = nullptr;
+        const void* m = nullptr;
+        while ((m = api.class_get_methods(cur, &iter))) {
+            const char* mn = api.method_get_name ? api.method_get_name(m) : nullptr;
+            if (!mn || strcmp(mn, "UpdateWornCosmetics") != 0) continue;
+            uint32_t pc = api.method_get_param_count ? api.method_get_param_count(m) : 0;
+            MethodRef mr = CMakeMethod(cur, m, mn);
+            if (!mr.valid()) continue;
+            if (pc == 1) {
+                int k = CParamKind(m, 0);
+                if ((k == 0x02 || k == 0x05 || k == 0x08 || k == 0x11) && !boolOne.valid())
+                    boolOne = mr;
+            } else if (pc == 0 && !noArg.valid()) {
+                noArg = mr;
+            }
+        }
+        if (boolOne.valid()) break;
+        cur = api.class_get_parent(cur);
+    }
+    MethodRef pick = boolOne.valid() ? boolOne : noArg;
+    cache.emplace(cls, pick);
+    return pick;
+}
+
+bool CGTUpdateWorn(void* cls, void* inst, bool sync) {
+    if (!cls || !inst) return false;
+    MethodRef m = CGTFindUpdateWornMethod(cls);
+    if (!m.valid() || !m.info) return false;
+    uint32_t pc = api.method_get_param_count ? api.method_get_param_count(m.info) : 0;
+    bool ok = false;
+    if (pc == 1) CCall(m, inst, {CArg::Bool(sync)}, &ok, nullptr);
+    else CCall(m, inst, {}, &ok, nullptr);
+    return ok;
+}
+
+// Read the equipped cosmetic item ids of a VRRig's cosmeticSet/mergedSet.
+// items is a managed CosmeticItem[]; read raw structs with catalog offsets.
+std::vector<std::string> CGTReadRigSetIds(void* rig, void* rigCls, GtCatalog& cat) {
+    std::vector<std::string> out;
+    if (!rig || !rigCls || !cat.hasRaw()) return out;
+    static const char* kSetFields[] = {"cosmeticSet", "mergedSet"};
+    for (const char* setName : kSetFields) {
+        void* sf = FindField(rigCls, setName);
+        if (!sf) continue;
+        void* set = nullptr;
+        if (!CReadRefField(rig, sf, set) || !set || !CReadable(set, 0x10)) continue;
+        void* setCls = CClassOf(set);
+        if (!setCls) continue;
+        void* itf = FindField(setCls, "items");
+        if (!itf) continue;
+        void* arr = nullptr;
+        if (!CReadRefField(set, itf, arr) || !arr || !CReadable(arr, 0x20)) continue;
+        uint32_t n = ArrayLength(arr);
+        if (n > 64) n = 64;
+        const char* base = (const char*) arr + 0x20;
+        out.clear();
+        for (uint32_t i = 0; i < n; i++) {
+            const char* e = base + (size_t) i * (size_t) cat.elemSize;
+            if (!CReadable(e + cat.nameOff, sizeof(void*))) continue;
+            std::string id = CGTReadRawStr(e, cat.nameOff);
+            if (id.empty() || id == "NOTHING" || id == "null") continue;
+            out.push_back(id);
+        }
+        if (!out.empty()) return out;
+    }
+    return out;
+}
+
+// Read currentWornSet item ids from the CosmeticsController instance.
+std::vector<std::string> CGTReadWornSetIds(void* cls, void* inst, GtCatalog& cat) {
+    std::vector<std::string> out;
+    if (!cls || !inst || !cat.hasRaw()) return out;
+    void* sf = FindField(cls, "currentWornSet");
+    if (!sf) sf = FindField(cls, "tryOnSet");
+    if (!sf) return out;
+    void* set = nullptr;
+    if (!CReadRefField(inst, sf, set) || !set || !CReadable(set, 0x10)) return out;
+    void* setCls = CClassOf(set);
+    if (!setCls) return out;
+    void* itf = FindField(setCls, "items");
+    if (!itf) return out;
+    void* arr = nullptr;
+    if (!CReadRefField(set, itf, arr) || !arr || !CReadable(arr, 0x20)) return out;
+    uint32_t n = ArrayLength(arr);
+    if (n > 64) n = 64;
+    const char* base = (const char*) arr + 0x20;
+    for (uint32_t i = 0; i < n; i++) {
+        const char* e = base + (size_t) i * (size_t) cat.elemSize;
+        if (!CReadable(e + cat.nameOff, sizeof(void*))) continue;
+        std::string id = CGTReadRawStr(e, cat.nameOff);
+        if (id.empty() || id == "NOTHING" || id == "null") continue;
+        out.push_back(id);
+    }
+    return out;
+}
+
+void CSyncRememberGranted(const std::vector<std::string>& ids) {
+    for (const std::string& id : ids) {
+        if (id.empty() || id == "NOTHING" || id == "null" || id.size() > 120) continue;
+        if (g_cos.syncGrantedSet.insert(id).second && g_cos.syncGrantedIds.size() < 4096)
+            g_cos.syncGrantedIds.push_back(id);
+    }
+}
+
 bool CGTApplyItem(const CosItem& it) {
     void* cls = g_cos.adapterClass;
     void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
     g_cos.adapterInst = inst;
     if (!cls || !inst) return false;
+    if (!it.id.empty() && it.id != "NOTHING" && it.id != "null") {
+        CSyncRememberGranted({it.id});
+        CGTAllowIdsQuiet({it.id});
+    }
     // Catalog entries are structs boxed by get_Item; re-fetch the entry from the
     // live list by index so a stale/unrooted box can never be passed to the game.
     void* itemObj = it.obj;
@@ -1325,7 +1516,7 @@ bool CGTApplyItem(const CosItem& it) {
         cur = api.class_get_parent(cur);
     }
     if (any) {
-        CCall(FindMethod(cls, "UpdateWornCosmetics", {}, false), inst, {}, nullptr, nullptr);
+        CGTUpdateWorn(cls, inst, true);
         CCall(FindMethod(cls, "UpdateWardrobeModelsAndButtons", {}, false), inst, {}, nullptr, nullptr);
     }
     return any;
@@ -1411,7 +1602,7 @@ void CGTRefreshWardrobe() {
         CCall(r, inst, {}, nullptr, nullptr);
     else
         CCall(FindMethod(cls, "UpdateWardrobeModelsAndButtons", {}, false), inst, {}, nullptr, nullptr);
-    CCall(FindMethod(cls, "UpdateWornCosmetics", {}, false), inst, {}, nullptr, nullptr);
+    CGTUpdateWorn(cls, inst, true);
 }
 
 // Give a specific set of GT cosmetic ids to the local player. The real gate is
@@ -1482,6 +1673,12 @@ void CGTGiveIds(const std::vector<std::string>& ids) {
         return;
     }
     msSince("catalog");
+    {
+        std::vector<std::string> granted;
+        granted.reserve(items.size());
+        for (auto& it : items) granted.push_back(it.id);
+        CSyncRememberGranted(granted);
+    }
 
     int ownedAdded = 0, concatAdded = 0, listAdded = 0;
     // 1) VRRig._playerOwnedCosmetics - the actual IsItemAllowed gate.
@@ -1721,6 +1918,314 @@ void CGTUnequipIds(const std::vector<std::string>& ids) {
         CCall(rem, inst, {CArg::Obj(set), CArg::Str(id), CArg::Bool(true)}, nullptr, nullptr);
     }
     CGTRefreshWardrobe();
+}
+
+void CDetect(bool force);
+
+// ===========================================================================
+// v5.0 online sync: local auto-resync + ME-to-ME remote display mode
+// ===========================================================================
+MethodRef CSyncRigSetActiveMethod(void* rigCls) {
+    static std::unordered_map<void*, MethodRef> cache;
+    auto it = cache.find(rigCls);
+    if (it != cache.end()) return it->second;
+    MethodRef found;
+    const void* cur = rigCls;
+    for (int depth = 0; cur && depth < 6 && !found.valid(); depth++) {
+        void* iter = nullptr;
+        const void* m = nullptr;
+        while ((m = api.class_get_methods(cur, &iter))) {
+            const char* mn = api.method_get_name ? api.method_get_name(m) : nullptr;
+            if (!mn || strcmp(mn, "SetCosmeticsActive") != 0) continue;
+            uint32_t pc = api.method_get_param_count ? api.method_get_param_count(m) : 0;
+            if (pc != 1) continue;
+            int k = CParamKind(m, 0);
+            if (k != 0x02 && k != 0x05 && k != 0x08) continue;
+            found = CMakeMethod(cur, m, mn);
+            if (found.valid()) break;
+        }
+        cur = api.class_get_parent(cur);
+    }
+    cache.emplace(rigCls, found);
+    return found;
+}
+
+void CSyncCallRigActive(void* rig, void* rigCls) {
+    if (!rig || !rigCls || !IsAlive(rig)) return;
+    MethodRef m = CSyncRigSetActiveMethod(rigCls);
+    if (m.valid()) CCall(m, rig, {CArg::Bool(false)}, nullptr, nullptr);
+}
+
+// VRRig._temporaryCosmetics (HashSet<string>): items listed here pass
+// IsItemAllowed() on this client, which lets ActivateCosmetics render a remote
+// rig's ME-synced cosmetic even when this client does not own it.
+void* CSyncRigTempSet(void* rig, void* rigCls) {
+    if (!rig || !rigCls) return nullptr;
+    static std::unordered_map<void*, void*> cache;
+    auto it = cache.find(rigCls);
+    void* f = nullptr;
+    if (it == cache.end()) {
+        f = FindField(rigCls, "_temporaryCosmetics");
+        if (!f) f = FindField(rigCls, "TemporaryCosmetics");
+        cache.emplace(rigCls, f);
+    } else {
+        f = it->second;
+    }
+    if (f) {
+        int k = CFieldKind(f);
+        if (k == 0x0e || k == 0x12 || k == 0x14 || k == 0x15 || k == 0x1c || k == 0x1d) {
+            void* temp = nullptr;
+            if (CReadRefField(rig, f, temp) && temp && CReadable(temp, 0x10)) return temp;
+            return nullptr;
+        }
+    }
+    MethodRef getter = FindMethod(rigCls, "get_TemporaryCosmetics", {}, false);
+    if (getter.valid()) {
+        bool ok = false;
+        void* temp = nullptr;
+        CCall(getter, rig, {}, &ok, &temp);
+        if (ok && temp && CReadable(temp, 0x10)) return temp;
+    }
+    return nullptr;
+}
+
+void CSyncRemoteClear() {
+    for (auto& rec : g_cos.syncRemoteRigs) {
+        void* target = (rec.rigHandle && api.gchandle_get_target) ? api.gchandle_get_target(rec.rigHandle) : rec.rig;
+        if (target && IsAlive(target)) {
+            void* temp = nullptr;
+            if (rec.temp && CReadable(rec.temp, 0x10)) temp = rec.temp;
+            else {
+                void* rigCls = CClassOf(target);
+                if (rigCls) temp = CSyncRigTempSet(target, rigCls);
+            }
+            if (temp) {
+                for (const std::string& id : rec.added) CListRemoveString(temp, id);
+                if (!rec.added.empty()) {
+                    void* rigCls = CClassOf(target);
+                    if (rigCls) CSyncCallRigActive(target, rigCls);
+                }
+            }
+        }
+        SafeGcHandleFree(rec.rigHandle);
+    }
+    g_cos.syncRemoteRigs.clear();
+}
+
+void CSyncLocalTick(void* cls, void* inst, GtCatalog* cat, float now) {
+    if (!g_cos.syncAuto) return;
+    if (!cls || !inst) return;
+    void* rig = CGTGetLocalRig();
+    void* owned = CGTGetOwnedSet(rig);
+    bool dirty = false;
+    bool rigChanged = (rig != g_cos.syncLocalRig) || (owned != g_cos.syncOwnedSet);
+    if (rigChanged) {
+        g_cos.syncLocalRig = rig;
+        g_cos.syncOwnedSet = owned;
+        if (rig && owned && !g_cos.syncGrantedIds.empty()) {
+            int added = 0;
+            for (const std::string& id : g_cos.syncGrantedIds) {
+                if (CListAddString(owned, id)) {
+                    if (g_cos.addedListItems.size() < 16384)
+                        g_cos.addedListItems.push_back({owned, id});
+                    added++;
+                }
+            }
+            if (added > 0) {
+                dirty = true;
+                Log("cos sync: rig/owned set changed, re-allowed %d id(s)", added);
+            }
+        }
+        if (rig && !g_cos.syncGrantedIds.empty() && !g_cos.syncLoggedOnce) {
+            g_cos.syncLoggedOnce = true;
+            Log("cos sync: tracking local rig=%p owned=%p granted=%zu", rig, owned,
+                g_cos.syncGrantedIds.size());
+        }
+    }
+    bool haveCat = cat && cat->hasRaw();
+    std::vector<std::string> worn;
+    if (haveCat) worn = CGTReadWornSetIds(cls, inst, *cat);
+    bool wipeSuspect = false;
+    if (owned && !worn.empty()) {
+        for (const std::string& id : worn) {
+            if (!g_cos.syncGrantedSet.count(id)) continue;
+            if (CListAddString(owned, id)) {
+                if (g_cos.addedListItems.size() < 16384)
+                    g_cos.addedListItems.push_back({owned, id});
+                dirty = true;
+                wipeSuspect = true;
+            }
+        }
+    }
+    // Round-robin probe of granted ids so a PlayFab SaveOwnedCosmetics clear is
+    // also detected while wearing only vanilla-owned items.
+    if (owned && !g_cos.syncGrantedIds.empty() && !wipeSuspect) {
+        int total = (int) g_cos.syncGrantedIds.size();
+        int probes = std::min(24, total);
+        int added = 0;
+        for (int k = 0; k < probes; k++) {
+            int idx = g_cos.syncProbeIdx % total;
+            g_cos.syncProbeIdx = (g_cos.syncProbeIdx + 1) % total;
+            const std::string& id = g_cos.syncGrantedIds[(size_t) idx];
+            if (CListAddString(owned, id)) {
+                if (g_cos.addedListItems.size() < 16384)
+                    g_cos.addedListItems.push_back({owned, id});
+                added++;
+            }
+        }
+        if (added > 0) {
+            wipeSuspect = true;
+            dirty = true;
+        }
+    }
+    if (wipeSuspect && owned) {
+        int added = 0;
+        for (const std::string& id : g_cos.syncGrantedIds) {
+            if (CListAddString(owned, id)) {
+                if (g_cos.addedListItems.size() < 16384)
+                    g_cos.addedListItems.push_back({owned, id});
+                added++;
+            }
+        }
+        Log("cos sync: allow-list loss detected, re-allowed %d id(s)", added);
+    }
+    bool wornChanged = (worn != g_cos.syncLastWorn);
+    if (wornChanged) {
+        g_cos.syncLastWorn = worn;
+        dirty = true;
+    }
+    if (dirty) g_cos.syncNextResync = 0.f;
+    if (dirty || now >= g_cos.syncNextResync) {
+        // UpdateWornCosmetics(true): re-activates the local worn set against
+        // the allow-list AND sends RPC_UpdateCosmeticsWithTryonPacked to others.
+        if (CGTUpdateWorn(cls, inst, true)) g_cos.syncNextResync = now + 8.f;
+        else g_cos.syncNextResync = now + 2.f;
+    }
+}
+
+void CSyncRemoteTick(void* rigCls, GtCatalog& cat, float now) {
+    (void) now;
+    if (!rigCls) return;
+    std::vector<void*> rigs = FindObjectsOfType(rigCls);
+    void* localRig = CGTGetLocalRig();
+    for (auto& rec : g_cos.syncRemoteRigs) rec.seen = false;
+    for (void* rig : rigs) {
+        if (!rig || !IsAlive(rig)) continue;
+        if (rig == localRig) continue;
+        if (GetInstBool(rig, rigCls, "isOfflineVRRig", false)) continue;
+        if (GetInstBool(rig, rigCls, "isMyPlayer", false)) continue;
+        int recIdx = -1;
+        for (size_t r = 0; r < g_cos.syncRemoteRigs.size(); r++) {
+            if (g_cos.syncRemoteRigs[r].rig == rig) { recIdx = (int) r; break; }
+        }
+        if (recIdx < 0) {
+            if (g_cos.syncRemoteRigs.size() >= 64) continue;
+            CosState::SyncRemoteRig rec;
+            rec.rig = rig;
+            rec.rigHandle = api.gchandle_new ? api.gchandle_new(rig, true) : 0;
+            g_cos.syncRemoteRigs.push_back(std::move(rec));
+            recIdx = (int) g_cos.syncRemoteRigs.size() - 1;
+        }
+        CosState::SyncRemoteRig& rec = g_cos.syncRemoteRigs[(size_t) recIdx];
+        rec.seen = true;
+        void* temp = CSyncRigTempSet(rig, rigCls);
+        rec.temp = temp;
+        std::vector<std::string> want = CGTReadRigSetIds(rig, rigCls, cat);
+        std::string sig;
+        sig.reserve(want.size() * 24);
+        for (const std::string& id : want) { sig += id; sig += '|'; }
+        if (sig == rec.sig) continue;
+        rec.sig = sig;
+        if (!temp) continue;
+        bool changed = false;
+        for (size_t a = 0; a < rec.added.size();) {
+            const std::string& id = rec.added[a];
+            if (std::find(want.begin(), want.end(), id) == want.end()) {
+                if (CListRemoveString(temp, id)) changed = true;
+                rec.added[a] = rec.added.back();
+                rec.added.pop_back();
+            } else {
+                a++;
+            }
+        }
+        for (const std::string& id : want) {
+            if (std::find(rec.added.begin(), rec.added.end(), id) != rec.added.end()) continue;
+            if (CListAddString(temp, id)) {
+                rec.added.push_back(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            CSyncCallRigActive(rig, rigCls);
+            Log("cos me-sync: remote rig=%p equipped=%zu tempAdded=%zu -> refreshed", rig,
+                want.size(), rec.added.size());
+        }
+    }
+    for (size_t r = 0; r < g_cos.syncRemoteRigs.size();) {
+        CosState::SyncRemoteRig& rec = g_cos.syncRemoteRigs[r];
+        if (rec.seen) { r++; continue; }
+        void* target = (rec.rigHandle && api.gchandle_get_target) ? api.gchandle_get_target(rec.rigHandle) : rec.rig;
+        if (target && IsAlive(target)) {
+            void* temp = (rec.temp && CReadable(rec.temp, 0x10)) ? rec.temp : nullptr;
+            if (temp) {
+                for (const std::string& id : rec.added) CListRemoveString(temp, id);
+                if (!rec.added.empty()) {
+                    void* rc = CClassOf(target);
+                    if (rc) CSyncCallRigActive(target, rc);
+                }
+            }
+        }
+        SafeGcHandleFree(rec.rigHandle);
+        g_cos.syncRemoteRigs[r] = std::move(g_cos.syncRemoteRigs.back());
+        g_cos.syncRemoteRigs.pop_back();
+    }
+}
+
+void CSyncTick() {
+    if (!g_cos.scanned) {
+        if (g_menu && g_menu->isGt) CDetect(false);
+        if (!g_cos.scanned) return;
+    }
+    if (g_cos.adapter != CA_GT) return;
+    float now = g_menu ? g_menu->realNow : 0.f;
+    if (now < g_cos.syncNextTick) return;
+    g_cos.syncNextTick = now + 1.0f;
+    void* cls = g_cos.adapterClass;
+    void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
+    g_cos.adapterInst = inst;
+    if (!cls) return;
+    if (!g_cos.meAllowRemote && !g_cos.syncRemoteRigs.empty()) CSyncRemoteClear();
+    if (!inst) return;
+    GtCatalog cat;
+    bool haveCat = CGTLoadCatalog(cls, inst, cat) && cat.hasRaw();
+    if (g_cos.syncAuto) CSyncLocalTick(cls, inst, haveCat ? &cat : nullptr, now);
+    if (g_cos.meAllowRemote) {
+        void* rigCls = g_menu ? g_menu->gtRigCls : nullptr;
+        if (!rigCls) rigCls = FindClassAnywhere("VRRig");
+        if (rigCls && haveCat) CSyncRemoteTick(rigCls, cat, now);
+    }
+}
+
+void CSyncForceNow() {
+    void* cls = g_cos.adapterClass;
+    void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
+    g_cos.adapterInst = inst;
+    g_cos.syncNextTick = 0.f;
+    g_cos.syncNextResync = 0.f;
+    if (!cls || !inst) {
+        if (g_menu) g_menu->Notify("GT CosmeticsController not found - enter a lobby first", 2.8f);
+        return;
+    }
+    std::vector<std::string> worn;
+    GtCatalog cat;
+    if (CGTLoadCatalog(cls, inst, cat) && cat.hasRaw())
+        worn = CGTReadWornSetIds(cls, inst, cat);
+    if (!worn.empty()) CGTAllowIdsQuiet(worn);
+    bool ok = CGTUpdateWorn(cls, inst, true);
+    std::string s = ok ? "Cosmetics sync sent (" + std::to_string(worn.size()) + " equipped item(s))"
+                       : "Cosmetics sync failed - UpdateWornCosmetics unavailable";
+    if (g_menu) g_menu->Notify(s, 2.8f);
+    Log("cos sync now: ok=%d worn=%zu granted=%zu", ok ? 1 : 0, worn.size(), g_cos.syncGrantedIds.size());
 }
 
 // ===========================================================================
@@ -3042,6 +3547,7 @@ void CDiag() {
 // mods
 // ===========================================================================
 void Menu::BuildCosmeticMods() {
+    CSyncRemoteClear();
     g_cos = CosState{};
     g_cos.autoInterval = 5.f;
 
@@ -3156,6 +3662,76 @@ void Menu::BuildCosmeticMods() {
               [this](float v) { g_cos.autoInterval = v; }, "s", 0,
               "Seconds between automatic outfit changes while Auto Cycle or Auto Random is ON.");
 
+    // ---- Online Sync (v5.0): UpdateWornCosmetics(bool) + ME-to-ME display
+    if (Mod* m = AddMod(3, "cos_sync_auto", "Online Sync: Auto Resync", ModType::Toggle, [this](bool on) {
+        g_cos.syncAuto = on;
+        g_cos.syncNextTick = 0.f;
+        g_cos.syncNextResync = 0.f;
+        if (on) {
+            g_cos.syncLocalRig = nullptr;
+            g_cos.syncOwnedSet = nullptr;
+            Notify("Online Sync auto-resync ON", 2.0f);
+        } else {
+            Notify("Online Sync auto-resync OFF", 1.6f);
+        }
+    }, nullptr, nullptr, {}, false, nullptr,
+        "PRIVATE LOBBIES ONLY. Keeps the equipped cosmetics sent to other players in sync: before each serve this "
+        "re-adds any menu-granted ids that Gorilla Tag's PlayFab inventory callback cleared from "
+        "VRRig._playerOwnedCosmetics, then calls CosmeticsController.UpdateWornCosmetics(true) so the packed "
+        "cosmetic set is re-sent with RPC_UpdateCosmeticsWithTryonPacked to everyone in the lobby. Re-applies when "
+        "your outfit, local rig or allow-list changes. Vanilla Gorilla Tag clients still enforce their own local "
+        "inventory gate (VRRig.IsItemAllowed) and may not render items they do not own; ME clients with "
+        "'ME-to-ME Cosmetic Display' enabled will. GT 1.1.155: modifying cosmetics can risk your account - use a "
+        "private lobby and a secondary account.")) {
+        m->enabled = true;
+    }
+    if (Mod* m = AddMod(3, "cos_me_allow_remote", "Online Sync: ME-to-ME Display", ModType::Toggle, [this](bool on) {
+        g_cos.meAllowRemote = on;
+        if (!on) CSyncRemoteClear();
+        g_cos.syncNextTick = 0.f;
+        Notify(on ? "ME-to-ME cosmetic display ON" : "ME-to-ME cosmetic display OFF", 2.0f);
+    }, nullptr, nullptr, {}, false, nullptr,
+        "Client-side display only. Adds the cosmetic ids sent over the network by other ME users' rigs "
+        "(cosmeticSet/mergedSet) to that remote VRRig's _temporaryCosmetics allow set on THIS headset and calls "
+        "SetCosmeticsActive(false), so their ME-synced cosmetics render here even if this account does not own "
+        "them. Removes only the ids the menu added when they are unequipped or the toggle is turned off. Never "
+        "modifies remote players or sends network data. Vanilla clients without ME cannot do this locally, so "
+        "unowned cosmetics still will not render for them.")) {
+        m->enabled = true;
+    }
+    AddMod(3, "cos_sync_now", "Online Sync: Send Worn Now", ModType::Action, nullptr, [this]() {
+        CSyncForceNow();
+    }, nullptr, {}, false, nullptr,
+        "Immediately re-applies the allow-list for currently equipped items and calls UpdateWornCosmetics(true) "
+        "to send RPC_UpdateCosmeticsWithTryonPacked to the other players in your private lobby. Use after "
+        "equipping a cosmetic or if other ME users do not see your outfit yet.");
+    AddMod(3, "cos_sync_info", "Online Sync: Status & Limits", ModType::Action, nullptr, [this]() {
+        if (!g_cos.scanned) CDetect(false);
+        int worn = 0;
+        GtCatalog cat;
+        void* cls = g_cos.adapterClass;
+        void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
+        if (cls && inst && CGTLoadCatalog(cls, inst, cat) && cat.hasRaw())
+            worn = (int) CGTReadWornSetIds(cls, inst, cat).size();
+        int remoteRigs = (int) g_cos.syncRemoteRigs.size();
+        int remoteIds = 0;
+        for (auto& r : g_cos.syncRemoteRigs) remoteIds += (int) r.added.size();
+        std::string s = std::string("Online Sync: ") + (g_cos.syncAuto ? "auto ON" : "auto OFF") +
+                        " | granted " + std::to_string(g_cos.syncGrantedIds.size()) +
+                        " | worn " + std::to_string(worn) +
+                        " | ME display " + (g_cos.meAllowRemote ? "ON" : "OFF") +
+                        " (" + std::to_string(remoteRigs) + " rig(s), " + std::to_string(remoteIds) + " id(s))";
+        Notify(s, 5.5f);
+        Log("cos sync status: %s", s.c_str());
+        Notify("Sync sends equipped cosmetics via RPC. Vanilla clients still block unowned items; ME clients can display them. Private lobby + secondary account recommended (ban risk).", 7.f);
+    }, nullptr, {}, false, nullptr,
+        "Reports Online Sync state: auto-resync, how many ids were granted locally, equipped count, ME-to-ME "
+        "display state and how many remote rigs/ids are currently allowed client-side. Also reminds you of the "
+        "visibility limits: cosmetics are sent via the game's own RPC_UpdateCosmeticsWithTryonPacked, but vanilla "
+        "clients' VRRig.IsItemAllowed gate still blocks items they do not own; other ME users with ME-to-ME display "
+        "enabled will see them. GT 1.1.155: permanent account unlocks are server-side and out of scope - use a "
+        "private lobby and a secondary account to reduce ban risk.");
+
     // ---- Wardrobe
     AddMod(3, "cos_slot_next", "Slot: Next", ModType::Action, nullptr, [this]() { CSlotCycle(1); },
            nullptr, {}, false, nullptr,
@@ -3213,6 +3789,7 @@ void Menu::BuildCosmeticMods() {
 
 void Menu::CosmeticsTick(float rd) {
     (void) rd;
+    CSyncTick();
     if (!g_cos.autoCycle && !g_cos.autoRandom) return;
     if (realNow < g_cos.nextAuto) return;
     g_cos.nextAuto = realNow + (g_cos.autoInterval > 0.5f ? g_cos.autoInterval : 5.f);
@@ -3220,12 +3797,27 @@ void Menu::CosmeticsTick(float rd) {
 }
 
 void Menu::CosmeticsReset() {
+    CSyncRemoteClear();
     g_cos.autoCycle = false;
     g_cos.autoRandom = false;
     g_cos.nextAuto = 0.f;
     g_cos.autoInterval = 5.f;
     g_cos.presetStep = 0;
     CRestoreCore();
+    g_cos.syncLocalRig = nullptr;
+    g_cos.syncOwnedSet = nullptr;
+    g_cos.syncGrantedIds.clear();
+    g_cos.syncGrantedSet.clear();
+    g_cos.syncLastWorn.clear();
+    g_cos.syncProbeIdx = 0;
+    g_cos.syncNextTick = 0.f;
+    g_cos.syncNextResync = 0.f;
+    g_cos.syncLoggedOnce = false;
+    // v5.0 defaults are ON for online sync; keep the toggle rows in sync.
+    g_cos.syncAuto = true;
+    g_cos.meAllowRemote = true;
+    if (auto* m = FindMod("cos_sync_auto")) m->enabled = true;
+    if (auto* m = FindMod("cos_me_allow_remote")) m->enabled = true;
     g_cos.slotIdx = 0;
     g_cos.itemIdx = 0;
     g_cos.lastError.clear();

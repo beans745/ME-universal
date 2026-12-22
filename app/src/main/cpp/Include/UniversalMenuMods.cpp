@@ -1,5 +1,6 @@
 #include "UniversalMenu.hpp"
 #include "Soundboard.hpp"
+#include "UniversalMenuStore.hpp"
 #include <cctype>
 #include <cstdio>
 #include <memory>
@@ -62,11 +63,13 @@ void Menu::AssignGroups() {
                 if (starts(id, "cos_detect") || has(id, {"cos_status", "cos_rescan", "cos_diag"})) g = "Detection";
                 else if (has(id, {"cos_give_all", "cos_unlock_all", "cos_lock_all", "cos_restore"})) g = "Unlock";
                 else if (starts(id, "cos_preset") || starts(id, "cos_auto") || starts(id, "cos_random")) g = "Presets";
+                else if (starts(id, "cos_sync") || starts(id, "cos_me")) g = "Online Sync";
                 else g = "Wardrobe";
                 break;
             case 4:
                 if (has(id, {"esp", "tracers", "esp_self", "esp_color", "esprange", "espsize", "espalpha",
-                             "esptracerwidth"})) g = "ESP";
+                             "esptracerwidth", "esp_tags", "esp_tag_mode", "esp_tag_color", "esp_tag_scale",
+                             "esp_tag_dist"})) g = "ESP";
                 else if (has(id, {"lights", "fullbright", "nightvision", "lightpulse", "lightflicker",
                                   "lightnoshadows", "discolights", "lightslider", "lightrangeslider",
                                   "lightr", "lightg", "lightb"})) g = "Lighting";
@@ -103,7 +106,8 @@ void Menu::AssignGroups() {
                 else g = "World Audio";
                 break;
             case 8:
-                if (starts(id, "theme_") || id == "themenext") g = "Themes";
+                if (starts(id, "profile")) g = "Profiles";
+                else if (starts(id, "theme_") || id == "themenext") g = "Themes";
                 else if (starts(id, "style_") || id == "randstyle") g = "Styles";
                 else if (starts(id, "webgui")) g = "Web GUI";
                 else if (has(id, {"haptics", "showfps", "notifs", "uihaptics", "haptictest", "animdemo",
@@ -112,7 +116,8 @@ void Menu::AssignGroups() {
                 else g = "Interface";
                 break;
             case 9:
-                if (starts(id, "netprefab") || starts(id, "netspawn") || starts(id, "netscan")) g = "Net Prefabs";
+                if (starts(id, "netprefab") || starts(id, "netspawn") || starts(id, "netscan") ||
+                    starts(id, "netpreset")) g = "Net Prefabs";
                 else if (starts(id, "srv_admin")) g = "Admin & Owner";
                 else if (starts(id, "srv_room")) g = "Room Control";
                 else if (starts(id, "srv_sync") || starts(id, "srv_event")) g = "Sync & Events";
@@ -178,12 +183,13 @@ void Menu::AssignGroups() {
             }
             m.group = g;
         }
-        // Guarantee at most MAX_GROUPS distinct sub-tabs per category.
+        // Guarantee at most MAX_GROUPS distinct sub-tabs per category. v5.0 reserves
+        // two slots for the virtual Favorites / Recent groups appended in GroupNames().
         std::vector<std::string> uniq;
         for (const Mod& m : cats[c].mods)
             if (std::find(uniq.begin(), uniq.end(), m.group) == uniq.end()) uniq.push_back(m.group);
-        if ((int) uniq.size() > MAX_GROUPS) {
-            std::vector<std::string> keep(uniq.begin(), uniq.begin() + (MAX_GROUPS - 1));
+        if ((int) uniq.size() > MAX_GROUPS - 2) {
+            std::vector<std::string> keep(uniq.begin(), uniq.begin() + (MAX_GROUPS - 2));
             for (Mod& m : cats[c].mods) {
                 if (std::find(keep.begin(), keep.end(), m.group) == keep.end()) m.group = "More";
             }
@@ -381,12 +387,12 @@ void Menu::BuildMods() {
     AddMod(4, "esp", "ESP Chams", ModType::Toggle, [this](bool on) {
         espEnabled = on;
         espNextScan = 0.f;
-        if (!on && !tracersEnabled && !NetPrefabScannerActive()) overlayCleanupPending = true;
+        if (!on && !tracersEnabled && !espTagsOn && !NetPrefabScannerActive()) overlayCleanupPending = true;
     });
     AddMod(4, "tracers", "Tracers", ModType::Toggle, [this](bool on) {
         tracersEnabled = on;
         espNextScan = 0.f;
-        if (!on && !espEnabled && !NetPrefabScannerActive()) overlayCleanupPending = true;
+        if (!on && !espEnabled && !espTagsOn && !NetPrefabScannerActive()) overlayCleanupPending = true;
     });
     AddMod(4, "esp_self", "ESP: Include Self", ModType::Toggle, [this](bool on) {
         espSelfOn = on;
@@ -395,6 +401,18 @@ void Menu::BuildMods() {
     AddMod(4, "esp_color", "ESP Color Mode", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         espColorMode = idx < 0 ? 0 : (idx > 2 ? 2 : idx);
     }, {"Distance", "Palette", "Rainbow"});
+    AddMod(4, "esp_tags", "ESP: Player Tags", ModType::Toggle, [this](bool on) {
+        espTagsOn = on;
+        espNextScan = 0.f;
+        if (!on && !espEnabled && !tracersEnabled && !NetPrefabScannerActive()) overlayCleanupPending = true;
+    }, nullptr, nullptr, {}, false, nullptr,
+           "Shows floating world-space labels above nearby players with their name and distance. Works with or without ESP chams/tracers; names come from the game's own player name field when available.");
+    AddMod(4, "esp_tag_mode", "ESP Tag Mode", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+        espTagMode = idx < 0 ? 0 : (idx > 2 ? 2 : idx);
+    }, {"Name + Distance", "Name Only", "Distance Only"});
+    AddMod(4, "esp_tag_color", "ESP Tag Color", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+        espTagColorMode = idx < 0 ? 0 : (idx > 5 ? 5 : idx);
+    }, {"ESP Color", "White", "Green", "Red", "Yellow", "Cyan"});
     AddMod(4, "lights", "Lights Out", ModType::Toggle, [this](bool on) { ToggleLights(on); });
     AddMod(4, "fov", "Camera FOV", ModType::Cycle, nullptr, nullptr, [this](int idx) { SetFovIdx(idx); },
            {"Off", "60", "70", "80", "90", "100", "110", "120"});
@@ -477,6 +495,28 @@ void Menu::BuildMods() {
     BuildTrollMods();
     BuildCosmeticMods();
     NetSpawnSyncMod();
+    // v5.0 mod profiles (slot selector + save/load/delete/info).
+    AddMod(8, "profile_slot", "Profile Slot", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+        profileSlot = idx < 0 ? 0 : (idx > 2 ? 2 : idx);
+        Notify("Profile slot: " + std::to_string(profileSlot + 1), 1.6f);
+    }, {"Slot 1", "Slot 2", "Slot 3"}, false, nullptr,
+        "Selects which of the three mod profile slots Save / Load / Delete operates on. Each slot stores the ON/OFF state of every toggle plus every cycle choice and slider value (one-shot action buttons are not saved).");
+    AddMod(8, "profile_save", "Profile: Save Current", ModType::Action, nullptr, [this]() {
+        SaveProfile(profileSlot);
+    }, nullptr, {}, false, nullptr,
+        "Saves the current ON/OFF state of every toggle plus every cycle choice and slider value into the active profile slot. Stored on the device and restored on the next launch.");
+    AddMod(8, "profile_load", "Profile: Load Active Slot", ModType::Action, nullptr, [this]() {
+        ApplyProfile(profileSlot);
+    }, nullptr, {}, false, nullptr,
+        "Applies the active profile slot: toggles, cycles and sliders are restored through each mod's own callback so the features actually change. Mods that no longer exist are skipped.");
+    AddMod(8, "profile_delete", "Profile: Delete Active Slot", ModType::Action, nullptr, [this]() {
+        DeleteProfile(profileSlot);
+    }, nullptr, {}, false, nullptr,
+        "Clears the active profile slot and removes it from the saved store.");
+    AddMod(8, "profile_info", "Profile: Show Slots", ModType::Action, nullptr, [this]() {
+        ShowProfileInfo();
+    }, nullptr, {}, false, nullptr,
+        "Shows the active profile slot and how many mods are saved in each of the three slots.");
     // v4.1.2: upgrade useful multi-option cycles to dropdown selectors (VR popup + web <select>).
     for (const char* id : {"theme", "uistyle", "uianchor", "uitransition", "scale", "dist",
                            "esp_color", "fov", "farclip", "uipack", "sbsound", "sb_custom",
@@ -493,7 +533,9 @@ void Menu::BuildExtraMods() {
     }, {"Galaxy", "Neon", "Cyber", "Sunset", "Toxic", "Ice", "Blood", "Gold", "Mono",
         "Emerald", "Vaporwave", "Lava", "Frost", "Royal", "Mint", "Candy", "Matrix",
         "Ocean", "Amber", "Sakura", "Void", "Aurora", "Midnight", "Solar", "Crimson",
-        "Forest", "Neon Pink", "Platinum", "Cosmic", "Rainbow"});
+        "Forest", "Neon Pink", "Platinum", "Cosmic", "Rainbow",
+        "Cobalt", "Magma", "Jade", "Rose Gold", "Abyss", "Citrus", "Lavender", "Titanium",
+        "Firefly", "Glacier", "Royal Blood", "Hologram"});
     AddMod(0, "panic", "Panic Button (Reset+Close)", ModType::Action, nullptr, [this]() {
         ResetAllMods();
         open = false;
@@ -513,7 +555,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.9.7  |  " + std::to_string(n) + " mods  |  Fingertip touch ball + Y (left) toggle + search + stealth  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v5.0.0  |  " + std::to_string(n) + " mods  |  Synced cosmetics + ESP tags + profiles + net presets  |  Y (left) toggle + search", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
@@ -1519,10 +1561,10 @@ void Menu::BuildExtraMods() {
         uiDirtyText = true;
     }, "%", 0);
     AddMod(7, "uipack", "UI Sound Pack", ModType::Cycle, nullptr, nullptr, [this](int idx) {
-        uiSoundPackIdx = idx < 0 ? 0 : (idx > 5 ? 5 : idx);
+        uiSoundPackIdx = idx < 0 ? 0 : (idx > 9 ? 9 : idx);
         uiDirtyText = true;
         PlayUiSound(SFX_ON);
-    }, {"Synth", "Chime", "Deep", "Arcade", "Soft", "Chip"});
+    }, {"Synth", "Chime", "Deep", "Arcade", "Soft", "Chip", "Glass", "Sub", "Retro", "Lo-Fi"});
     AddMod(7, "uitest", "Test UI Sounds", ModType::Action, nullptr, [this]() {
         if (!uiSoundOn) { Notify("UI sounds are muted", 2.f); return; }
         if (!uiSoundOk) InitUiSounds();
@@ -1653,6 +1695,12 @@ void Menu::BuildExtraMods() {
     AddSlider(4, "espalpha", "ESP Cham Opacity", 0.1f, 1.f, 0.05f, 0.92f, [this](float v) {
         espAlpha = v;
     }, "", 2);
+    AddSlider(4, "esp_tag_scale", "ESP Tag Scale", 0.5f, 2.5f, 0.05f, 1.f, [this](float v) {
+        espTagScale = v;
+    }, "x", 2);
+    AddSlider(4, "esp_tag_dist", "ESP Tag Range", 10.f, 200.f, 5.f, 60.f, [this](float v) {
+        espTagRange = v;
+    }, "m", 0);
 
     // --- v3.5: many more live sliders ---
     // Gun (3)
@@ -2439,6 +2487,16 @@ void Menu::ApplyArmReach(float mult) {
                 Notify("Long Arms: proxy creation failed", 2.2f);
                 return;
             }
+            if (!IsReadableAddress(reinterpret_cast<char*>(p) + 0x188, sizeof(void*)) ||
+                !IsReadableAddress(reinterpret_cast<char*>(p) + 0x2a8, sizeof(void*)) ||
+                !IsReadableAddress(reinterpret_cast<char*>(p) + 0x330, sizeof(float)) ||
+                !IsReadableAddress(reinterpret_cast<char*>(p) + 0x1c4, sizeof(float)) ||
+                !IsReadableAddress(reinterpret_cast<char*>(p) + 0x2e4, sizeof(float))) {
+                Destroy(lgo);
+                Destroy(rgo);
+                Notify("Long Arms: player layout mismatch", 2.2f);
+                return;
+            }
             void* lOrig = *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x188);
             void* rOrig = *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x2a8);
             if (!lOrig || !rOrig || !IsAlive(lOrig) || !IsAlive(rOrig)) {
@@ -2497,6 +2555,13 @@ void Menu::ApplyArmReach(float mult) {
             if (lgo) Destroy(lgo);
             if (rgo) Destroy(rgo);
             Notify("Long Arms: proxy creation failed", 2.2f);
+            return;
+        }
+        if (!IsReadableAddress(reinterpret_cast<char*>(p) + 0x48, sizeof(void*)) ||
+            !IsReadableAddress(reinterpret_cast<char*>(p) + 0x40, sizeof(void*))) {
+            Destroy(lgo);
+            Destroy(rgo);
+            Notify("Long Arms: player layout mismatch", 2.2f);
             return;
         }
         void* lOrig = *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x48);
@@ -2570,9 +2635,12 @@ void Menu::ArmProxyTick(float rd) {
         SetLocalScale(armProxy.rightTr, Vector3(1, 1, 1));
     }
     if (armProxy.mode == 1 && armProxy.baseValid) {
-        *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x330) = armProxy.baseMaxP * k;
-        *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x1c4) = armProxy.baseMaxL * k;
-        *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x2e4) = armProxy.baseMaxR * k;
+        if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x330, sizeof(float)))
+            *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x330) = armProxy.baseMaxP * k;
+        if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x1c4, sizeof(float)))
+            *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x1c4) = armProxy.baseMaxL * k;
+        if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x2e4, sizeof(float)))
+            *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x2e4) = armProxy.baseMaxR * k;
     } else if (armProxy.mode == 2 && fgPlayerCls) {
         SetInstFloat(p, fgPlayerCls, "unStickDistance",
                      armProxy.baseUnstick * std::max(1.f, k * 0.75f) * unstickSliderMult);
@@ -2584,14 +2652,21 @@ void Menu::RestoreArmProxy() {
     void* p = armProxy.player;
     if (p && IsAlive(p)) {
         if (armProxy.mode == 1) {
-            *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x188) = armProxy.leftOrig;
-            *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x2a8) = armProxy.rightOrig;
-            *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x330) = armProxy.baseMaxP;
-            *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x1c4) = armProxy.baseMaxL;
-            *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x2e4) = armProxy.baseMaxR;
+            if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x188, sizeof(void*)))
+                *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x188) = armProxy.leftOrig;
+            if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x2a8, sizeof(void*)))
+                *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x2a8) = armProxy.rightOrig;
+            if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x330, sizeof(float)))
+                *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x330) = armProxy.baseMaxP;
+            if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x1c4, sizeof(float)))
+                *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x1c4) = armProxy.baseMaxL;
+            if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x2e4, sizeof(float)))
+                *reinterpret_cast<float*>(reinterpret_cast<char*>(p) + 0x2e4) = armProxy.baseMaxR;
         } else if (armProxy.mode == 2) {
-            *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x48) = armProxy.leftOrig;
-            *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x40) = armProxy.rightOrig;
+            if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x48, sizeof(void*)))
+                *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x48) = armProxy.leftOrig;
+            if (IsReadableAddress(reinterpret_cast<char*>(p) + 0x40, sizeof(void*)))
+                *reinterpret_cast<void**>(reinterpret_cast<char*>(p) + 0x40) = armProxy.rightOrig;
             if (fgPlayerCls) {
                 SetInstFloat(p, fgPlayerCls, "armReach", armProxy.baseArmReach);
                 SetInstFloat(p, fgPlayerCls, "unStickDistance", armProxy.baseUnstick);
@@ -2742,7 +2817,7 @@ void Menu::UpdateUniversalArmOverlay(float rd) {
 void* Menu::FindHandTransform(bool right) {
     if (isDumb) {
         void* dp = DumbPlayer();
-        if (dp) {
+        if (dp && IsPlausibleObject(dp) && IsReadableAddress(reinterpret_cast<char*>(dp) + (right ? 0x40 : 0x48), sizeof(void*))) {
             void* tr = *reinterpret_cast<void**>(reinterpret_cast<char*>(dp) + (right ? 0x40 : 0x48));
             if (tr && IsAlive(tr)) return tr;
         }
@@ -3560,17 +3635,17 @@ void Menu::NoclipRestore() {
         Log("noclip: restoring %zu colliders, %zu cc, %zu rbs",
             disabledColliders.size(), noclipCCPrev.size(), noclipRbPrev.size());
     for (void* c : disabledColliders)
-        if (c && IsAlive(c)) ColSetEnabled(c, true);
+        if (c && IsPlausibleObject(c) && IsAlive(c)) ColSetEnabled(c, true);
     disabledColliders.clear();
     for (auto& s : noclipCCPrev)
-        if (s.first && IsAlive(s.first)) {
+        if (s.first && IsPlausibleObject(s.first) && IsAlive(s.first)) {
             CCSetDetectCollisions(s.first, s.second);
             CCSetOverlapRecovery(s.first, true);
         }
     noclipCCPrev.clear();
     noclipCCs.clear();
     for (auto& s : noclipRbPrev)
-        if (s.first && IsAlive(s.first)) RBSetDetectCollisions(s.first, s.second);
+        if (s.first && IsPlausibleObject(s.first) && IsAlive(s.first)) RBSetDetectCollisions(s.first, s.second);
     noclipRbPrev.clear();
     noclipEngaged = false;
 }
@@ -3602,28 +3677,32 @@ void Menu::NoclipTick() {
         noclipNextScan = realNow + 0.25f;
         std::vector<void*> roots;
         auto addRoot = [&](void* go) {
-            if (!go || !IsAlive(go)) return;
+            if (!go || !IsPlausibleObject(go) || !IsAlive(go)) return;
             for (void* e : roots) if (e == go) return;
             roots.push_back(go);
         };
         auto addCompRoot = [&](void* comp) {
-            if (!comp || !IsAlive(comp)) return;
+            if (!comp || !IsPlausibleObject(comp) || !IsAlive(comp)) return;
             addRoot(CompGameObject(comp));
         };
         auto addTrRoot = [&](void* tr) {
-            if (!tr || !IsAlive(tr)) return;
+            if (!tr || !IsPlausibleObject(tr) || !IsAlive(tr)) return;
             addRoot(CompGameObject(tr));
         };
         auto addObjFieldRoot = [&](void* inst, void* cls, const char* field) {
-            if (!inst || !cls) return;
+            if (!inst || !cls || !IsPlausibleObject(inst) || !IsAlive(inst)) return;
             void* obj = GetInstObject(inst, cls, field);
-            if (!obj || !IsAlive(obj)) return;
+            if (!obj || !IsPlausibleObject(obj) || !IsAlive(obj)) return;
             addRoot(CompGameObject(obj));
         };
         auto addRawPtrRoot = [&](void* inst, int off) {
-            if (!inst) return;
+            if (!inst || off < 0 || !IsPlausibleObject(inst) || !IsAlive(inst)) return;
+            // v5.0 crash hardening: verify the raw field address is mapped before
+            // dereferencing. A stale/mismatched class layout used to hand garbage
+            // pointers to CompGameObject/IsAlive and crash inside libil2cpp.
+            if (!IsReadableAddress(reinterpret_cast<char*>(inst) + off, sizeof(void*))) return;
             void* obj = *reinterpret_cast<void**>(reinterpret_cast<char*>(inst) + off);
-            if (!obj || !IsAlive(obj)) return;
+            if (!obj || !IsPlausibleObject(obj) || !IsAlive(obj)) return;
             // Could be a Collider/Transform/Rigidbody; CompGameObject returns null for non-components.
             addRoot(CompGameObject(obj));
         };
@@ -3633,9 +3712,9 @@ void Menu::NoclipTick() {
         auto addAncestorRoots = [&](void* tr, int maxUp) {
             void* cur = tr;
             for (int i = 0; cur && i < maxUp; i++) {
-                if (!IsAlive(cur)) break;
+                if (!IsPlausibleObject(cur) || !IsAlive(cur)) break;
                 void* go = CompGameObject(cur);
-                if (!go || !IsAlive(go)) break;
+                if (!go || !IsPlausibleObject(go) || !IsAlive(go)) break;
                 std::string low = NameOf(go);
                 for (char& ch : low) if (ch >= 'A' && ch <= 'Z') ch = (char) (ch - 'A' + 'a');
                 if (low.find("scene") != std::string::npos || low.find("world") != std::string::npos ||
@@ -3645,7 +3724,7 @@ void Menu::NoclipTick() {
                     break;
                 addRoot(go);
                 void* parent = GetParent(cur);
-                if (!parent || !IsAlive(parent)) break;
+                if (!parent || !IsPlausibleObject(parent) || !IsAlive(parent)) break;
                 if (ChildCount(parent) > 48) break; // never pull in a scene-wide parent
                 cur = parent;
             }
@@ -3797,9 +3876,9 @@ void Menu::NoclipTick() {
             int cc = ChildCount(rtr);
             for (int ci = 0; ci < cc && ci < 32; ci++) {
                 void* child = GetChild(rtr, ci);
-                if (!child) continue;
+                if (!child || !IsPlausibleObject(child)) continue;
                 void* cgo = CompGameObject(child);
-                if (cgo && IsAlive(cgo)) {
+                if (cgo && IsPlausibleObject(cgo) && IsAlive(cgo)) {
                     bool dup = false;
                     for (void* e : roots) if (e == cgo) { dup = true; break; }
                     if (!dup && roots.size() < 96) roots.push_back(cgo);
@@ -3812,8 +3891,9 @@ void Menu::NoclipTick() {
         std::vector<void*> allCols = cCollider ? FindObjectsOfType(cCollider) : std::vector<void*>{};
         std::vector<void*> allRbs = cRigidbody ? FindObjectsOfType(cRigidbody) : std::vector<void*>{};
         auto inRoot = [&](void* comp, void* rootGo, void* rootTr) -> bool {
+            if (!IsPlausibleObject(comp) || !IsAlive(comp)) return false;
             void* cgo = CompGameObject(comp);
-            if (!cgo || !IsAlive(cgo)) return false;
+            if (!cgo || !IsPlausibleObject(cgo) || !IsAlive(cgo)) return false;
             if (cgo == rootGo) return true;
             void* tr = GOTransform(cgo);
             for (int depth = 0; tr && depth < 128; depth++) {
@@ -5653,6 +5733,68 @@ void Menu::BuildServerMods() {
         NetSpawnRefreshList();
     }, nullptr, {}, false, nullptr,
         "Re-reads the Photon prefab pool / loaded prefab catalogs, scans active networked prefabs and rebuilds the Net Spawn Target dropdown: real prefab keys first sorted alphabetically, then de-duplicated canonical scene names, and fallback names only if no pool keys exist. Keeps your current selection when it still resolves. Use this after entering a private lobby so the spawner targets prefabs that actually exist in this game.");
+    // ---- v5.0 net prefab browser + selectable spawn mode + persisted presets ----
+    AddMod(9, "netspawn_prev", "Net Prefab Browser: Previous", ModType::Action, nullptr, [this]() {
+        NetSpawnCycleTarget(-1);
+    }, nullptr, {}, false, nullptr,
+        "Steps the Net Spawn Target dropdown backward by one prefab in the discovered list (wrapping around), toggles the row to the new target and reports its position.");
+    AddMod(9, "netspawn_next", "Net Prefab Browser: Next", ModType::Action, nullptr, [this]() {
+        NetSpawnCycleTarget(1);
+    }, nullptr, {}, false, nullptr,
+        "Steps the Net Spawn Target dropdown forward by one prefab in the discovered list (wrapping around), updates the row and reports its position.");
+    AddMod(9, "netspawn_use", "Net Prefab Browser: Use Target", ModType::Action, nullptr, [this]() {
+        NetSpawnUseTarget();
+    }, nullptr, {}, false, nullptr,
+        "Confirms the currently highlighted prefab in the Net Spawn Target dropdown and reports it with its index in the discovered list. Use Previous / Next (or the dropdown) first to browse.");
+    AddMod(9, "netspawn_where", "Net Spawn: Position Mode", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+        netSpawnWhere = idx < 0 ? 0 : (idx > 2 ? 2 : idx);
+        Store::SetOne("netspawn_mode", std::to_string(netSpawnWhere) + "|" + std::to_string(netSpawnKind));
+        NetSpawnSyncModeMods();
+    }, {"Aim (Raycast)", "In Front (2.5m)", "At Feet"}, false, nullptr,
+        "Selects where Net Spawn places the object when using Net Spawn: Use Selected Mode or saving a spawn preset: Aim raycasts from the camera and offsets 0.4m from the surface (or 3m ahead if nothing is hit); In Front places it 2.5m straight ahead; At Feet places it 0.4m above your player position.");
+    AddMod(9, "netspawn_kind", "Net Spawn: Object Kind", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+        netSpawnKind = idx < 0 ? 0 : (idx > 2 ? 2 : idx);
+        Store::SetOne("netspawn_mode", std::to_string(netSpawnWhere) + "|" + std::to_string(netSpawnKind));
+        NetSpawnSyncModeMods();
+    }, {"Instantiate (Owned)", "Room Object (Master)", "Scene Object (Master)"}, false, nullptr,
+        "Selects which PhotonNetwork method Net Spawn: Use Selected Mode and spawn presets call. Instantiate creates an object owned by you; Room Object and Scene Object require Master Client (scene objects persist until destroyed). Private lobbies only.");
+    AddMod(9, "netspawn_go", "Net Spawn: Use Selected Mode", ModType::Action, nullptr, [this]() {
+        NetSpawnAt(netSpawnWhere, netSpawnKind);
+    }, nullptr, {}, true, nullptr,
+        "PRIVATE LOBBY ONLY. Spawns the selected Net Spawn Target using the Position Mode and Object Kind chosen above. Room/Scene objects require Master Client. Unknown prefabs can fail or crash clients; public-lobby use risks account bans.");
+    AddMod(9, "netspawn_info", "Net Spawn: Show Status", ModType::Action, nullptr, [this]() {
+        NetSpawnInfo();
+    }, nullptr, {}, false, nullptr,
+        "Shows the current Net Spawn target and its position in the list, the selected position/object mode, and a summary of the three spawn preset slots.");
+    AddMod(9, "netpreset_slot", "Spawn Preset: Active Slot", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+        netPresetSlot = idx < 0 ? 0 : (idx > 2 ? 2 : idx);
+        Store::SetOne("netpreset_slot", std::to_string(netPresetSlot));
+        NetSpawnSyncModeMods();
+        const NetSpawnPreset& p = netPresets[netPresetSlot];
+        Notify("Spawn preset slot " + std::to_string(netPresetSlot + 1) + ": " +
+               (p.valid ? p.target : std::string("empty")), 2.2f);
+    }, {"Slot 1", "Slot 2", "Slot 3"}, false, nullptr,
+        "Selects which of the three spawn preset slots Save / Load / Spawn / Clear operates on. Each slot remembers a Net Spawn target prefab plus its position mode and object kind, and is persisted on the device across restarts.");
+    AddMod(9, "netpreset_save", "Spawn Preset: Save Current", ModType::Action, nullptr, [this]() {
+        NetPresetSave();
+    }, nullptr, {}, false, nullptr,
+        "Saves the current Net Spawn Target, Position Mode and Object Kind into the active spawn preset slot on the device.");
+    AddMod(9, "netpreset_load", "Spawn Preset: Load Slot", ModType::Action, nullptr, [this]() {
+        NetPresetLoad();
+    }, nullptr, {}, false, nullptr,
+        "Restores the active slot's target into the Net Spawn Target dropdown and applies its saved Position Mode and Object Kind. If the target is missing from the current list it is re-added so it stays selectable.");
+    AddMod(9, "netpreset_spawn", "Spawn Preset: Load & Spawn", ModType::Action, nullptr, [this]() {
+        NetPresetSpawn();
+    }, nullptr, {}, true, nullptr,
+        "PRIVATE LOBBY ONLY. Loads the active preset slot (target + position mode + object kind) and immediately spawns it. Room/Scene kinds require Master Client. Unknown prefabs can fail or crash clients; public-lobby use risks account bans.");
+    AddMod(9, "netpreset_clear", "Spawn Preset: Clear Slot", ModType::Action, nullptr, [this]() {
+        NetPresetClear();
+    }, nullptr, {}, false, nullptr,
+        "Clears the active spawn preset slot and removes it from the saved store.");
+    AddMod(9, "netpreset_info", "Spawn Preset: Show Slots", ModType::Action, nullptr, [this]() {
+        NetPresetInfo();
+    }, nullptr, {}, false, nullptr,
+        "Shows the active preset slot and the saved target plus mode for all three slots.");
     AddMod(9, "netspawn_aim", "Net Spawn: At Aim (Everyone)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(0, 0);
     }, nullptr, {}, true, nullptr,
@@ -7460,6 +7602,18 @@ void Menu::BuildMoreMods() {
     AddMod(8, "theme_platinum", "Theme: Platinum", ModType::Action, nullptr, [this, themePreset]() { themePreset(27, "Platinum"); });
     AddMod(8, "theme_cosmic", "Theme: Cosmic", ModType::Action, nullptr, [this, themePreset]() { themePreset(28, "Cosmic"); });
     AddMod(8, "theme_rainbow", "Theme: Rainbow", ModType::Action, nullptr, [this, themePreset]() { themePreset(29, "Rainbow"); });
+    AddMod(8, "theme_cobalt", "Theme: Cobalt", ModType::Action, nullptr, [this, themePreset]() { themePreset(30, "Cobalt"); });
+    AddMod(8, "theme_magma", "Theme: Magma", ModType::Action, nullptr, [this, themePreset]() { themePreset(31, "Magma"); });
+    AddMod(8, "theme_jade", "Theme: Jade", ModType::Action, nullptr, [this, themePreset]() { themePreset(32, "Jade"); });
+    AddMod(8, "theme_rosegold", "Theme: Rose Gold", ModType::Action, nullptr, [this, themePreset]() { themePreset(33, "Rose Gold"); });
+    AddMod(8, "theme_abyss", "Theme: Abyss", ModType::Action, nullptr, [this, themePreset]() { themePreset(34, "Abyss"); });
+    AddMod(8, "theme_citrus", "Theme: Citrus", ModType::Action, nullptr, [this, themePreset]() { themePreset(35, "Citrus"); });
+    AddMod(8, "theme_lavender", "Theme: Lavender", ModType::Action, nullptr, [this, themePreset]() { themePreset(36, "Lavender"); });
+    AddMod(8, "theme_titanium", "Theme: Titanium", ModType::Action, nullptr, [this, themePreset]() { themePreset(37, "Titanium"); });
+    AddMod(8, "theme_firefly", "Theme: Firefly", ModType::Action, nullptr, [this, themePreset]() { themePreset(38, "Firefly"); });
+    AddMod(8, "theme_glacier", "Theme: Glacier", ModType::Action, nullptr, [this, themePreset]() { themePreset(39, "Glacier"); });
+    AddMod(8, "theme_royalblood", "Theme: Royal Blood", ModType::Action, nullptr, [this, themePreset]() { themePreset(40, "Royal Blood"); });
+    AddMod(8, "theme_hologram", "Theme: Hologram", ModType::Action, nullptr, [this, themePreset]() { themePreset(41, "Hologram"); });
 
     auto stylePreset = [this](int idx) {
         int n = (idx < 0 || idx >= UI_STYLE_COUNT) ? 0 : idx;
@@ -7568,7 +7722,7 @@ void Menu::BuildMoreMods() {
         Notify("Long arms reset", 1.5f);
     });
     AddMod(0, "resetesp", "Reset ESP & Tracers", ModType::Action, nullptr, [this]() {
-        for (const char* id : {"esp", "tracers", "esp_self"}) {
+        for (const char* id : {"esp", "tracers", "esp_self", "esp_tags"}) {
             if (auto* m = FindMod(id)) {
                 if (m->enabled) { m->enabled = false; if (m->onToggle) m->onToggle(false); }
             }
@@ -7576,10 +7730,11 @@ void Menu::BuildMoreMods() {
         espEnabled = false;
         tracersEnabled = false;
         espSelfOn = false;
+        espTagsOn = false;
         ResetNetPrefabScanner();
         overlayCleanupPending = true;
         uiDirtyText = true;
-        Notify("ESP, tracers & net prefab scanner reset", 1.7f);
+        Notify("ESP, tags, tracers & net prefab scanner reset", 1.7f);
     });
 
     // __UM_MORE_MODS_CONTINUE__

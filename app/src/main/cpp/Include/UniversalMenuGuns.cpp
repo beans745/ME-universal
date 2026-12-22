@@ -1,4 +1,5 @@
 ﻿#include "UniversalMenu.hpp"
+#include "UniversalMenuStore.hpp"
 #include <cctype>
 #include <unordered_map>
 #include <unordered_set>
@@ -120,7 +121,7 @@ static Color NetPrefabColor(size_t idx, bool mine, float alpha) {
 static void* NetResolvePhotonNetwork();
 
 static void* NetClassOf(void* obj) {
-    return obj ? *reinterpret_cast<void**>(obj) : nullptr;
+    return (obj && IsReadableAddress(obj, 8)) ? *reinterpret_cast<void**>(obj) : nullptr;
 }
 
 static std::string NetClassFullName(const void* c) {
@@ -1005,9 +1006,152 @@ void Menu::HideLine(int idx) {
     }
 }
 
+// ---- v5.0 ESP / player tags 2.0: pooled world-space TextMesh labels -------------
+void Menu::EnsureTag(int idx) {
+    if (idx < 0) return;
+    while ((int) tagPool.size() <= idx) tagPool.push_back(EspTagObj{});
+    EspTagObj& e = tagPool[idx];
+    if ((e.go && !IsAlive(e.go)) || (e.tm && !IsAlive(e.tm))) {
+        SafeGcHandleFree(e.goHandle);
+        SafeGcHandleFree(e.tmHandle);
+        e = EspTagObj{};
+    }
+    if (e.go) return;
+    if (!cTextMesh || !Obj_set_name.valid()) return;
+    ResolveFont();
+    void* go = CreatePrimitive(3); // Cube, stripped down to a bare GameObject
+    if (!go) return;
+    CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_EspTag"));
+    void* col = GOGetComponent(go, cCollider);
+    if (col) Destroy(col);
+    void* rend = GOGetComponent(go, cRenderer);
+    if (rend) Destroy(rend);
+    void* tm = AddComponent(go, cTextMesh);
+    if (!tm) { Destroy(go); return; }
+    void* tr = GOTransform(go);
+    if (tr) {
+        SetPosition(tr, Vector3(0.f, -500.f, 0.f));
+        SetLocalScale(tr, Vector3(1.f, 1.f, 1.f));
+    }
+    if (TM_set_text.valid()) CallI<void>(TM_set_text, tm, NewStringRaw(""));
+    if (TM_set_font.valid() && uiFont) CallI<void>(TM_set_font, tm, uiFont);
+    if (TM_set_fontSize.valid()) CallI<void>(TM_set_fontSize, tm, 48);
+    if (TM_set_characterSize.valid()) CallI<void>(TM_set_characterSize, tm, 0.07f);
+    if (TM_set_anchor.valid()) CallI<void>(TM_set_anchor, tm, 4);
+    if (TM_set_alignment.valid()) CallI<void>(TM_set_alignment, tm, 1);
+    if (TM_set_color.valid()) CallI<void>(TM_set_color, tm, Color(1.f, 1.f, 1.f, 1.f));
+    // TextMesh needs a renderer material; the default TextMesh material is auto-created
+    // by Unity when the component is added, so no extra renderer setup is required.
+    SetActive(go, false);
+    e.go = go;
+    e.tm = tm;
+    e.active = false;
+    e.hasColor = false;
+    e.last.clear();
+    if (api.gchandle_new) {
+        e.goHandle = api.gchandle_new(go, true);
+        e.tmHandle = api.gchandle_new(tm, true);
+    }
+}
+
+void Menu::SetTag(int idx, Vector3 pos, const std::string& text, Color c) {
+    EnsureTag(idx);
+    if (idx < 0 || idx >= (int) tagPool.size()) return;
+    EspTagObj& e = tagPool[idx];
+    if (!e.go || !e.tm || !IsAlive(e.go) || !IsAlive(e.tm)) return;
+    if (!e.active) {
+        SetActive(e.go, true);
+        e.active = true;
+    }
+    void* tr = GOTransform(e.go);
+    if (tr) {
+        SetPosition(tr, pos);
+        if (camT && IsAlive(camT)) SetRotation(tr, GetRotation(camT));
+        float d = (camT && IsAlive(camT)) ? Distance(pos, GetPosition(camT)) : 20.f;
+        float k = std::max(0.5f, std::min(6.f, d * 0.045f));
+        float sc = (espTagScale > 0.05f ? espTagScale : 1.f) * k;
+        SetLocalScale(tr, Vector3(sc, sc, sc));
+    }
+    if (e.last != text) {
+        if (TM_set_text.valid()) CallI<void>(TM_set_text, e.tm, NewStringRaw(text.c_str()));
+        e.last = text;
+    }
+    bool same = e.hasColor &&
+                std::fabs(e.color.r - c.r) < 0.004f && std::fabs(e.color.g - c.g) < 0.004f &&
+                std::fabs(e.color.b - c.b) < 0.004f && std::fabs(e.color.a - c.a) < 0.004f;
+    if (TM_set_color.valid() && !same) {
+        CallI<void>(TM_set_color, e.tm, c);
+        e.color = c;
+        e.hasColor = true;
+    }
+}
+
+void Menu::HideTag(int idx) {
+    if (idx < 0 || idx >= (int) tagPool.size()) return;
+    EspTagObj& e = tagPool[idx];
+    if (e.active) {
+        if (e.go && IsAlive(e.go)) SetActive(e.go, false);
+        e.active = false;
+    }
+}
+
+static std::string EspNameForRig(void* rig, void* go) {
+    if (rig && IsAlive(rig)) {
+        void* cls = *reinterpret_cast<void**>(rig);
+        if (cls) {
+            static const char* kNameFields[] = {
+                    "playerNameVisible", "NickName", "nickName", "nickname",
+                    "playerName", "PlayerName", "displayName", "DisplayName",
+                    "username", "Username", "userName", "UserName",
+                    "<NickName>k__BackingField", "<DisplayName>k__BackingField",
+                    "<Username>k__BackingField", "<UserName>k__BackingField",
+                    "<PlayerName>k__BackingField"};
+            for (const char* fn : kNameFields) {
+                const void* f = FindField(cls, fn);
+                if (!f) continue;
+                void* sp = nullptr;
+                if (GetInstanceFieldRaw(rig, f, &sp, sizeof(sp)) && sp &&
+                    IsReadableAddress(sp, 0x14)) {
+                    std::string s = ReadStringRaw(sp);
+                    if (!s.empty() && s.size() <= 48) return s;
+                }
+            }
+            const void* cf = FindField(cls, "creator");
+            if (cf) {
+                void* creator = nullptr;
+                if (GetInstanceFieldRaw(rig, cf, &creator, sizeof(creator)) && creator &&
+                    IsAlive(creator)) {
+                    void* ccls = *reinterpret_cast<void**>(creator);
+                    if (ccls) {
+                        const void* nf = FindField(ccls, "NickName");
+                        if (nf) {
+                            void* sp = nullptr;
+                            if (GetInstanceFieldRaw(creator, nf, &sp, sizeof(sp)) && sp &&
+                                IsReadableAddress(sp, 0x14)) {
+                                std::string s = ReadStringRaw(sp);
+                                if (!s.empty() && s.size() <= 48) return s;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::string g = go ? NameOf(go) : "";
+    const std::string cloneSuffix = "(Clone)";
+    if (g.size() > cloneSuffix.size() &&
+        g.compare(g.size() - cloneSuffix.size(), cloneSuffix.size(), cloneSuffix) == 0)
+        g.resize(g.size() - cloneSuffix.size());
+    while (!g.empty() && (g.back() == ' ' || g.back() == '_')) g.pop_back();
+    if (g.empty()) g = "Player";
+    if (g.size() > 48) g.resize(48);
+    return g;
+}
+
 void Menu::CleanupOverlayPools() {
     for (int i = 0; i < (int) markerPool.size(); i++) HideMarker(i);
     for (int i = 0; i < (int) linePool.size(); i++) HideLine(i);
+    for (int i = 0; i < (int) tagPool.size(); i++) HideTag(i);
     RestoreEspChams();
     ClearNetPrefabs();
     gNetScanNext = 0.f;
@@ -1427,11 +1571,14 @@ void Menu::ScanEspTargets(float now) {
         Vector3 sum(0, 0, 0);
         int cnt = 0;
         bool camInside = false;
+        float topY = -1e30f;
         for (void* r : t.rends) {
             Bounds b = GetBounds(r);
             if (!std::isfinite(b.center.x) || !std::isfinite(b.center.y) || !std::isfinite(b.center.z)) continue;
             sum += b.center;
             cnt++;
+            float ey = std::fabs(b.extents.y);
+            if (std::isfinite(ey) && b.center.y + ey > topY) topY = b.center.y + ey;
             if (std::fabs(camPos.x - b.center.x) <= b.extents.x + 0.08f &&
                 std::fabs(camPos.y - b.center.y) <= b.extents.y + 0.08f &&
                 std::fabs(camPos.z - b.center.z) <= b.extents.z + 0.08f)
@@ -1440,6 +1587,8 @@ void Menu::ScanEspTargets(float now) {
         void* tr = GOTransform(go);
         Vector3 base = tr ? GetPosition(tr) : PlayerPos();
         t.center = cnt ? sum / (float) cnt : base + Vector3(0, 1.15f, 0);
+        if (topY > -1e20f) t.tagOffset = std::max(0.45f, std::min(4.0f, topY - t.center.y + 0.30f));
+        t.name = EspNameForRig(rig, go);
         t.dist = Distance(t.center, camPos);
         if (t.dist > range) { dropT(); rendRejected++; return; }
         // Robust local-rig detection: the first-person rig can be missing its isLocalRig
@@ -1601,7 +1750,7 @@ void Menu::ApplyEspChams(float now) {
 }
 
 void Menu::UpdateESP(float now) {
-    if (!espEnabled && !tracersEnabled && !gNetScanOn) return;
+    if (!espEnabled && !tracersEnabled && !espTagsOn && !gNetScanOn) return;
 
     Vector3 camPos(0, 0, 0), camFwd(0, 0, 1), camUp(0, 1, 0);
     if (camT && IsAlive(camT)) {
@@ -1610,12 +1759,12 @@ void Menu::UpdateESP(float now) {
         camUp = GetUp(camT);
     }
 
-    bool playersOn = espEnabled || tracersEnabled;
+    bool playersOn = espEnabled || tracersEnabled || espTagsOn;
     if (espEnabled) {
         ApplyEspChams(now);
     } else if (playersOn) {
         if (!espSavedMats.empty()) RestoreEspChams();
-        if (tracersEnabled && now >= espNextScan) ScanEspTargets(now);
+        if (now >= espNextScan) ScanEspTargets(now);
     } else if (!espSavedMats.empty() || !espPlayers.empty()) {
         RestoreEspChams();
     }
@@ -1627,10 +1776,21 @@ void Menu::UpdateESP(float now) {
     }
 
     Vector3 start = camPos + camFwd * 0.25f - camUp * 0.2f;
-    int usedM = 0, usedL = 0;
+    int usedM = 0, usedL = 0, usedT = 0;
     int nearestIdx = -1;
     float sizeMul = espSizeMult > 0.05f ? espSizeMult : 1.f;
     float alpha = espAlpha < 0.05f ? 0.05f : (espAlpha > 1.f ? 1.f : espAlpha);
+    float tagRange = espTagRange > 1.f ? espTagRange : 60.f;
+    auto tagColor = [](int mode, Color base) -> Color {
+        switch (mode) {
+            case 1: return Color(1.f, 1.f, 1.f, 1.f);
+            case 2: return Color(0.35f, 1.00f, 0.45f, 1.f);
+            case 3: return Color(1.00f, 0.30f, 0.30f, 1.f);
+            case 4: return Color(1.00f, 0.92f, 0.25f, 1.f);
+            case 5: return Color(0.30f, 0.95f, 1.00f, 1.f);
+            default: return Color(base.r, base.g, base.b, 1.f);
+        }
+    };
     if (playersOn) {
         if (tracersEnabled && gtTracerNearest) {
             float bestD = 1e30f;
@@ -1661,7 +1821,21 @@ void Menu::UpdateESP(float now) {
                 SetLine(usedL, start, t.center, c);
                 usedL++;
             }
-            if (usedM >= 48 && usedL >= 48) break;
+            if (espTagsOn && usedT < 32 && t.dist <= tagRange) {
+                char db[32];
+                snprintf(db, sizeof(db), "%.0fm", (double) t.dist);
+                std::string nm = t.name.empty() ? std::string("Player") : t.name;
+                std::string lbl;
+                if (espTagMode == 1) lbl = nm;
+                else if (espTagMode == 2) lbl = db;
+                else lbl = nm + "  [" + db + "]";
+                float off = t.tagOffset > 0.1f ? t.tagOffset : 0.75f;
+                Vector3 tp = t.center;
+                tp.y += off;
+                SetTag(usedT, tp, lbl, tagColor(espTagColorMode, c));
+                usedT++;
+            }
+            if (usedM >= 48 && usedL >= 48 && (!espTagsOn || usedT >= 32)) break;
         }
     }
     if (gNetScanOn) {
@@ -1686,6 +1860,7 @@ void Menu::UpdateESP(float now) {
     }
     for (int i = usedM; i < (int) markerPool.size(); i++) HideMarker(i);
     for (int i = usedL; i < (int) linePool.size(); i++) HideLine(i);
+    for (int i = usedT; i < (int) tagPool.size(); i++) HideTag(i);
 }
 
 void Menu::ReleaseGrab() {
@@ -2864,6 +3039,149 @@ void Menu::NetSpawnClear() {
     Notify(b, 2.8f);
     Log("%s (local=%d failed=%d stale=%d)", b, localN, failN, skipped);
     uiDirtyText = true;
+}
+
+void Menu::NetSpawnSyncModeMods() {
+    if (netSpawnWhere < 0) netSpawnWhere = 0;
+    if (netSpawnWhere > 2) netSpawnWhere = 2;
+    if (netSpawnKind < 0) netSpawnKind = 0;
+    if (netSpawnKind > 2) netSpawnKind = 2;
+    if (netPresetSlot < 0) netPresetSlot = 0;
+    if (netPresetSlot > 2) netPresetSlot = 2;
+    if (Mod* m = FindMod("netspawn_where")) m->cycleIndex = netSpawnWhere;
+    if (Mod* m = FindMod("netspawn_kind")) m->cycleIndex = netSpawnKind;
+    if (Mod* m = FindMod("netpreset_slot")) m->cycleIndex = netPresetSlot;
+    uiDirtyText = true;
+}
+
+void Menu::NetSpawnInfo() {
+    if (gNetSpawnNames.empty()) NetSpawnRefreshList();
+    const char* whereName = netSpawnWhere == 0 ? "Aim" : (netSpawnWhere == 1 ? "In Front" : "At Feet");
+    const char* kindName = netSpawnKind == 1 ? "Room Object" : (netSpawnKind == 2 ? "Scene Object" : "Instantiate");
+    int n = (int) gNetSpawnNames.size();
+    int idx = (n > 0 && gNetSpawnIdx >= 0 && gNetSpawnIdx < n) ? gNetSpawnIdx : 0;
+    std::string s = "Net Spawn: target " + NetSpawnTargetName() + " (" + std::to_string(idx + 1) + "/" +
+                    std::to_string(n) + ") | pos: " + whereName + " | kind: " + kindName;
+    s += " | presets:";
+    for (int i = 0; i < 3; i++) {
+        s += " [" + std::to_string(i + 1) + "] ";
+        if (!netPresets[i].valid) s += "empty";
+        else s += netPresets[i].target;
+    }
+    Notify(s, 5.f);
+    Log("net spawn info: %s", s.c_str());
+}
+
+void Menu::NetSpawnUseTarget() {
+    if (gNetSpawnNames.empty()) NetSpawnRefreshList();
+    if (gNetSpawnNames.empty()) {
+        Notify("Net Spawn: no prefab targets available - press Rescan Prefabs", 2.8f);
+        return;
+    }
+    NetSpawnSelectTarget(gNetSpawnIdx);
+}
+
+void Menu::NetPresetCycleSlot(int dir) {
+    if (dir == 0) dir = 1;
+    netPresetSlot = ((netPresetSlot + dir) % 3 + 3) % 3;
+    UM::Store::SetOne("netpreset_slot", std::to_string(netPresetSlot));
+    NetSpawnSyncModeMods();
+    const NetSpawnPreset& p = netPresets[netPresetSlot];
+    std::string s = "Spawn preset slot " + std::to_string(netPresetSlot + 1) + ": " +
+                    (p.valid ? p.target : std::string("empty"));
+    Notify(s, 2.2f);
+    Log("%s", s.c_str());
+}
+
+void Menu::NetPresetSave() {
+    if (gNetSpawnNames.empty()) NetSpawnRefreshList();
+    int slot = netPresetSlot < 0 ? 0 : (netPresetSlot > 2 ? 2 : netPresetSlot);
+    NetSpawnPreset& p = netPresets[slot];
+    p.valid = true;
+    p.target = NetSpawnTargetName();
+    p.where = netSpawnWhere;
+    p.kind = netSpawnKind;
+    UM::Store::SetOne("netpreset_slot", std::to_string(slot));
+    UM::Store::SetOne("netpreset" + std::to_string(slot),
+                      std::to_string(p.where) + "|" + std::to_string(p.kind) + "|" + p.target);
+    std::string s = "Preset " + std::to_string(slot + 1) + " saved: " + p.target;
+    Notify(s, 2.4f);
+    Log("net preset save: slot=%d target='%s' where=%d kind=%d", slot + 1, p.target.c_str(), p.where, p.kind);
+}
+
+void Menu::NetPresetLoad() {
+    int slot = netPresetSlot < 0 ? 0 : (netPresetSlot > 2 ? 2 : netPresetSlot);
+    const NetSpawnPreset& p = netPresets[slot];
+    if (!p.valid || p.target.empty()) {
+        Notify("Preset " + std::to_string(slot + 1) + " is empty - save one first", 2.4f);
+        PlayUiSound(SFX_ERROR);
+        return;
+    }
+    netSpawnWhere = p.where < 0 ? 0 : (p.where > 2 ? 2 : p.where);
+    netSpawnKind = p.kind < 0 ? 0 : (p.kind > 2 ? 2 : p.kind);
+    if (gNetSpawnNames.empty()) NetSpawnRefreshList();
+    if (gNetSpawnNames.empty()) gNetSpawnNames = NetDefaultSpawnNames();
+    int found = -1;
+    for (size_t i = 0; i < gNetSpawnNames.size(); i++) {
+        if (gNetSpawnNames[i] == p.target) { found = (int) i; break; }
+    }
+    if (found < 0) {
+        std::string low = NetLower(p.target);
+        for (size_t i = 0; i < gNetSpawnNames.size(); i++) {
+            if (NetLower(gNetSpawnNames[i]) == low) { found = (int) i; break; }
+        }
+    }
+    if (found < 0) {
+        if ((int) gNetSpawnNames.size() >= kNetMaxSpawnNames) gNetSpawnNames.pop_back();
+        gNetSpawnNames.push_back(p.target);
+        found = (int) gNetSpawnNames.size() - 1;
+    }
+    gNetSpawnIdx = found;
+    NetSpawnSyncMod();
+    NetSpawnSyncModeMods();
+    UM::Store::SetOne("netspawn_mode", std::to_string(netSpawnWhere) + "|" + std::to_string(netSpawnKind));
+    std::string s = "Preset " + std::to_string(slot + 1) + " loaded: " + p.target + " (" +
+                    std::to_string(found + 1) + "/" + std::to_string(gNetSpawnNames.size()) + ")";
+    Notify(s, 2.6f);
+    Log("net preset load: slot=%d target='%s' where=%d kind=%d", slot + 1, p.target.c_str(), netSpawnWhere, netSpawnKind);
+}
+
+void Menu::NetPresetSpawn() {
+    int slot = netPresetSlot < 0 ? 0 : (netPresetSlot > 2 ? 2 : netPresetSlot);
+    const NetSpawnPreset& p = netPresets[slot];
+    if (!p.valid || p.target.empty()) {
+        Notify("Preset " + std::to_string(slot + 1) + " is empty - save one first", 2.4f);
+        PlayUiSound(SFX_ERROR);
+        return;
+    }
+    NetPresetLoad();
+    NetSpawnAt(netSpawnWhere, netSpawnKind);
+}
+
+void Menu::NetPresetClear() {
+    int slot = netPresetSlot < 0 ? 0 : (netPresetSlot > 2 ? 2 : netPresetSlot);
+    netPresets[slot] = NetSpawnPreset{};
+    UM::Store::Remove("netpreset" + std::to_string(slot));
+    Notify("Preset " + std::to_string(slot + 1) + " cleared", 2.0f);
+    Log("net preset clear: slot=%d", slot + 1);
+}
+
+void Menu::NetPresetInfo() {
+    std::string s = "Spawn presets (active slot " + std::to_string(netPresetSlot + 1) + "):";
+    static const char* kWhere[] = {"Aim", "Front", "Feet"};
+    static const char* kKind[] = {"Instantiate", "Room", "Scene"};
+    for (int i = 0; i < 3; i++) {
+        s += " | Slot " + std::to_string(i + 1) + ": ";
+        const NetSpawnPreset& p = netPresets[i];
+        if (!p.valid) s += "empty";
+        else {
+            int w = p.where < 0 ? 0 : (p.where > 2 ? 2 : p.where);
+            int k = p.kind < 0 ? 0 : (p.kind > 2 ? 2 : p.kind);
+            s += p.target + " (" + kWhere[w] + ", " + kKind[k] + ")";
+        }
+    }
+    Notify(s, 5.f);
+    Log("net preset info: %s", s.c_str());
 }
 
 // ---------------------------------------------------------------------------

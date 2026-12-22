@@ -15,7 +15,7 @@ namespace UM {
 static bool GameAlive(void* o) { return o && IsAlive(o); }
 
 static void* GameObjTransform(void* obj) {
-    if (!obj) return nullptr;
+    if (!obj || !IsPlausibleObject(obj)) return nullptr;
     void* klass = *reinterpret_cast<void**>(obj);
     const char* cn = (klass && api.class_get_name) ? api.class_get_name(klass) : nullptr;
     if (cn && strcmp(cn, "GameObject") == 0) return GOTransform(obj);

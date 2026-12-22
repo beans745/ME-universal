@@ -126,6 +126,101 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v5.0.0 "Server-synced Gorilla Tag cosmetics + ESP tags 2.0, profiles & net presets"
+-------------------------------------------------------------------------------------------
+  - Server-synced Gorilla Tag cosmetics (Cosmetics tab > Online Sync):
+      * Before each serve, menu-granted cosmetic ids are ensured in the local
+        allow-list (VRRig._playerOwnedCosmetics and
+        concatStringCosmeticsAllowed) and CosmeticsController.UpdateWornCosmetics(true)
+        is called, which merges currentWornSet/tempUnlockedSet into activeMergedSet
+        and sends RPC_UpdateCosmeticsWithTryonPacked to the other players in the
+        private lobby so the equipped set is sent over the network.
+      * Online Sync: Auto Resync (default ON) tracks the local rig / owned-set /
+        worn-set every second, re-adds granted ids that Gorilla Tag's PlayFab
+        inventory callback (SaveOwnedCosmetics) cleared, re-applies the equipped
+        ids and re-sends the RPC when the outfit, rig or allow-list changes, and
+        re-syncs periodically. Send Worn Now forces an immediate sync; Status &
+        Limits reports sync state.
+      * Online Sync: ME-to-ME Display (default ON) is client-side only: for each
+        remote VRRig it reads the cosmeticSet/mergedSet ids sent by that rig,
+        adds them to that rig's _temporaryCosmetics HashSet on THIS headset and
+        calls SetCosmeticsActive(false) so ME users' synced outfits render even
+        if the local account does not own them; removed ids are cleaned up when
+        unequipped or when the toggle is turned off.
+      * Visibility limit: vanilla Gorilla Tag clients still enforce their own
+        VRRig.IsItemAllowed inventory gate, so unowned items sent by RPC may not
+        render on vanilla clients; other ME clients with ME-to-ME Display see
+        them. Permanent server-side unlocks are out of scope. GT 1.1.155:
+        modifying cosmetics can risk your account - use a private lobby and a
+        secondary account.
+  - ESP / player tags 2.0 (Visuals > ESP):
+      * Pooled world-space TextMesh tags (cap 32) billboarded to the camera with
+        distance scaling; mode Name+Distance / Name / Distance; color modes
+        ESP / White / Green / Red / Yellow / Cyan; scale and range sliders;
+        player names read from GT rig fields (playerNameVisible, creator.NickName
+        or name field fallbacks) with GameObject-name fallback. Existing chams,
+        markers and tracers preserved; tags hidden on cleanup.
+  - Net prefab browser + spawn presets (Server > Net Prefabs):
+      * netspawn_prev/next/use/where/kind/go/info browser controls plus 3 saved
+        spawn presets (netpreset_slot/save/load/spawn/clear/info) that remember
+        the prefab target, position placement mode and spawn kind, persisted in
+        the host app's private files dir.
+  - Mod profiles, favorites and recents:
+      * 3 profile slots (profile_slot/save/load/delete/info) save and restore
+        every toggle/cycle/slider mod through its live callback (action mods are
+        skipped); auto-outfit cycle/random are kept mutually exclusive.
+      * Favorites / Recent virtual sub-tabs appear at the end of a tab's sub-tab
+        row when populated; press B (right controller secondary) or F while
+        hovering a mod row to favorite it. Real groups are capped at MAX_GROUPS-2.
+      * Persisted in <app files>/UniversalMenu/store.cfg (key=value lines,
+        atomic temp-file rename, 0.45 s debounced flush, saved on menu close and
+        every 3 s when changed): favorites, recents, profile0..2, theme/UI/ESP
+        settings, netpreset0..2, netpreset_slot, netspawn_mode.
+  - UI polish: kThemes extended to 42 themes (added Cobalt, Magma, Jade,
+    Rose Gold, Abyss, Citrus, Lavender, Titanium, Firefly, Glacier, Royal Blood,
+    Hologram with theme mods) and 10 UI sound packs (Synth, Chime, Deep, Arcade,
+    Soft, Chip, Glass, Sub, Retro, Lo-Fi).
+  - Crash-hardening pass across the menu (movement/world/game mods including
+    noclip): IsAlive/NameOf now validate the managed wrapper header and object
+    plausibility before calling Object.op_Equality/op_Inequality or reading
+    names; Unity API helpers guard null/identity transform cases; cached
+    component/rig pointers are re-validated before use in Dumb/Kord/TDiB/
+    Fearing Gorilla/NetLag/GameTabs paths. (Root-cause reproduction of the
+    reported noclip crash was not possible without logs; the pass hardens the
+    common stale-wrapper paths.)
+  - Bundle/versions updated to v5.0.0:
+      * ME-Injector.apk v5.0.0 (versionCode 500), md5
+        def1e1c69314434aedc50cd3c5d799fa (40370529 bytes), sha256
+        dc5ae8391edae2a6c5d85c67b26e7736520ed86f4bd911e91a6f04ba0775f655.
+      * ondevice/me-device.zip md5 c355a7b20a5f843a05981d077688da55
+        (40189453 bytes), sha256
+        45f4de6e316522af18430e0f73fc5b0fdee111199f13d088acd85c774426c11e
+        (me.sh inside md5 74431008d6627c3889f899f45b22ae53, 55948 bytes;
+        README.txt inside md5 a69ff6ce5633f0c3908f3d8e5ad33e13, 15805 bytes).
+      * libIIUniversalMenu.so v5.0.0 md5
+        d451a296b25c9819090f82b8446f3b2f (14801784 bytes), sha256
+        2897acc8aef3dd5c8ecd00ca76d341d318aa42fe8b04d476437b92641cb6b0bf.
+        Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Built and deployed on Quest 3S (Android 14, SukiSU/KernelSU):
+      * Library rebuilt and stripped (ELF64 AArch64, 16 KB segment alignment
+        0x4000; exports JNI_OnLoad, IIUniversalStart, IIUniversalSetAnchorMode,
+        IIUniversalIsInitialized and IIUniversalMenuVersion returning 50000
+        (0xc350); v5.0.0 strings present, v4.9.7 absent; Online Sync /
+        Favorites / netpreset / esp_tag strings present).
+      * APK rebuilt and re-signed (APK Signature Scheme v3 verified,
+        versionCode 500 / versionName 5.0.0, embedded assets/me-device.zip md5
+        c355a7b20a5f843a05981d077688da55 matching local bundle and LIB_MD5;
+        galaxy icon/header unchanged); installed on user 0 and user 10.
+      * Payload /data/local/tmp/me updated (me.sh, README.txt,
+        libIIUniversalMenu.so, loaders; markers .bundle.md5 c355a7...,
+        .menu.version 5.0.0, .payload.ok 5.0.0:d451a2...:1fac4a...,
+        .libsweep 5.0.0:d451a2...; me.sh passes sh -n; status reports v5.0.0).
+        The one-time sweep replaced 38 stale libIIUniversalMenu.so copies
+        across user 0/user 10 apps and /data/local/tmp with the v5.0.0 library;
+        TDiB (com.jittles.thedayitbegan and *tdib* backups) and dev.vrfrida
+        files were left untouched.
+
 ME universal v4.9.7 "Lethal Ape obfuscated-IL2CPP support"
 -------------------------------------------------------------------------------------------
   - Fixes the "JNI_OnLoad stage failed" error (JNI_OnLoad returned -1) when

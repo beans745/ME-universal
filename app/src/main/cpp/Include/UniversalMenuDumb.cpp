@@ -13,30 +13,34 @@ namespace UM {
 //   0x90 maxJumpSpeed, 0x94 jumpMultiplier, 0x9c defaultSlideFactor.
 // ---------------------------------------------------------------------------
 
+static bool DRawOk(void* inst, size_t off, size_t n) {
+    if (!inst || off > 0x20000 || !IsPlausibleObject(inst)) return false;
+    return IsReadableAddress(reinterpret_cast<char*>(inst) + off, n);
+}
 static void* DRawPtr(void* inst, size_t off) {
-    if (!inst) return nullptr;
+    if (!DRawOk(inst, off, sizeof(void*))) return nullptr;
     return *reinterpret_cast<void**>(reinterpret_cast<char*>(inst) + off);
 }
 static float DRawFloat(void* inst, size_t off, float def = 0.f) {
-    if (!inst) return def;
+    if (!DRawOk(inst, off, sizeof(float))) return def;
     return *reinterpret_cast<float*>(reinterpret_cast<char*>(inst) + off);
 }
 static void DRawSetFloat(void* inst, size_t off, float v) {
-    if (inst) *reinterpret_cast<float*>(reinterpret_cast<char*>(inst) + off) = v;
+    if (DRawOk(inst, off, sizeof(float))) *reinterpret_cast<float*>(reinterpret_cast<char*>(inst) + off) = v;
 }
 static int DRawInt(void* inst, size_t off, int def = 0) {
-    if (!inst) return def;
+    if (!DRawOk(inst, off, sizeof(int))) return def;
     return *reinterpret_cast<int*>(reinterpret_cast<char*>(inst) + off);
 }
 static void DRawSetInt(void* inst, size_t off, int v) {
-    if (inst) *reinterpret_cast<int*>(reinterpret_cast<char*>(inst) + off) = v;
+    if (DRawOk(inst, off, sizeof(int))) *reinterpret_cast<int*>(reinterpret_cast<char*>(inst) + off) = v;
 }
 static unsigned char DRawByte(void* inst, size_t off, unsigned char def = 0) {
-    if (!inst) return def;
+    if (!DRawOk(inst, off, sizeof(unsigned char))) return def;
     return *reinterpret_cast<unsigned char*>(reinterpret_cast<char*>(inst) + off);
 }
 static void DRawSetByte(void* inst, size_t off, unsigned char v) {
-    if (inst) *reinterpret_cast<unsigned char*>(reinterpret_cast<char*>(inst) + off) = v;
+    if (DRawOk(inst, off, sizeof(unsigned char))) *reinterpret_cast<unsigned char*>(reinterpret_cast<char*>(inst) + off) = v;
 }
 
 void* Menu::DumbPlayer() {

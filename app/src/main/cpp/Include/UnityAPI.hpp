@@ -217,20 +217,27 @@ inline void* Unbox(void* boxed) {
     return reinterpret_cast<char*>(boxed) + 0x10;
 }
 
+inline bool IsPlausibleObject(void* obj);
+
 inline std::string NameOf(void* obj) {
-    if (!obj || !Obj_get_name.valid()) return "";
+    if (!obj || !IsPlausibleObject(obj) || !Obj_get_name.valid()) return "";
     void* s = CallI<void*>(Obj_get_name, obj);
     return ReadStringRaw(s);
 }
 
 inline bool IsAlive(void* obj) {
     if (!obj) return false;
+    // v5.0 crash hardening: validate the managed object header BEFORE calling
+    // Object.op_Equality. A stale/reused/freed wrapper pointer (seen after scene
+    // changes, respawns and in noclip's component cache) otherwise crashes inside
+    // libil2cpp or libunity when the runtime dereferences obj->klass.
+    if (!IsPlausibleObject(obj)) return false;
     if (Obj_op_Equality.valid()) return !CallS<bool>(Obj_op_Equality, obj, nullptr);
     return true;
 }
 
 inline void Destroy(void* obj) {
-    if (!obj) return;
+    if (!obj || !IsPlausibleObject(obj)) return;
     if (Obj_Destroy.valid()) CallS<void>(Obj_Destroy, obj);
 }
 
@@ -326,28 +333,34 @@ inline Vector3 InverseTransformPoint(void* tr, Vector3 p) {
 }
 
 inline void* CompTransform(void* comp) {
-    if (!comp || !Comp_get_transform.valid()) return nullptr;
-    return CallI<void*>(Comp_get_transform, comp);
+    if (!IsPlausibleObject(comp) || !Comp_get_transform.valid()) return nullptr;
+    void* r = CallI<void*>(Comp_get_transform, comp);
+    return IsPlausibleObject(r) ? r : nullptr;
 }
 inline void* CompGameObject(void* comp) {
-    if (!comp || !Comp_get_gameObject.valid()) return nullptr;
-    return CallI<void*>(Comp_get_gameObject, comp);
+    if (!IsPlausibleObject(comp) || !Comp_get_gameObject.valid()) return nullptr;
+    void* r = CallI<void*>(Comp_get_gameObject, comp);
+    return IsPlausibleObject(r) ? r : nullptr;
 }
 inline void* GOTransform(void* go) {
-    if (!go || !GO_get_transform.valid()) return nullptr;
-    return CallI<void*>(GO_get_transform, go);
+    if (!IsPlausibleObject(go) || !GO_get_transform.valid()) return nullptr;
+    void* r = CallI<void*>(GO_get_transform, go);
+    return IsPlausibleObject(r) ? r : nullptr;
 }
 inline void* GOGetComponent(void* go, const void* cls) {
-    if (!go || !cls || !GO_GetComponent.valid()) return nullptr;
-    return CallI<void*>(GO_GetComponent, go, TypeObj(cls));
+    if (!IsPlausibleObject(go) || !cls || !GO_GetComponent.valid()) return nullptr;
+    void* r = CallI<void*>(GO_GetComponent, go, TypeObj(cls));
+    return IsPlausibleObject(r) ? r : nullptr;
 }
 inline void* CompGetComponent(void* comp, const void* cls) {
-    if (!comp || !cls || !Comp_GetComponent.valid()) return nullptr;
-    return CallI<void*>(Comp_GetComponent, comp, TypeObj(cls));
+    if (!IsPlausibleObject(comp) || !cls || !Comp_GetComponent.valid()) return nullptr;
+    void* r = CallI<void*>(Comp_GetComponent, comp, TypeObj(cls));
+    return IsPlausibleObject(r) ? r : nullptr;
 }
 inline void* AddComponent(void* go, const void* cls) {
-    if (!go || !cls || !GO_AddComponent.valid()) return nullptr;
-    return CallI<void*>(GO_AddComponent, go, TypeObj(cls));
+    if (!IsPlausibleObject(go) || !cls || !GO_AddComponent.valid()) return nullptr;
+    void* r = CallI<void*>(GO_AddComponent, go, TypeObj(cls));
+    return IsPlausibleObject(r) ? r : nullptr;
 }
 inline void* CreatePrimitive(int primitiveType) {
     if (!GO_CreatePrimitive.valid()) return nullptr;
@@ -363,10 +376,10 @@ inline void* CreateEmptyGameObject(const char* name = nullptr) {
     return go;
 }
 inline void SetActive(void* go, bool active) {
-    if (go && GO_SetActive.valid()) CallI<void>(GO_SetActive, go, active);
+    if (IsPlausibleObject(go) && GO_SetActive.valid()) CallI<void>(GO_SetActive, go, active);
 }
 inline bool ActiveSelf(void* go) {
-    return (go && GO_get_activeSelf.valid()) ? CallI<bool>(GO_get_activeSelf, go) : false;
+    return (IsPlausibleObject(go) && GO_get_activeSelf.valid()) ? CallI<bool>(GO_get_activeSelf, go) : false;
 }
 
 inline std::vector<void*> ArrayToVector(void* arr) {
@@ -374,8 +387,18 @@ inline std::vector<void*> ArrayToVector(void* arr) {
     if (!arr) return out;
     uint32_t n = ArrayLength(arr);
     void** data = ArrayData(arr);
+    if (!data) return out;
+    if (n > 1048576) n = 1048576;
     out.reserve(n);
     for (uint32_t i = 0; i < n; i++) if (data[i]) out.push_back(data[i]);
+    return out;
+}
+
+inline std::vector<void*> FilterPlausibleObjects(std::vector<void*> v) {
+    std::vector<void*> out;
+    out.reserve(v.size());
+    for (void* o : v)
+        if (o && IsPlausibleObject(o) && IsAlive(o)) out.push_back(o);
     return out;
 }
 
@@ -383,12 +406,12 @@ inline std::vector<void*> FindObjectsOfType(const void* cls) {
     if (!cls) return {};
     void* typeObj = TypeObj(cls);
     if (!typeObj) return {};
-    if (Obj_FindObjectsOfType.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsOfType, typeObj));
+    if (Obj_FindObjectsOfType.valid()) return FilterPlausibleObjects(ArrayToVector(CallS<void*>(Obj_FindObjectsOfType, typeObj)));
     // Unity 6.2 (The Day It Began): only FindObjectsByType(Type, FindObjectsInactive, FindObjectsSortMode)
     // has a callable method pointer; the old 1-arg FindObjectsOfType(Type) is gone.
-    if (Obj_FindObjectsByType3.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsByType3, typeObj, 0, 0));
-    if (Obj_FindObjectsByType.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsByType, typeObj, 0));
-    if (Obj_FindObjectsOfType2.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsOfType2, typeObj, false));
+    if (Obj_FindObjectsByType3.valid()) return FilterPlausibleObjects(ArrayToVector(CallS<void*>(Obj_FindObjectsByType3, typeObj, 0, 0)));
+    if (Obj_FindObjectsByType.valid()) return FilterPlausibleObjects(ArrayToVector(CallS<void*>(Obj_FindObjectsByType, typeObj, 0)));
+    if (Obj_FindObjectsOfType2.valid()) return FilterPlausibleObjects(ArrayToVector(CallS<void*>(Obj_FindObjectsOfType2, typeObj, false)));
     // Last-resort cross-version fallback for builds where Object.FindObjectsOfType
     // is stripped or renamed: Resources.FindObjectsOfTypeAll(Type) still exists
     // in every Unity version. Includes assets/prefabs, so callers must treat the
@@ -397,7 +420,7 @@ inline std::vector<void*> FindObjectsOfType(const void* cls) {
         auto v = ArrayToVector(CallS<void*>(Res_FindObjectsOfTypeAll, typeObj));
         std::vector<void*> scene;
         scene.reserve(v.size());
-        for (void* o : v) if (o && IsAlive(o)) scene.push_back(o);
+        for (void* o : v) if (o && IsPlausibleObject(o) && IsAlive(o)) scene.push_back(o);
         return scene;
     }
     return {};
@@ -493,9 +516,16 @@ inline void SetInstInt(void* inst, const void* cls, const char* field, int v) {
 }
 inline void* GetInstObject(void* inst, const void* cls, const char* field) {
     void* f = FindField(cls, field);
-    if (!inst || !f) return nullptr;
+    if (!inst || !f || !IsPlausibleObject(inst)) return nullptr;
+    // Only read fields declared as reference types. Value-type/struct fields are
+    // smaller than a pointer and copying 8 bytes from them reads adjacent memory.
+    if (api.field_get_type) {
+        int k = ParseType(api.field_get_type(f)).kind;
+        if (k != 0x0e && k != 0x12 && k != 0x14 && k != 0x15 && k != 0x1c && k != 0x1d)
+            return nullptr;
+    }
     void* v = nullptr;
-    GetInstanceFieldRaw(inst, f, &v, sizeof(v));
+    if (!GetInstanceFieldRaw(inst, f, &v, sizeof(v))) return nullptr;
     return v;
 }
 inline void SetInstObject(void* inst, const void* cls, const char* field, void* v) {
@@ -521,23 +551,26 @@ inline void* sPropBaseColor = nullptr, *sPropColor = nullptr, *sPropTintColor = 
         *sPropEmissionColor = nullptr;
 
 inline void RendSetEnabled(void* rend, bool enabled) {
-    if (rend && Rend_set_enabled.valid()) CallI<void>(Rend_set_enabled, rend, enabled);
+    if (IsPlausibleObject(rend) && Rend_set_enabled.valid()) CallI<void>(Rend_set_enabled, rend, enabled);
 }
 inline bool RendGetEnabled(void* rend) {
-    return (rend && Rend_get_enabled.valid()) ? CallI<bool>(Rend_get_enabled, rend) : false;
+    return (IsPlausibleObject(rend) && Rend_get_enabled.valid()) ? CallI<bool>(Rend_get_enabled, rend) : false;
 }
 inline void* RendGetMaterial(void* rend) {
-    return (rend && Rend_get_material.valid()) ? CallI<void*>(Rend_get_material, rend) : nullptr;
+    if (!IsPlausibleObject(rend) || !Rend_get_material.valid()) return nullptr;
+    void* m = CallI<void*>(Rend_get_material, rend);
+    return IsPlausibleObject(m) ? m : nullptr;
 }
 inline void* RendGetBounds(void* rend) {
     return nullptr;
 }
 inline Bounds GetBounds(void* rend) {
+    if (!IsPlausibleObject(rend) || !Rend_get_bounds.valid()) return Bounds{};
     return CallI<Bounds>(Rend_get_bounds, rend);
 }
 
 inline void* PickColorProp(void* mat) {
-    if (!mat) return nullptr;
+    if (!IsPlausibleObject(mat)) return nullptr;
     if (Mat_HasProperty.valid()) {
         if (sPropBaseColor && CallI<bool>(Mat_HasProperty, mat, sPropBaseColor)) return sPropBaseColor;
         if (sPropColor && CallI<bool>(Mat_HasProperty, mat, sPropColor)) return sPropColor;
@@ -548,7 +581,7 @@ inline void* PickColorProp(void* mat) {
 }
 
 inline void SetMatColorProp(void* mat, void* prop, Color c) {
-    if (!mat) return;
+    if (!IsPlausibleObject(mat)) return;
     if (prop && Mat_SetColor_Str.valid()) {
         CallI<void>(Mat_SetColor_Str, mat, prop, c);
     } else if (Mat_set_color.valid()) {
@@ -557,12 +590,12 @@ inline void SetMatColorProp(void* mat, void* prop, Color c) {
 }
 
 inline void SetMatColor(void* mat, Color c) {
-    if (!mat) return;
+    if (!IsPlausibleObject(mat)) return;
     SetMatColorProp(mat, PickColorProp(mat), c);
 }
 
 inline void SetRendererColor(void* rend, Color c) {
-    if (!rend) return;
+    if (!IsPlausibleObject(rend)) return;
     void* mat = RendGetMaterial(rend);
     if (mat) SetMatColor(mat, c);
 }
@@ -571,63 +604,94 @@ inline void SetRendererColor(void* rend, Color c) {
 // Collider / Rigidbody / Physics / CharacterController
 // ---------------------------------------------------------------------------
 inline bool ColGetEnabled(void* col) {
-    return (col && Col_get_enabled.valid()) ? CallI<bool>(Col_get_enabled, col) : false;
+    return (IsPlausibleObject(col) && Col_get_enabled.valid()) ? CallI<bool>(Col_get_enabled, col) : false;
 }
 inline void ColSetEnabled(void* col, bool v) {
-    if (col && Col_set_enabled.valid()) CallI<void>(Col_set_enabled, col, v);
+    if (IsPlausibleObject(col) && Col_set_enabled.valid()) CallI<void>(Col_set_enabled, col, v);
 }
 inline void* ColGetAttachedRigidbody(void* col) {
-    return (col && Col_get_attachedRigidbody.valid()) ? CallI<void*>(Col_get_attachedRigidbody, col) : nullptr;
+    if (!IsPlausibleObject(col) || !Col_get_attachedRigidbody.valid()) return nullptr;
+    void* r = CallI<void*>(Col_get_attachedRigidbody, col);
+    return IsPlausibleObject(r) ? r : nullptr;
 }
 
-inline Vector3 RBGetVelocity(void* rb) { return CallI<Vector3>(RB_get_velocity, rb); }
-inline void RBSetVelocity(void* rb, Vector3 v) { CallI<void>(RB_set_velocity, rb, v); }
-inline Vector3 RBGetAngularVelocity(void* rb) { return CallI<Vector3>(RB_get_angularVelocity, rb); }
-inline void RBSetAngularVelocity(void* rb, Vector3 v) { CallI<void>(RB_set_angularVelocity, rb, v); }
+inline bool RBValid(void* rb) { return IsPlausibleObject(rb); }
+inline Vector3 RBGetVelocity(void* rb) {
+    return (IsPlausibleObject(rb) && RB_get_velocity.valid()) ? CallI<Vector3>(RB_get_velocity, rb) : Vector3(0, 0, 0);
+}
+inline void RBSetVelocity(void* rb, Vector3 v) {
+    if (IsPlausibleObject(rb) && RB_set_velocity.valid()) CallI<void>(RB_set_velocity, rb, v);
+}
+inline Vector3 RBGetAngularVelocity(void* rb) {
+    return (IsPlausibleObject(rb) && RB_get_angularVelocity.valid()) ? CallI<Vector3>(RB_get_angularVelocity, rb) : Vector3(0, 0, 0);
+}
+inline void RBSetAngularVelocity(void* rb, Vector3 v) {
+    if (IsPlausibleObject(rb) && RB_set_angularVelocity.valid()) CallI<void>(RB_set_angularVelocity, rb, v);
+}
 inline Vector3 RBGetPosition(void* rb) {
+    if (!IsPlausibleObject(rb)) return Vector3(0, 0, 0);
     if (RB_get_position.valid()) return CallI<Vector3>(RB_get_position, rb);
     return GetPosition(CompTransform(rb));
 }
 inline void RBSetPosition(void* rb, Vector3 v) {
+    if (!IsPlausibleObject(rb)) return;
     if (RB_set_position.valid()) CallI<void>(RB_set_position, rb, v);
     else SetPosition(CompTransform(rb), v);
 }
-inline bool RBGetUseGravity(void* rb) { return CallI<bool>(RB_get_useGravity, rb); }
-inline void RBSetUseGravity(void* rb, bool v) { CallI<void>(RB_set_useGravity, rb, v); }
-inline bool RBGetIsKinematic(void* rb) { return CallI<bool>(RB_get_isKinematic, rb); }
-inline void RBSetIsKinematic(void* rb, bool v) { CallI<void>(RB_set_isKinematic, rb, v); }
-inline float RBGetMass(void* rb) { return CallI<float>(RB_get_mass, rb); }
-inline void RBSetMass(void* rb, float v) { CallI<void>(RB_set_mass, rb, v); }
+inline bool RBGetUseGravity(void* rb) {
+    return (IsPlausibleObject(rb) && RB_get_useGravity.valid()) ? CallI<bool>(RB_get_useGravity, rb) : false;
+}
+inline void RBSetUseGravity(void* rb, bool v) {
+    if (IsPlausibleObject(rb) && RB_set_useGravity.valid()) CallI<void>(RB_set_useGravity, rb, v);
+}
+inline bool RBGetIsKinematic(void* rb) {
+    return (IsPlausibleObject(rb) && RB_get_isKinematic.valid()) ? CallI<bool>(RB_get_isKinematic, rb) : false;
+}
+inline void RBSetIsKinematic(void* rb, bool v) {
+    if (IsPlausibleObject(rb) && RB_set_isKinematic.valid()) CallI<void>(RB_set_isKinematic, rb, v);
+}
+inline float RBGetMass(void* rb) {
+    return (IsPlausibleObject(rb) && RB_get_mass.valid()) ? CallI<float>(RB_get_mass, rb) : 0.f;
+}
+inline void RBSetMass(void* rb, float v) {
+    if (IsPlausibleObject(rb) && RB_set_mass.valid()) CallI<void>(RB_set_mass, rb, v);
+}
 inline float RBGetDrag(void* rb) {
+    if (!IsPlausibleObject(rb)) return 0.f;
     if (RB_get_drag.valid()) return CallI<float>(RB_get_drag, rb);
     if (RB_get_linearDamping.valid()) return CallI<float>(RB_get_linearDamping, rb);
     return 0.f;
 }
 inline void RBSetDrag(void* rb, float v) {
+    if (!IsPlausibleObject(rb)) return;
     if (RB_set_drag.valid()) CallI<void>(RB_set_drag, rb, v);
     else if (RB_set_linearDamping.valid()) CallI<void>(RB_set_linearDamping, rb, v);
 }
-inline float RBGetAngularDrag(void* rb) { return CallI<float>(RB_get_angularDrag, rb); }
-inline void RBSetAngularDrag(void* rb, float v) { CallI<void>(RB_set_angularDrag, rb, v); }
+inline float RBGetAngularDrag(void* rb) {
+    return (IsPlausibleObject(rb) && RB_get_angularDrag.valid()) ? CallI<float>(RB_get_angularDrag, rb) : 0.f;
+}
+inline void RBSetAngularDrag(void* rb, float v) {
+    if (IsPlausibleObject(rb) && RB_set_angularDrag.valid()) CallI<void>(RB_set_angularDrag, rb, v);
+}
 inline bool RBGetFreezeRotation(void* rb) {
-    return (rb && RB_get_freezeRotation.valid()) ? CallI<bool>(RB_get_freezeRotation, rb) : false;
+    return (IsPlausibleObject(rb) && RB_get_freezeRotation.valid()) ? CallI<bool>(RB_get_freezeRotation, rb) : false;
 }
 inline void RBSetFreezeRotation(void* rb, bool v) {
-    if (rb && RB_set_freezeRotation.valid()) CallI<void>(RB_set_freezeRotation, rb, v);
+    if (IsPlausibleObject(rb) && RB_set_freezeRotation.valid()) CallI<void>(RB_set_freezeRotation, rb, v);
 }
 inline bool RBGetDetectCollisions(void* rb) {
-    return (rb && RB_get_detectCollisions.valid()) ? CallI<bool>(RB_get_detectCollisions, rb) : true;
+    return (IsPlausibleObject(rb) && RB_get_detectCollisions.valid()) ? CallI<bool>(RB_get_detectCollisions, rb) : true;
 }
 inline void RBSetDetectCollisions(void* rb, bool v) {
-    if (rb && RB_set_detectCollisions.valid()) CallI<void>(RB_set_detectCollisions, rb, v);
+    if (IsPlausibleObject(rb) && RB_set_detectCollisions.valid()) CallI<void>(RB_set_detectCollisions, rb, v);
 }
 inline void RBAddForce(void* rb, Vector3 force, int mode) {
-    if (rb && RB_AddForce.valid()) CallI<void>(RB_AddForce, rb, force, mode);
+    if (IsPlausibleObject(rb) && RB_AddForce.valid()) CallI<void>(RB_AddForce, rb, force, mode);
 }
-inline void RBSleep(void* rb) { if (rb && RB_Sleep.valid()) CallI<void>(RB_Sleep, rb); }
-inline void RBWakeUp(void* rb) { if (rb && RB_WakeUp.valid()) CallI<void>(RB_WakeUp, rb); }
+inline void RBSleep(void* rb) { if (IsPlausibleObject(rb) && RB_Sleep.valid()) CallI<void>(RB_Sleep, rb); }
+inline void RBWakeUp(void* rb) { if (IsPlausibleObject(rb) && RB_WakeUp.valid()) CallI<void>(RB_WakeUp, rb); }
 inline void RBMovePosition(void* rb, Vector3 v) {
-    if (rb && RB_MovePosition.valid()) CallI<void>(RB_MovePosition, rb, v);
+    if (IsPlausibleObject(rb) && RB_MovePosition.valid()) CallI<void>(RB_MovePosition, rb, v);
 }
 
 inline Vector3 PhysGetGravity() { return CallS<Vector3>(Phys_get_gravity); }
@@ -650,19 +714,19 @@ inline std::vector<void*> PhysicsOverlapSphere(Vector3 pos, float radius) {
 }
 
 inline int CCMove(void* cc, Vector3 motion) {
-    return (cc && CC_Move.valid()) ? CallI<int>(CC_Move, cc, motion) : 0;
+    return (IsPlausibleObject(cc) && CC_Move.valid()) ? CallI<int>(CC_Move, cc, motion) : 0;
 }
 inline bool CCSimpleMove(void* cc, Vector3 speed) {
-    return (cc && CC_SimpleMove.valid()) ? CallI<bool>(CC_SimpleMove, cc, speed) : false;
+    return (IsPlausibleObject(cc) && CC_SimpleMove.valid()) ? CallI<bool>(CC_SimpleMove, cc, speed) : false;
 }
 inline bool CCGetDetectCollisions(void* cc) {
-    return (cc && CC_get_detectCollisions.valid()) ? CallI<bool>(CC_get_detectCollisions, cc) : true;
+    return (IsPlausibleObject(cc) && CC_get_detectCollisions.valid()) ? CallI<bool>(CC_get_detectCollisions, cc) : true;
 }
 inline void CCSetDetectCollisions(void* cc, bool v) {
-    if (cc && CC_set_detectCollisions.valid()) CallI<void>(CC_set_detectCollisions, cc, v);
+    if (IsPlausibleObject(cc) && CC_set_detectCollisions.valid()) CallI<void>(CC_set_detectCollisions, cc, v);
 }
 inline void CCSetOverlapRecovery(void* cc, bool v) {
-    if (cc && CC_set_enableOverlapRecovery.valid()) CallI<void>(CC_set_enableOverlapRecovery, cc, v);
+    if (IsPlausibleObject(cc) && CC_set_enableOverlapRecovery.valid()) CallI<void>(CC_set_enableOverlapRecovery, cc, v);
 }
 
 // ---------------------------------------------------------------------------

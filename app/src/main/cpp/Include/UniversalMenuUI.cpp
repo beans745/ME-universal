@@ -59,6 +59,18 @@ static const ThemeDef kThemes[] = {
         {"Platinum",{0.72f, 0.80f, 0.94f, 1.f}, {0.96f, 0.98f, 1.00f, 1.f}, {0.22f, 0.28f, 0.40f, 0.97f}},
         {"Cosmic", {0.72f, 0.30f, 1.00f, 1.f}, {0.20f, 0.86f, 1.00f, 1.f}, {0.22f, 0.08f, 0.46f, 0.97f}},
         {"Rainbow",{1.00f, 0.30f, 0.30f, 1.f}, {0.30f, 0.80f, 1.00f, 1.f}, {0.32f, 0.14f, 0.42f, 0.97f}},
+        {"Cobalt", {0.10f, 0.42f, 0.98f, 1.f}, {0.20f, 0.80f, 1.00f, 1.f}, {0.05f, 0.20f, 0.48f, 0.97f}},
+        {"Magma",  {1.00f, 0.24f, 0.06f, 1.f}, {0.98f, 0.62f, 0.10f, 1.f}, {0.44f, 0.08f, 0.04f, 0.97f}},
+        {"Jade",   {0.10f, 0.82f, 0.52f, 1.f}, {0.52f, 1.00f, 0.76f, 1.f}, {0.04f, 0.34f, 0.22f, 0.97f}},
+        {"Rose Gold",{1.00f, 0.56f, 0.62f, 1.f}, {1.00f, 0.80f, 0.56f, 1.f}, {0.46f, 0.18f, 0.24f, 0.97f}},
+        {"Abyss",  {0.06f, 0.28f, 0.52f, 1.f}, {0.10f, 0.62f, 0.82f, 1.f}, {0.03f, 0.12f, 0.28f, 0.97f}},
+        {"Citrus", {1.00f, 0.84f, 0.12f, 1.f}, {0.60f, 1.00f, 0.18f, 1.f}, {0.36f, 0.30f, 0.04f, 0.97f}},
+        {"Lavender",{0.62f, 0.52f, 1.00f, 1.f}, {1.00f, 0.72f, 1.00f, 1.f}, {0.24f, 0.16f, 0.48f, 0.97f}},
+        {"Titanium",{0.56f, 0.62f, 0.72f, 1.f}, {0.86f, 0.90f, 0.96f, 1.f}, {0.18f, 0.22f, 0.30f, 0.97f}},
+        {"Firefly",{1.00f, 0.88f, 0.30f, 1.f}, {0.34f, 1.00f, 0.60f, 1.f}, {0.26f, 0.24f, 0.06f, 0.97f}},
+        {"Glacier",{0.36f, 0.72f, 0.98f, 1.f}, {0.72f, 0.98f, 1.00f, 1.f}, {0.08f, 0.26f, 0.44f, 0.97f}},
+        {"Royal Blood",{0.66f, 0.06f, 0.28f, 1.f}, {0.98f, 0.26f, 0.40f, 1.f}, {0.30f, 0.03f, 0.12f, 0.97f}},
+        {"Hologram",{0.20f, 1.00f, 0.86f, 1.f}, {0.86f, 0.32f, 1.00f, 1.f}, {0.06f, 0.32f, 0.36f, 0.97f}},
 };
 
 static const char* kStyleNames[UI_STYLE_COUNT] = {
@@ -183,6 +195,10 @@ Rect Menu::GroupTabRect(int g, int count) const {
 // dozens of times per frame (heap churn + lag when opening the menu). Caches are
 // keyed on modCacheEpoch (bumped when mods/groups are rebuilt) and, for the visible
 // list, on the effective catGroup selection.
+// v5.0: two virtual sub-tabs (Favorites / Recent) are appended after the real
+// groups when they have content. AssignGroups caps real groups to MAX_GROUPS-2.
+static const std::string kFavGroupName = "Favorites";
+static const std::string kRecentGroupName = "Recent";
 const std::vector<std::string>& Menu::GroupNames(int cat) const {
     static const std::vector<std::string> kEmpty;
     if (cat < 0 || cat >= (int) cats.size() || cat >= MAX_CATS) return kEmpty;
@@ -191,10 +207,24 @@ const std::vector<std::string>& Menu::GroupNames(int cat) const {
     auto& out = groupCache[cat];
     if (groupCacheEpoch[cat] != modCacheEpoch || groupCacheCnt[cat] != cnt) {
         out.clear();
+        bool hasFav = false;
         for (const Mod& m : cats[cat].mods) {
+            if (m.favorite) hasFav = true;
             const std::string& g = m.group.empty() ? kGeneral : m.group;
-            if (std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
-            if ((int) out.size() >= MAX_GROUPS) break;
+            if (g == kFavGroupName || g == kRecentGroupName) continue;
+            if (std::find(out.begin(), out.end(), g) == out.end() && (int) out.size() < MAX_GROUPS - 2)
+                out.push_back(g);
+        }
+        if (hasFav && (int) out.size() < MAX_GROUPS) out.push_back(kFavGroupName);
+        if (!recentByCat[cat].empty() && (int) out.size() < MAX_GROUPS) {
+            bool anyRecent = false;
+            for (const std::string& id : recentByCat[cat]) {
+                for (const Mod& m : cats[cat].mods) {
+                    if (m.id == id) { anyRecent = true; break; }
+                }
+                if (anyRecent) break;
+            }
+            if (anyRecent) out.push_back(kRecentGroupName);
         }
         groupCacheEpoch[cat] = modCacheEpoch;
         groupCacheCnt[cat] = cnt;
@@ -220,10 +250,23 @@ const std::vector<int>& Menu::VisibleMods(int cat) const {
         for (int i = 0; i < cnt; i++) out.push_back(i);
     } else {
         static const std::string kGeneral = "General";
-        const std::string& want = names[(size_t) sel];
-        for (int i = 0; i < cnt; i++) {
-            const std::string& g = cats[cat].mods[(size_t) i].group.empty() ? kGeneral : cats[cat].mods[(size_t) i].group;
-            if (g == want) out.push_back(i);
+        const std::string want = names[(size_t) sel];
+        if (want == kFavGroupName) {
+            for (int i = 0; i < cnt; i++)
+                if (cats[cat].mods[(size_t) i].favorite) out.push_back(i);
+        } else if (want == kRecentGroupName) {
+            for (const std::string& id : recentByCat[cat]) {
+                for (int i = 0; i < cnt; i++) {
+                    if (cats[cat].mods[(size_t) i].id != id) continue;
+                    if (std::find(out.begin(), out.end(), i) == out.end()) out.push_back(i);
+                    break;
+                }
+            }
+        } else {
+            for (int i = 0; i < cnt; i++) {
+                const std::string& g = cats[cat].mods[(size_t) i].group.empty() ? kGeneral : cats[cat].mods[(size_t) i].group;
+                if (g == want) out.push_back(i);
+            }
         }
     }
     visCacheEpoch[cat] = modCacheEpoch;
@@ -1069,7 +1112,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME UNIVERSAL");
-    SetUiTextString(headerSubT, "v4.9.7");
+    SetUiTextString(headerSubT, "v5.0.0");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(handheldT, "HANDHELD ON");
     SetUiTextString(searchT, "SEARCH");
@@ -1332,8 +1375,9 @@ std::string Menu::ModLabel(const Mod& m) {
 }
 
 static std::string ModRowLabel(const Mod& m) {
-    if (m.dynLabel) return m.dynLabel();
-    return m.label;
+    std::string s = m.dynLabel ? m.dynLabel() : m.label;
+    if (m.favorite) s = "* " + s;
+    return s;
 }
 
 static std::string ModRowValue(const Mod& m) {
@@ -1370,7 +1414,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.9.7";
+    sub += "v5.0.0";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME UNIVERSAL");
     SetUiTextString(handheldT, uiAnchorMode >= 3 ? "HANDHELD ON" : "HANDHELD OFF");
@@ -1429,12 +1473,26 @@ void Menu::RefreshTexts() {
         int g = hoverSlot - 300;
         if (g < (int) gs.size()) {
             int count = 0;
-            for (const Mod& m : cats[catIndex].mods) {
-                const std::string mg = m.group.empty() ? std::string("General") : m.group;
-                if (mg == gs[g]) count++;
+            if (gs[g] == kFavGroupName) {
+                for (const Mod& m : cats[catIndex].mods) if (m.favorite) count++;
+            } else if (gs[g] == kRecentGroupName) {
+                for (const std::string& id : recentByCat[catIndex]) {
+                    for (const Mod& m : cats[catIndex].mods)
+                        if (m.id == id) { count++; break; }
+                }
+            } else {
+                for (const Mod& m : cats[catIndex].mods) {
+                    const std::string mg = m.group.empty() ? std::string("General") : m.group;
+                    if (mg == gs[g]) count++;
+                }
             }
             dtitle = "SUB-TAB  /  " + gs[g];
-            dbody = std::to_string(count) + " mod(s) in this group. Click to filter this tab to " + gs[g] + ".";
+            dbody = std::to_string(count) + " mod(s) in this group. Click to filter this tab to " + gs[g] +
+                    ((gs[g] == kFavGroupName)
+                         ? ". Press B (right controller) while hovering a mod row to add or remove it from Favorites."
+                         : (gs[g] == kRecentGroupName
+                                ? ". Recently used mods in this tab, newest first. Press B (right controller) on a row to favorite it."
+                                : "."));
         }
     } else if (hoverSlot >= 100 && hoverSlot < 100 + ITEM_SLOTS && !cats.empty()) {
         const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + (hoverSlot - 100));
@@ -3146,8 +3204,8 @@ void Menu::PlayUiSound(int id, float vol) {
     }
     void* clip = uiSfxClips[id];
     if (!clip || !AS_PlayOneShot.valid()) return;
-    static const float kPitch[6] = {1.0f, 1.22f, 0.82f, 1.14f, 0.94f, 1.36f};
-    int pi = uiSoundPackIdx < 0 ? 0 : (uiSoundPackIdx > 5 ? 5 : uiSoundPackIdx);
+    static const float kPitch[10] = {1.0f, 1.22f, 0.82f, 1.14f, 0.94f, 1.36f, 1.46f, 0.70f, 1.08f, 0.88f};
+    int pi = uiSoundPackIdx < 0 ? 0 : (uiSoundPackIdx > 9 ? 9 : uiSoundPackIdx);
     if (AS_set_pitch.valid()) CallI<void>(AS_set_pitch, uiSfxSource, kPitch[pi]);
     float sv = uiSoundVolume < 0.f ? 0.f : (uiSoundVolume > 1.f ? 1.f : uiSoundVolume);
     float v = vol * sv;
@@ -4424,6 +4482,24 @@ void Menu::HandleMenuPointer() {
         }
     }
 
+    // v5.0: B (right controller secondary) or F key over a mod row toggles its favorite pin.
+    bool favToggle = false;
+    if (input.rightSecondaryEdge) {
+        favToggle = true;
+        input.rightSecondaryEdge = false;
+    } else if (!input.xrActive) {
+        bool fb = false;
+        if (InputKey(102, Input_GetKeyDown, fb) && fb) favToggle = true;
+    }
+    if (favToggle && hoverSlot >= 100 && hoverSlot < 100 + ITEM_SLOTS && !cats.empty()) {
+        int i = hoverSlot - 100;
+        Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
+        if (mp) {
+            ToggleFavorite(*mp);
+            PlayUiSound(mp->favorite ? SFX_ON : SFX_OFF, 0.8f);
+            Haptic(0.25f, 0.025f);
+        }
+    }
     if (input.clickEdge) {
         input.clickEdge = false;
         if (hoverSlot >= 100 && hoverSlot < 100 + ITEM_SLOTS && !cats.empty()) {

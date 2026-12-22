@@ -97,6 +97,8 @@ add_library(IIUniversalMenu
         Include/UniversalMenuKord.cpp
         Include/UniversalMenuGuns.cpp
         Include/UniversalMenuCosmetics.cpp
+        Include/UniversalMenuStore.cpp
+        Include/UniversalMenuProfiles.cpp
         Include/UniversalMenuNetLag.cpp
         Include/UniversalMenuUI.cpp
         Include/UniversalMenuHooks.cpp

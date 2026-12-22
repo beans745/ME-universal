@@ -14,7 +14,7 @@ namespace UM {
 using namespace UR;
 using namespace U;
 
-constexpr int THEME_COUNT = 30;
+constexpr int THEME_COUNT = 42;
 constexpr int UI_STYLE_COUNT = 11;
 
 struct Rect {
@@ -51,6 +51,7 @@ struct Mod {
     // v4.1.2: Cycle mods with dropdown=true render as a list picker (VR popup + web <select>)
     // instead of click-to-cycle. Keeps type == ModType::Cycle so reset/active/helper logic works.
     bool dropdown = false;
+    bool favorite = false; // v5.0: pinned to the virtual Favorites sub-tab
     bool IsDropdown() const { return type == ModType::Cycle && dropdown; }
 };
 
@@ -155,6 +156,23 @@ public:
     float speedMult = 1.f;
 
     bool espEnabled = false, tracersEnabled = false;
+    // v5.0 ESP / player tags 2.0 (pooled world-space TextMesh labels)
+    bool espTagsOn = false;
+    int espTagMode = 0;       // 0 Name + Distance, 1 Name Only, 2 Distance Only
+    int espTagColorMode = 0;  // 0 ESP Color, 1 White, 2 Green, 3 Red, 4 Yellow, 5 Cyan
+    float espTagScale = 1.f;
+    float espTagRange = 60.f;
+    struct EspTagObj {
+        void* go = nullptr;
+        void* tm = nullptr;
+        GcHandle goHandle = 0;
+        GcHandle tmHandle = 0;
+        std::string last;
+        Color color{1.f, 1.f, 1.f, 1.f};
+        bool hasColor = false;
+        bool active = false;
+    };
+    std::vector<EspTagObj> tagPool;
     float espScanAt = 0.f;
     float espRange = 90.f;
     int espSizeIdx = 1;
@@ -553,6 +571,8 @@ public:
         std::vector<int> savedIdx;
         Vector3 center{};
         float dist = 0.f;
+        std::string name;
+        float tagOffset = 0.55f;
     };
     std::vector<SavedRendMat> espSavedMats;
     std::vector<EspPlayerTarget> espPlayers;
@@ -1207,6 +1227,20 @@ public:
     void NetSpawnAt(int where, int kind);
     void NetSpawnClear();
     std::string NetSpawnTargetName() const;
+    // v5.0 net prefab browser + spawn presets
+    void NetSpawnSyncModeMods();
+    void NetSpawnInfo();
+    void NetSpawnUseTarget();
+    void NetPresetCycleSlot(int dir);
+    void NetPresetSave();
+    void NetPresetLoad();
+    void NetPresetSpawn();
+    void NetPresetClear();
+    void NetPresetInfo();
+    struct NetSpawnPreset { bool valid = false; std::string target; int where = 0; int kind = 0; };
+    NetSpawnPreset netPresets[3];
+    int netPresetSlot = 0;
+    int netSpawnWhere = 0, netSpawnKind = 0;
     // v4.3 game-lag prefab storm (separate tracking from the normal net spawner).
     int NetSpawnLagCandidates();
     int NetSpawnLagStorm(const Vector3& pos, int count, int maxActive);
@@ -1219,6 +1253,9 @@ public:
     void HideMarker(int idx);
     void SetLine(int idx, Vector3 a, Vector3 b, Color c);
     void HideLine(int idx);
+    void EnsureTag(int idx);
+    void SetTag(int idx, Vector3 pos, const std::string& text, Color c);
+    void HideTag(int idx);
     void SetTimeScaleIdx(int idx);
     void SetGravityIdx(int idx);
     void SetFpsCapIdx(int idx);
@@ -1560,6 +1597,31 @@ public:
     bool hhSmoothValid = false;
     Vector3 hhSmoothLocal{};
     void* ResolveGtFingertip(bool right, void* rig);
+
+    // ---- v5.0 persistence, mod profiles, favorites / recent, ESP tags
+    struct SavedModState {
+        int cat = 0;
+        std::string id;
+        char kind = 't'; // t = toggle, c = cycle, s = slider
+        bool b = false;
+        int i = 0;
+        float f = 0.f;
+    };
+    struct ModProfile { std::vector<SavedModState> states; };
+    ModProfile modProfiles[3];
+    int profileSlot = 0;
+    std::vector<std::string> recentByCat[MAX_CATS];
+    bool storeLoaded = false;
+    bool IsPersistedSettingId(const std::string& id) const;
+    void SaveStoreState();
+    void LoadStoreState();
+    void ToggleFavorite(Mod& m);
+    void RecordRecentMod(int cat, const std::string& id);
+    void RefreshGroupAfterModListChange();
+    void SaveProfile(int slot);
+    void ApplyProfile(int slot);
+    void DeleteProfile(int slot);
+    void ShowProfileInfo();
 };
 
 extern Menu* g_menu;

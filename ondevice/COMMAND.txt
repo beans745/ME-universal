@@ -1,4 +1,4 @@
-ME Universal Menu v4.9.7 - on-device arm64 injector (one-liner)
+ME Universal Menu v5.0.0 - on-device arm64 injector (one-liner)
 ================================================================
 
 Works on a rooted arm64 Quest / Android device with internet access and
@@ -7,7 +7,7 @@ checked).  Open a root shell and paste this single line.  Nothing needs
 to be pre-installed: it downloads the payload bundle, verifies its MD5,
 extracts it to /data/local/tmp/me, then starts the interactive injector.
 
-D=/data/local/tmp/me; M=5893c618800f0e948be290b31af6035c; U="https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip"; if [ "$(cat "$D/.bundle.md5" 2>/dev/null)" != "$M" ] || [ ! -f "$D/me.sh" ] || [ ! -f "$D/frida-inject" ]; then mkdir -p "$D" || exit 1; BB=$(command -v busybox 2>/dev/null); for X in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /system/bin/busybox /system/xbin/busybox; do [ -n "$BB" ] && break; [ -x "$X" ] && BB="$X"; done; if command -v curl >/dev/null 2>&1; then curl -fL --connect-timeout 15 -o "$D/me-device.zip" "$U" || { echo "ME download failed"; exit 1; }; elif [ -n "$BB" ] && [ -x "$BB" ]; then "$BB" wget -q -T 30 -O "$D/me-device.zip" "$U" || { echo "ME download failed"; exit 1; }; elif command -v wget >/dev/null 2>&1; then wget -q -T 30 -O "$D/me-device.zip" "$U" || { echo "ME download failed"; exit 1; }; else echo "ME download failed: no curl/wget/busybox"; exit 1; fi; [ "$(md5sum "$D/me-device.zip" | cut -d' ' -f1)" = "$M" ] || { echo "ME download failed: checksum"; exit 1; }; if command -v unzip >/dev/null 2>&1; then unzip -oq "$D/me-device.zip" -d "$D" || { echo "ME extract failed"; exit 1; }; elif [ -n "$BB" ]; then "$BB" unzip -oq "$D/me-device.zip" -d "$D" || { echo "ME extract failed"; exit 1; }; else echo "ME extract failed: no unzip"; exit 1; fi; echo "$M" > "$D/.bundle.md5" || exit 1; fi; sh "$D/me.sh"
+D=/data/local/tmp/me; M=c355a7b20a5f843a05981d077688da55; U="https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip"; if [ "$(cat "$D/.bundle.md5" 2>/dev/null)" != "$M" ] || [ ! -f "$D/me.sh" ] || [ ! -f "$D/frida-inject" ]; then mkdir -p "$D" || exit 1; BB=$(command -v busybox 2>/dev/null); for X in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /system/bin/busybox /system/xbin/busybox; do [ -n "$BB" ] && break; [ -x "$X" ] && BB="$X"; done; if command -v curl >/dev/null 2>&1; then curl -fL --connect-timeout 15 -o "$D/me-device.zip" "$U" || { echo "ME download failed"; exit 1; }; elif [ -n "$BB" ] && [ -x "$BB" ]; then "$BB" wget -q -T 30 -O "$D/me-device.zip" "$U" || { echo "ME download failed"; exit 1; }; elif command -v wget >/dev/null 2>&1; then wget -q -T 30 -O "$D/me-device.zip" "$U" || { echo "ME download failed"; exit 1; }; else echo "ME download failed: no curl/wget/busybox"; exit 1; fi; [ "$(md5sum "$D/me-device.zip" | cut -d' ' -f1)" = "$M" ] || { echo "ME download failed: checksum"; exit 1; }; if command -v unzip >/dev/null 2>&1; then unzip -oq "$D/me-device.zip" -d "$D" || { echo "ME extract failed"; exit 1; }; elif [ -n "$BB" ]; then "$BB" unzip -oq "$D/me-device.zip" -d "$D" || { echo "ME extract failed"; exit 1; }; else echo "ME extract failed: no unzip"; exit 1; fi; echo "$M" > "$D/.bundle.md5" || exit 1; fi; sh "$D/me.sh"
 
 Requirements / limits:
   - 64-bit arm64 Quest or Android device with root (su / adb root shell).
@@ -28,9 +28,9 @@ is available (sh me.sh refresh forces it now; ME_AUTO_UPDATE=0 disables).
 From v4.9.6, me.sh also sweeps and replaces every stale
 libIIUniversalMenu*.so copy across all users/apps (through init's mount
 namespace, skipping TDiB) and verifies the mapped inode plus
-IIUniversalMenuVersion() == 40907 before reporting success.  v4.9.7 adds
-Lethal Ape (com.Karma.LethalApe) support, resolving its obfuscated IL2CPP
-runtime exports (Unity 6000.2), and lists it as known game 6 (`lethal`).
+IIUniversalMenuVersion() == 50000 before reporting success.  v5.0.0 adds server-synced Gorilla Tag cosmetics (RPC_UpdateCosmeticsWithTryonPacked + auto resync +
+ME-to-ME display), ESP / player tags 2.0, net prefab browser + spawn presets,
+mod profiles + favorites/recent, and 42 themes / 10 sound packs.
 Injection uses two short-lived attaches only: no Frida server, listening
 port or ADB forward is started.  Once the menu appears:
 
