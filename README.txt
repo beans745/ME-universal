@@ -220,6 +220,28 @@ ME universal v5.0.0 "Server-synced Gorilla Tag cosmetics + ESP tags 2.0, profile
         across user 0/user 10 apps and /data/local/tmp with the v5.0.0 library;
         TDiB (com.jittles.thedayitbegan and *tdib* backups) and dev.vrfrida
         files were left untouched.
+      * Gorilla Tag 1.1.155 live injection (Unity 6000.2.9f1, pid 11993, user
+        10, injected while loaded): last_inject.log ME_DLOPEN_OK
+        base=0x7b35045000 size=15556608 via=dlopen-now version=50000,
+        ME_LIB_VERSION 50000, ME_ANCHOR req=3 ret=3 state=ok, ME_INIT 1,
+        ME_ONLOAD_OK ret=65542 init=1; .loaded.11993 =
+        5.0.0:d451a296b25c9819090f82b8446f3b2f:6406856:1013696. Logcat:
+        images=181, FOT1/FOB3 bindings, "=== ME universal Menu v5.0.0
+        starting | Unity 6000.2.9f1 | product 'Gorilla Tag' | game=GorillaTag
+        ===", GT bound GTPlayer/GorillaTagger/local VRRig, "store loaded",
+        "initialized: game=GorillaTag cats=12 mods=721", "hooks installed: 4",
+        "JNI_OnLoad: initialized ok", "UI created: backend=UGUI", "cos:
+        adapter=GT CosmeticsController items=2267". The tester then opened
+        the menu with Y on the left controller ("menu opened", handheld
+        fingertip f_index.03.R_end, "ascii bg: first frame drawn", "anim
+        settled: openT=0.987"), touch-clicked slots ("handheld touch click:
+        slot=3/100/301", Cosmetics info "items=2267 | slot Set 1/14
+        items=131"), triggered Give All ("cos gt give: ids=2267 ... owned
+        +2199 concat +2200 lists +4207 ... total=518 ms"), and ME-to-ME
+        Display processed a remote rig ("cos me-sync: remote rig=0x7c21e1b000
+        equipped=5 tempAdded=5 -> refreshed"). The menu closed cleanly ("menu
+        closed"), the store was rewritten at 17:39, and GT remained alive with
+        no fatal signals or UniversalMenu errors.
 
 ME universal v4.9.7 "Lethal Ape obfuscated-IL2CPP support"
 -------------------------------------------------------------------------------------------
