@@ -1,22 +1,25 @@
 #!/system/bin/sh
-# ME Universal Menu v4.9.4 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.9.5 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.9.4"
+VERSION="4.9.5"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="ffb3aeb3255ad287e7a614f5a0069f74"
+LIB_MD5="d4705d2b563a196c25c25024a63be10a"
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
 LIB_SIZE=14154544
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
+SCRIPT_URL="${ME_SCRIPT_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me.sh}"
+UPDATE_INTERVAL="${ME_UPDATE_INTERVAL:-21600}"
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || echo /data/local/tmp/me)"
 DIR="${ME_DIR:-$SCRIPT_DIR}"
+UPDATE_CHECK_FILE="$DIR/.update_check"
 SELF="$SCRIPT_DIR/$(basename -- "$0")"
 ZIP="$DIR/me-device.zip"
 LOG="$DIR/last_inject.log"
@@ -164,6 +167,24 @@ menu_state() {
   fi
 }
 
+pid_is_arm64() {
+  # True for 64-bit arm64 processes; false for 32-bit (armeabi-v7a) apps.
+  _pp="$1"
+  [ -n "$_pp" ] || return 1
+  if command -v od >/dev/null 2>&1; then
+    _cls="$(od -An -tu1 -j4 -N1 "/proc/$_pp/exe" 2>/dev/null | tr -d ' \r\n')"
+    case "$_cls" in
+      2) return 0 ;;
+      1) return 1 ;;
+    esac
+  fi
+  # Fallback: 64-bit apps map libil2cpp.so from .../lib/arm64/.
+  if grep -m1 "libil2cpp.so" "/proc/$_pp/maps" 2>/dev/null | grep -q "arm64"; then
+    return 0
+  fi
+  return 1
+}
+
 is_system_pkg() {
   case "$1" in
     com.oculus.*|com.meta.*|com.facebook.*|com.android.*|com.google.android.*|android|system|com.sukisu.*|bin.mt.plus|com.cxinventor.*|com.anagan79.*|ru.zdevs.*|moe.shizuku.*)
@@ -212,6 +233,37 @@ download_file() {
   if [ -n "$bb" ]; then
     "$bb" wget -q -T 30 -O "$out" "$url" >/dev/null 2>&1 && return 0
   fi
+  return 1
+}
+
+download_quick() {
+  # Short-timeout download used by the periodic version probe so an offline
+  # headset never stalls injection for more than a few seconds.
+  url="$1"; out="$2"
+  rm -f "$out" 2>/dev/null || true
+  if command -v curl >/dev/null 2>&1; then
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 10 curl -fsSL --connect-timeout 4 --max-time 8 -o "$out" "$url" >/dev/null 2>&1 && return 0
+    else
+      curl -fsSL --connect-timeout 4 --max-time 8 -o "$out" "$url" >/dev/null 2>&1 && return 0
+    fi
+  fi
+  if command -v wget >/dev/null 2>&1; then
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 10 wget -q -T 8 -O "$out" "$url" >/dev/null 2>&1 && return 0
+    else
+      wget -q -T 8 -O "$out" "$url" >/dev/null 2>&1 && return 0
+    fi
+  fi
+  bb="$(find_busybox 2>/dev/null || true)"
+  if [ -n "$bb" ]; then
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 10 "$bb" wget -q -T 8 -O "$out" "$url" >/dev/null 2>&1 && return 0
+    else
+      "$bb" wget -q -T 8 -O "$out" "$url" >/dev/null 2>&1 && return 0
+    fi
+  fi
+  rm -f "$out" 2>/dev/null || true
   return 1
 }
 
@@ -347,17 +399,65 @@ harden_payload_dir() {
   # Root-only payload directory: other apps/processes cannot list it or read
   # the engine, library, loader scripts or injector logs.
   chown 0:0 "$DIR" 2>/dev/null || true
-  for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt me-device.zip .payload.ok .bundle.md5 .menu.version .anchor_mode last_inject.log; do
+  for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt me-device.zip .payload.ok .bundle.md5 .menu.version .anchor_mode .update_check last_inject.log; do
     [ -e "$DIR/$f" ] && chown 0:0 "$DIR/$f" 2>/dev/null || true
   done
   chmod 700 "$DIR" 2>/dev/null || true
   chmod 700 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
   chmod 600 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" \
-    "$DIR/README.txt" "$DIR/.payload.ok" "$DIR/.bundle.md5" "$DIR/.menu.version" "$DIR/.anchor_mode" "$DIR/last_inject.log" 2>/dev/null || true
+    "$DIR/README.txt" "$DIR/.payload.ok" "$DIR/.bundle.md5" "$DIR/.menu.version" "$DIR/.anchor_mode" "$DIR/.update_check" "$DIR/last_inject.log" 2>/dev/null || true
   chmod 600 "$DIR/me-device.zip" 2>/dev/null || true
 }
 
+auto_update_check() {
+  # Keep on-device payloads current without re-running the bootstrap one-liner.
+  # Probes the tiny ondevice/me.sh on main at most once per UPDATE_INTERVAL
+  # seconds (default 6h; ME_AUTO_UPDATE=0 disables, ME_UPDATE_INTERVAL=seconds
+  # overrides) and downloads + verifies the full bundle only when the remote
+  # version is strictly newer.  Failures are silent and keep the installed
+  # payload; extract_bundle also refuses to downgrade.
+  case "${ME_AUTO_UPDATE:-1}" in
+    0|false|no|off|False|No|Off|FALSE|NO|OFF) return 0 ;;
+  esac
+  case "${UPDATE_INTERVAL:-21600}" in
+    ''|*[!0-9]*) UPDATE_INTERVAL=21600 ;;
+  esac
+  [ "$UPDATE_INTERVAL" -gt 0 ] || return 0
+  _now="$(date +%s 2>/dev/null || echo 0)"
+  case "$_now" in ''|*[!0-9]*) return 0 ;; esac
+  _last="$(cat "$UPDATE_CHECK_FILE" 2>/dev/null | tr -d ' \r\n')"
+  case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
+  if [ "$_last" -gt 0 ] && [ $((_now - _last)) -lt "$UPDATE_INTERVAL" ]; then
+    return 0
+  fi
+  mkdir -p "$DIR" 2>/dev/null || true
+  printf '%s\n' "$_now" > "$UPDATE_CHECK_FILE" 2>/dev/null || true
+  chmod 600 "$UPDATE_CHECK_FILE" 2>/dev/null || true
+  _tmp="$DIR/.me.remote.$$"
+  if ! download_quick "$SCRIPT_URL" "$_tmp" || [ ! -s "$_tmp" ]; then
+    rm -f "$_tmp" 2>/dev/null || true
+    return 0
+  fi
+  _rver="$(grep '^VERSION=' "$_tmp" 2>/dev/null | head -n 1 | cut -d'"' -f2)"
+  rm -f "$_tmp" 2>/dev/null || true
+  if [ -z "$_rver" ] || ! version_lt "$VERSION" "$_rver"; then
+    return 0
+  fi
+  say "Update available: v$VERSION -> v$_rver (auto-update)."
+  if fetch_bundle && extract_bundle; then
+    harden_payload_dir 2>/dev/null || true
+    if [ "${SCRIPT_UPDATED:-0}" = 1 ]; then
+      reload_updated_script
+    fi
+    say "Payload updated to v$_rver."
+    return 0
+  fi
+  warn "Auto-update to v$_rver failed; keeping installed v$VERSION."
+  return 0
+}
+
 ensure_payload() {
+  auto_update_check
   if payload_verified; then
     harden_payload_dir
     return 0
@@ -608,6 +708,11 @@ inject_proc() {
     warn "$pkg (pid $pid) is no longer a running Unity IL2CPP process."
     return 1
   fi
+  if ! pid_is_arm64 "$pid"; then
+    warn "$(label_for_pkg "$pkg") ($pkg) is a 32-bit process; ME Universal Menu requires a 64-bit arm64-v8a Unity IL2CPP game."
+    warn "32-bit / armeabi-v7a games are not supported by this arm64-only library."
+    return 1
+  fi
   if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
     if menu_initialized "$pid"; then
       say "ME Universal Menu is already loaded in $(label_for_pkg "$pkg") (pid $pid)."
@@ -636,8 +741,16 @@ inject_proc() {
   prepare_stealth_bin || { warn "could not prepare the stealth injector binary in $STEALTH_DIR"; return 1; }
 
   FILES="/data/user/$user/$pkg/files"
+  APP_DATA="/data/user/$user/$pkg"
   mkdir -p "$FILES" 2>/dev/null || { warn "could not create $FILES"; return 1; }
-  CTX="$(stat -c %C "$FILES" 2>/dev/null | tr -d '\r\n' || true)"
+  # Prefer the real SELinux label of the existing app data dir (it carries the
+  # per-app categories).  A freshly root-created files/ dir can have a generic
+  # label; using it for chcon would leave the library unreadable to the app.
+  CTX="$(stat -c %C "$APP_DATA" 2>/dev/null | tr -d '\r\n' || true)"
+  case "$CTX" in
+    u:object_r:app_data_file:*) ;;
+    *) CTX="$(stat -c %C "$FILES" 2>/dev/null | tr -d '\r\n' || true)" ;;
+  esac
   case "$CTX" in
     u:object_r:*) ;;
     *) CTX="u:object_r:app_data_file:s0:c$(( (uid % 100000) % 10000 )),c256,c$((512 + user)),c768" ;;
@@ -717,6 +830,12 @@ inject_proc() {
   if [ "$S1_OK" != "1" ]; then
     warn "dlopen stage failed."
     cat "$DL_LOG" 2>/dev/null >&2
+    if grep -q "32-bit" "$DL_LOG" 2>/dev/null; then
+      warn "This game is 32-bit; only 64-bit arm64-v8a Unity IL2CPP games are supported."
+    elif grep -q "dlopen returned NULL" "$DL_LOG" 2>/dev/null; then
+      warn "The linker error after 'dlopen returned NULL:' above is the exact reason (missing/corrupt file, permissions, namespace or symbol error)."
+      warn "Try restarting the game and injecting again; if it persists run 'sh $SELF logs'."
+    fi
     cleanup_stage_files
     return 1
   fi
@@ -854,7 +973,7 @@ EOF
 
   say "Multiple Unity games are running. Choose one:"
   n=0
-  printf '%s' "$UP_LIST" | while IFS='|' read -r pid pkg uid user; do
+  printf '%s\n' "$UP_LIST" | while IFS='|' read -r pid pkg uid user; do
     [ -n "${pkg:-}" ] || continue
     n=$((n + 1))
     printf '  %2d  %s  (%s, pid %s, user %s)\n' "$n" "$(label_for_pkg "$pkg")" "$pkg" "$pid" "$user"
@@ -905,7 +1024,7 @@ show_status() {
   fi
   echo "  Running Unity : $(proc_count)"
   if [ -n "$UP_LIST" ]; then
-    printf '%s' "$UP_LIST" | while IFS='|' read -r pid pkg uid user; do
+    printf '%s\n' "$UP_LIST" | while IFS='|' read -r pid pkg uid user; do
       [ -n "${pkg:-}" ] || continue
       loaded="not loaded"
       if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
@@ -915,7 +1034,8 @@ show_status() {
           loaded="MAPPED (NOT INIT)"
         fi
       fi
-      if [ "$pkg" = "com.jittles.thedayitbegan" ]; then loaded="blocked"; fi
+      if [ "$pkg" = "com.jittles.thedayitbegan" ]; then loaded="blocked";
+      elif [ "$loaded" = "not loaded" ] && ! pid_is_arm64 "$pid" 2>/dev/null; then loaded="32-bit unsupported"; fi
       printf '    %-24s %-42s pid %-7s user %s  [%s]\n' "$(label_for_pkg "$pkg")" "$pkg" "$pid" "$user" "$loaded"
     done
   fi
@@ -958,6 +1078,8 @@ EOF
       tag="running  pid $pid  user $user"
       if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
         tag="$tag  [MENU LOADED]"
+      elif ! pid_is_arm64 "$pid" 2>/dev/null; then
+        tag="$tag  [32-bit unsupported]"
       fi
     else
       u="$(find_install_user "$kp" 2>/dev/null || true)"
@@ -976,7 +1098,8 @@ EOF
       extra=$((extra + 1))
       idx=$((5 + extra))
       tag="running  pid $pid  user $user"
-      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then tag="$tag  [MENU LOADED]"; fi
+      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then tag="$tag  [MENU LOADED]";
+      elif ! pid_is_arm64 "$pid" 2>/dev/null; then tag="$tag  [32-bit unsupported]"; fi
       printf '  %2d  %-20s %-42s %s\n' "$idx" "$(label_for_pkg "$pkg")" "$pkg" "$tag"
     done <<EOF
 $UP_LIST
@@ -1071,7 +1194,9 @@ usage() {
   echo "  sh $SELF status          Show status"
   echo "  sh $SELF logs            Show recent logs"
   echo "  sh $SELF handheld [on|off|left|right]  Set handheld menu for next injection"
-  echo "  sh $SELF refresh         Re-download payload bundle (GitHub)"
+  echo "  sh $SELF refresh         Re-download payload bundle (GitHub now)"
+  echo "Auto-update: checks GitHub at most every 6h (ME_AUTO_UPDATE=0 disables;"
+  echo "             ME_UPDATE_INTERVAL=<seconds> changes the interval)."
   echo
   echo "Aliases: fearing, gorilla, animal, dumb, kord"
   echo "Any other 64-bit Unity IL2CPP package can be given as a package name."

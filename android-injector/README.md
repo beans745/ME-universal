@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.9.4** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.9.5** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,7 +46,7 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v4.9.4 payload in its own app
+3. The app extracts and verifies the bundled v4.9.5 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
    when the bundle changes, ~40 MB) and opens the interactive injector menu in
    the output panel.
@@ -89,6 +89,30 @@ Payload update reliability (v4.9.0+):
 - Before injecting, `me.sh` verifies the staged payload library md5, copies it
   into the game's files directory, verifies the deployed copy's md5 too, and
   re-fetches the payload once if the staged copy does not match.
+- Automatic refresh (v4.9.5): each time `me.sh` prepares the payload it probes
+  the tiny `ondevice/me.sh` on GitHub `main` at most once every 6 hours
+  (short timeout, so offline headsets do not stall). Only a strictly newer
+  version downloads and verifies the full bundle, swaps the script/library/
+  loaders atomically, and reloads the current command automatically.
+  `ME_AUTO_UPDATE=0` disables it, `ME_UPDATE_INTERVAL=<seconds>` changes the
+  interval, and `u Update payload` / `sh me.sh refresh` forces it now.
+
+`dlopen` reliability and diagnostics (v4.9.5):
+
+- `me.sh` checks that the target process is 64-bit arm64 before attaching and
+  rejects 32-bit (`armeabi-v7a`) apps with a clear message; the status output
+  and menus mark running 32-bit Unity apps as `[32-bit unsupported]`.
+- Stage 1 validates the deployed library ELF class/machine, then tries
+  `dlopen(RTLD_NOW)`, `dlopen(RTLD_LAZY)`, and finally `android_dlopen_ext()`
+  with `ANDROID_DLEXT_USE_LIBRARY_FD` and an already-open read-only fd.
+- Failed attempts capture `dlerror()` and log the real linker reason (for
+  example a bad ELF, missing file, SELinux denial or unresolved symbol)
+  instead of the old generic `ME_DLOPEN_ERR dlopen returned NULL` message.
+- The library is copied with the SELinux label taken from the app's existing
+  data directory (`/data/user/<user>/<package>`), not a freshly created
+  `files/` directory that may have a generic label.
+- The native library is linked with 16 KB segment alignment (`-z
+  max-page-size=16384`) for Android 15+ devices with 16 KB memory pages.
 
 For the in-game **handheld Gorilla Tag-style touch menu** (ON by default),
 use the injector's **Handheld menu** toggle before START (or press `h` in the
@@ -141,6 +165,27 @@ verified, versionCode 494 / versionName 4.9.4, launcher icon pixel-matches
 the galaxy logo, embedded `assets/me-device.zip` md5
 f637128e14f1420a519c447e6a891f51 matching `LIB_MD5`); library rebuilt and
 stripped (`v4.9.4` strings present, `v4.9.3` absent, exports intact).
+
+v4.9.5 keeps the v4.9.4 menu behaviour and galaxy branding, and focuses on
+the on-device injector: automatic GitHub update checks every 6 hours (with
+strictly-newer version check, full bundle hash validation, atomic swap and
+command reload), `dlerror()`-based `dlopen` diagnostics with lazy and
+`android_dlopen_ext(fd)` fallbacks, pre-attach 32-bit process rejection, and
+16 KB-aligned ELF segments. Versions are bumped to 4.9.5 / versionCode 495
+across the app, `me.sh` and the library. On the Quest 3S test headset the
+end-to-end auto-update from a v4.9.4-labelled script to the v4.9.5 bundle was
+verified over a local HTTP feed (update notice, bundle download, script
+replacement, reload into `ME Universal Menu v4.9.5`, payload marker
+4.9.5:d4705d2b563a196c25c25024a63be10a:1fac4a9ba8a53a4e3b99a9e867495366).
+The new stage-1 loader was exercised on a dummy root process: successful
+`ME_DLOPEN_OK ... via=dlopen-now` against the real library, and captured
+linker `dlerror()` text through all three fallback attempts against a bad
+ELF, without the fallback flag error. APK rebuilt and re-signed (v3 signature
+verified, versionCode 495 / versionName 4.9.5, embedded
+`assets/me-device.zip` md5 6e1a892e9cd25908157602fd2784365b matching
+`LIB_MD5`); library rebuilt and stripped (ELF64 AArch64, 16 KB segment
+alignment, `v4.9.5` strings present, `v4.9.4` absent, exports `JNI_OnLoad`,
+`IIUniversalStart`, `IIUniversalSetAnchorMode`, `IIUniversalIsInitialized`).
 
 After each action the app automatically sends the menu's
 `Press Enter to return to the menu` keypress and brings back the main menu.

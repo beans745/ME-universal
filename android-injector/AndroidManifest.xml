@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.beans745.meinjector"
-    android:versionCode="494"
-    android:versionName="4.9.4">
+    android:versionCode="495"
+    android:versionName="4.9.5">
 
     <uses-sdk
         android:minSdkVersion="29"

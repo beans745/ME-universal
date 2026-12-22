@@ -176,7 +176,7 @@ def print_logo(subtitle=""):
     palette = ["51", "45", "39", "33", "99", "141", "213"]
     for i, line in enumerate(lines):
         print(_paint(line, "1;38;5;%s" % palette[i % len(palette)]))
-    tag = "ME UNIVERSAL MENU  v4.9.4  \u00b7  Stealth Frida %s" % FRIDA_VERSION
+    tag = "ME UNIVERSAL MENU  v4.9.5  \u00b7  Stealth Frida %s" % FRIDA_VERSION
     if subtitle:
         tag += "  \u00b7  " + subtitle
     if not _UNICODE:
@@ -681,6 +681,56 @@ DLOPEN_JS = AGENT_API_PATCH_JS + r"""
     if (Module.findExportByName) return Module.findExportByName(null, name);
     return null;
   }
+  function readDlCString(p) {
+    try {
+      if (p === null || p.isNull()) return '';
+      var s = p.readUtf8String();
+      if (s === null) return '';
+      if (s.length > 400) s = s.substring(0, 400);
+      return s;
+    } catch (e) {
+      return '';
+    }
+  }
+  function getDlError() {
+    try {
+      var addr = findGlobalExport('dlerror');
+      if (!addr) return '';
+      var fn = new NativeFunction(addr, 'pointer', []);
+      return readDlCString(fn());
+    } catch (e) {
+      return 'dlerror failed: ' + e;
+    }
+  }
+  function targetIs32Bit() {
+    try {
+      var f = new File('/proc/self/exe', 'rb');
+      var b = new Uint8Array(f.readBytes(5));
+      f.close();
+      if (b.length >= 5 && b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46) {
+        return b[4] === 1;
+      }
+    } catch (e) {
+    }
+    return false;
+  }
+  function checkLibraryFile() {
+    try {
+      var f = new File(LIB_PATH, 'rb');
+      var hdr = new Uint8Array(f.readBytes(20));
+      f.close();
+      if (hdr.length < 20) return 'library file is too small (' + hdr.length + ' bytes): ' + LIB_PATH;
+      if (!(hdr[0] === 0x7f && hdr[1] === 0x45 && hdr[2] === 0x4c && hdr[3] === 0x46)) {
+        return 'library file is not an ELF binary: ' + LIB_PATH;
+      }
+      if (hdr[4] !== 2) return 'library file is not a 64-bit ELF (class ' + hdr[4] + '): ' + LIB_PATH;
+      var machine = hdr[18] | (hdr[19] << 8);
+      if (machine !== 0xb7) return 'library file is not AArch64 (e_machine=' + machine + '): ' + LIB_PATH;
+      return '';
+    } catch (e) {
+      return 'cannot read library file ' + LIB_PATH + ': ' + e;
+    }
+  }
   try {
     var prep = patchAgentApiLevel();
     if (!prep.ok) {
@@ -695,24 +745,72 @@ DLOPEN_JS = AGENT_API_PATCH_JS + r"""
       console.log('ME_DLOPEN_OK already base=' + already.base + ' size=' + already.size);
       return;
     }
+    if (targetIs32Bit()) {
+      console.log('ME_DLOPEN_ERR target process is 32-bit; ME Universal Menu requires a 64-bit arm64-v8a Unity IL2CPP game');
+      return;
+    }
+    var fileErr = checkLibraryFile();
+    if (fileErr) {
+      console.log('ME_DLOPEN_ERR ' + fileErr);
+      return;
+    }
     var dlopenAddr = findGlobalExport('dlopen');
     if (!dlopenAddr) {
       console.log('ME_DLOPEN_ERR dlopen export not found');
       return;
     }
-    var f = new NativeFunction(dlopenAddr, 'pointer', ['pointer', 'int']);
+    var fDlopen = new NativeFunction(dlopenAddr, 'pointer', ['pointer', 'int']);
     var p = Memory.allocUtf8String(LIB_PATH);
-    var h = f(p, 2); // RTLD_NOW
-    var m = Process.findModuleByName('libIIUniversalMenu.so');
-    if (h.isNull() && !m) {
-      console.log('ME_DLOPEN_ERR dlopen returned NULL');
-      return;
+    var errors = [];
+    function attempt(label, fn) {
+      getDlError();
+      var h = fn();
+      var m = Process.findModuleByName('libIIUniversalMenu.so');
+      if (m) {
+        console.log('ME_DLOPEN_OK base=' + m.base + ' size=' + m.size + ' via=' + label +
+                    (h.isNull() ? ' (null-handle-mapped)' : ''));
+        return true;
+      }
+      if (!h.isNull()) {
+        errors.push(label + ': module not found in maps after dlopen');
+        return false;
+      }
+      var err = getDlError();
+      if (!err) err = 'dlopen returned NULL';
+      errors.push(label + ': ' + err);
+      return false;
     }
-    if (!m) {
-      console.log('ME_DLOPEN_ERR module not found in maps after dlopen');
-      return;
+    if (attempt('dlopen-now', function () { return fDlopen(p, 2); })) return;
+    if (attempt('dlopen-lazy', function () { return fDlopen(p, 1); })) return;
+    var extAddr = findGlobalExport('android_dlopen_ext');
+    var openAddr = findGlobalExport('open');
+    var closeAddr = findGlobalExport('close');
+    if (extAddr && openAddr) {
+      var fd = -1;
+      try {
+        var fOpen = new NativeFunction(openAddr, 'int', ['pointer', 'int', 'int']);
+        var fClose = closeAddr ? new NativeFunction(closeAddr, 'int', ['int']) : null;
+        fd = fOpen(p, 0, 0);
+        if (fd >= 0) {
+          var fExt = new NativeFunction(extAddr, 'pointer', ['pointer', 'int', 'pointer']);
+          var info = Memory.alloc(64);
+          for (var i = 0; i < 64; i++) info.add(i).writeU8(0);
+          info.writeU64(0x10);
+          info.add(28).writeS32(fd);
+          info.add(32).writeS64(0);
+          if (attempt('android_dlopen_ext-fd', function () { return fExt(p, 2, info); })) return;
+        } else {
+          var fdErr = getDlError();
+          errors.push('open-fd: open returned ' + fd + (fdErr ? ' (' + fdErr + ')' : ''));
+        }
+        if (fClose && fd >= 0) fClose(fd);
+      } catch (eFd) {
+        errors.push('android_dlopen_ext-fd exception: ' + eFd);
+      }
+    } else {
+      errors.push('android_dlopen_ext unavailable');
     }
-    console.log('ME_DLOPEN_OK base=' + m.base + ' size=' + m.size);
+    console.log('ME_DLOPEN_ERR dlopen returned NULL: ' + errors.join(' | ') + ' [path=' + LIB_PATH + ']');
   } catch (e) {
     console.log('ME_DLOPEN_ERR ' + e + ' ' + (e.stack || ''));
   }
@@ -2313,7 +2411,7 @@ def main():
         return 0
     if first in ("version", "--version", "-v"):
         print_logo()
-        print("  ME universal injector " + clr("v4.9.4", "white") + "  " + clr("\u00b7", "gray") +
+        print("  ME universal injector " + clr("v4.9.5", "white") + "  " + clr("\u00b7", "gray") +
               "  stealth Frida " + clr(FRIDA_VERSION, "green"))
         return 0
     if first in ("check", "--check", "check-frida"):

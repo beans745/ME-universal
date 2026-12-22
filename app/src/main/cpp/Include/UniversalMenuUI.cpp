@@ -1069,7 +1069,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME UNIVERSAL");
-    SetUiTextString(headerSubT, "v4.9.4");
+    SetUiTextString(headerSubT, "v4.9.5");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(handheldT, "HANDHELD ON");
     SetUiTextString(searchT, "SEARCH");
@@ -1370,7 +1370,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.9.4";
+    sub += "v4.9.5";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME UNIVERSAL");
     SetUiTextString(handheldT, uiAnchorMode >= 3 ? "HANDHELD ON" : "HANDHELD OFF");

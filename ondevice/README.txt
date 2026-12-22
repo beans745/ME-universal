@@ -1,4 +1,4 @@
-ME Universal Menu v4.9.4 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.9.5 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,10 +12,11 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.9.4
-                         (md5 ffb3aeb3255ad287e7a614f5a0069f74,
-                         14154544 bytes)
-  me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
+  libIIUniversalMenu.so  ME Universal Menu v4.9.5
+                         (md5 d4705d2b563a196c25c25024a63be10a,
+                         14154544 bytes; 16 KB segment-aligned)
+  me_dlopen.js.in        Stage 1 loader: dlopen with dlerror diagnostics,
+                         lazy-binding and android_dlopen_ext(fd) fallback
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
 
@@ -42,6 +43,15 @@ Updating the payload:
     replaces me.sh itself and re-verifies the installed files before
     publishing markers.  It rejects older bundles so a stale zip cannot
     downgrade the injector.
+  - Automatic update check (v4.9.5): whenever me.sh prepares the payload it
+    probes the tiny `ondevice/me.sh` on GitHub `main` at most once every
+    6 hours (21600 s), with a short timeout so offline headsets do not stall.
+    Only a strictly newer version triggers a full bundle download; the
+    bundle is validated exactly like `refresh`, installed atomically, and
+    the current command is reloaded automatically.  Any failure is silent
+    and keeps the installed payload.  `ME_AUTO_UPDATE=0` disables the check;
+    `ME_UPDATE_INTERVAL=<seconds>` changes the interval; `sh me.sh refresh`
+    forces an immediate check/download.
   - The app bootstrap and me.sh both stop stale interactive `sh .../me.sh`
     sessions (left behind by an older app install) before swapping the
     payload or injecting, so an old session cannot deploy a stale
@@ -49,9 +59,13 @@ Updating the payload:
     library md5 and the deployed library md5 in the game's files
     directory before running the loaders.
   - `sh me.sh status` shows the active menu version.
-  - Injector branding (v4.9.4): ME-Injector.apk uses the galaxy "ME" logo
-    for its launcher icon and in the app header. Menu behaviour is
-    unchanged from v4.9.3.
+  - Injector branding (v4.9.4+): ME-Injector.apk uses the galaxy "ME"
+    logo for its launcher icon and in the app header.
+  - 64-bit / ELF validation (v4.9.5): me.sh checks the target process class
+    before attaching and rejects 32-bit (armeabi-v7a) apps with a clear
+    message; status/menus mark running 32-bit Unity apps as
+    `[32-bit unsupported]`. Menu payload behaviour is unchanged from
+    v4.9.4.
 
 Handheld menu toggle (injector + in-game):
   - Default: handheld left-hand touch mode (mode 3) is ON when no saved
@@ -105,6 +119,21 @@ existing JavaVM.  This avoids the Module.load() loader-thread crash on
 Unity IL2CPP games.  Before either stage runs, the scripts patch the
 agent's cached Android API level (read from ro.build.version.sdk) so
 Android 14+ does not report API level 0 through the legacy property API.
+
+Stage 1 dlopen diagnostics (v4.9.5):
+  - If dlopen fails, the loader reads `dlerror()` and logs the real linker
+    reason instead of the old generic `dlopen returned NULL` message.
+  - It first checks the target process ELF class (rejecting 32-bit with an
+    explicit message) and the deployed library ELF class/machine, then
+    tries RTLD_NOW, RTLD_LAZY, and finally android_dlopen_ext() with an
+    already-open read-only fd (ANDROID_DLEXT_USE_LIBRARY_FD), so path,
+    namespace or lazy-symbol quirks can still succeed.
+  - The deployed library is copied into the app's own files/ directory with
+    the app UID, mode 755 and the SELinux label taken from the app's
+    existing data directory (`/data/user/<user>/<package>`), then its MD5
+    is re-verified before stage 1 runs.
+  - The library ELF is linked with 16 KB segment alignment for Android 15+
+    devices using 16 KB memory pages.
 
 Run (from a root shell on the Quest, with your Unity game already open):
   sh /data/local/tmp/me/me.sh

@@ -126,6 +126,83 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.9.5 "On-device auto-update + dlopen diagnostics"
+----------------------------------------------------------------------------
+  - On-device injector auto-update: me.sh now probes the small
+    ondevice/me.sh on GitHub main at most once every 6 hours (21600 s)
+    while preparing the payload, with a short timeout so offline headsets
+    do not stall. Only a strictly newer version triggers a full bundle
+    download; the staged bundle is validated (version, LIB_MD5/FRIDA_MD5,
+    sizes and hashes), installed atomically, re-verified and the current
+    command is reloaded automatically. Failures are silent and keep the
+    installed payload. Disable with ME_AUTO_UPDATE=0, change the interval
+    with ME_UPDATE_INTERVAL=<seconds>, or force an immediate download with
+    "sh me.sh refresh" / menu option u.
+  - dlopen robustness and diagnostics (fixes the unexplained
+    "ME_DLOPEN_ERR dlopen returned NULL"):
+      * Stage 1 now checks the target process ELF class (32-bit targets are
+        rejected with an explicit message) and validates the deployed
+        library is ELF64 AArch64 before loading.
+      * It captures dlerror() after every attempt, so the log now shows the
+        real linker reason (bad ELF, missing file, SELinux, missing symbol,
+        namespace error, etc.) instead of a generic NULL message.
+      * Fallback chain: dlopen(RTLD_NOW) -> dlopen(RTLD_LAZY) ->
+        android_dlopen_ext() with ANDROID_DLEXT_USE_LIBRARY_FD and a
+        read-only fd opened by the loader.
+      * me.sh rejects 32-bit (armeabi-v7a) games before attaching and marks
+        running 32-bit Unity apps as [32-bit unsupported] in status/menus.
+      * The deployed library gets the SELinux label of the app's existing
+        data directory (/data/user/<user>/<package>) rather than a freshly
+        created files/ directory.
+      * The native library is linked with 16 KB segment alignment
+        (-Wl,-z,max-page-size=16384) for Android 15+ 16 KB-page devices.
+      * tools/universal_injector.py (desktop injector) has the matching
+        dlerror()/ELF validation/fallback loader improvements.
+  - me.sh status and menus now list running Unity processes (fixed a
+    missing trailing newline when piping UP_LIST into while-read loops).
+  - Menu payload behaviour is unchanged from v4.9.4 (left-Y toggle,
+    fingertip touch ball and click stabilisation, search flow, stealth
+    injection, galaxy injector branding). Versions are bumped to 4.9.5
+    (versionCode 495) across the app, me.sh and the library.
+  - Bundle/versions updated to v4.9.5:
+      * ME-Injector.apk v4.9.5 (versionCode 495), md5
+        2fb7d829898519db560db2f7c05f2df6 (40231265 bytes), sha256
+        5660dee8db216fa27930d85c69932b46d67f15c19d6a7ece4afcd6773b750afd.
+      * ondevice/me-device.zip md5 6e1a892e9cd25908157602fd2784365b
+        (40049130 bytes), sha256
+        d918f0767e7c082ca755c725d3cb9b164b86c18a1272b0b81153ab19ed0a4bfc.
+      * libIIUniversalMenu.so v4.9.5 md5
+        d4705d2b563a196c25c25024a63be10a (14154544 bytes), sha256
+        377b5c9d963ca8f02528ed11f4391c8ca76ab7af553337101dc53b3782e0d8bd.
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Verified on the Quest 3S (Android 14, SukiSU/KernelSU):
+      * End-to-end auto-update: a v4.9.4-labelled script was run in an
+        isolated /data/local/tmp test directory against a local HTTP feed
+        serving the v4.9.5 me.sh and me-device.zip; it detected v4.9.5,
+        downloaded the 40 MB bundle, replaced and verified the payload,
+        reloaded, and reported Version/ Payload ver 4.9.5 with payload
+        marker 4.9.5:d4705d2b563a196c25c25024a63be10a:
+        1fac4a9ba8a53a4e3b99a9e867495366. A same/older remote version
+        probe left the payload untouched.
+      * Stage-1 loader tested on a dummy root process: real library loaded
+        via dlopen-now (ME_DLOPEN_OK ... via=dlopen-now, 16 KB-aligned ELF
+        mapped, JNI_OnLoad/IIUniversal* exports intact); bad-ELF test
+        returned captured linker dlerror() text from dlopen-now, dlopen-lazy
+        and android_dlopen_ext-fd (no invalid-flag fallback error).
+      * me.sh (inside bundle) passes sh -n on device; status now lists the
+        running Gorilla Tag process as pid 11015 user 10.
+      * APK rebuilt/re-signed (APK Signature Scheme v3 verified, versionCode
+        495 / versionName 4.9.5, embedded assets/me-device.zip md5
+        6e1a892e9cd25908157602fd2784365b matching LIB_MD5, galaxy launcher
+        icon pixel-matches branding/me-logo-512.png); library rebuilt and
+        stripped (ELF64 AArch64, load segments aligned 0x4000, v4.9.5
+        strings present, v4.9.4 absent; exports JNI_OnLoad, IIUniversalStart,
+        IIUniversalSetAnchorMode, IIUniversalIsInitialized).
+      * Installed on the test Quest 3S: APK versionCode 495 / versionName
+        4.9.5 and /data/local/tmp/me payload v4.9.5 verified (me.sh status
+        reports ME Universal Menu v4.9.5, payload marker matches).
+
 ME universal v4.9.4 "Injector galaxy logo"
 ----------------------------------------------------------------------------
   - ME-Injector.apk now uses the galaxy "ME" logo for its launcher icon

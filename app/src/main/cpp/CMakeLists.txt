@@ -134,3 +134,14 @@ target_link_libraries(
         log
         dobby
 )
+
+# NDK r26 defaults to 4 KB ELF segment alignment.  Align to 16 KB so the
+# library also loads on Android 15+ devices with 16 KB page-size kernels.
+if(ANDROID)
+    target_link_options(IIUniversalMenu PRIVATE
+            "-Wl,-z,max-page-size=16384"
+            "-Wl,-z,common-page-size=16384")
+    target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
+            "-Wl,-z,max-page-size=16384"
+            "-Wl,-z,common-page-size=16384")
+endif()
