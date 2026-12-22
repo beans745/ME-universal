@@ -1,17 +1,17 @@
 #!/system/bin/sh
-# ME Universal Menu v4.9.6 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.9.7 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.9.6"
+VERSION="4.9.7"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="0378a8502b39c8642bac7a9b8d3d8388"
-LIB_VERSION_CODE=40906
+LIB_MD5="e5d869736b64ebc0f71eaae783a08446"
+LIB_VERSION_CODE=40907
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14154752
+LIB_SIZE=14159232
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -112,6 +112,7 @@ known_pkg() {
     animal)  echo "woosterGames.animalCompany" ;;
     dumb)    echo "com.UniversalProductions.Gameoftheyear" ;;
     kord)    echo "com.pangames.kord" ;;
+    lethal)  echo "com.Karma.LethalApe" ;;
   esac
 }
 
@@ -122,6 +123,7 @@ known_label() {
     animal)  echo "Animal Company" ;;
     dumb)    echo "Dumb Fun Sandbox" ;;
     kord)    echo "Kord" ;;
+    lethal)  echo "Lethal Ape" ;;
   esac
 }
 
@@ -132,13 +134,14 @@ label_for_pkg() {
     woosterGames.animalCompany) echo "Animal Company" ;;
     com.UniversalProductions.Gameoftheyear) echo "Dumb Fun Sandbox" ;;
     com.pangames.kord) echo "Kord" ;;
+    com.Karma.LethalApe) echo "Lethal Ape" ;;
     *) echo "$1" ;;
   esac
 }
 
 is_known_pkg() {
   case "$1" in
-    com.TH3GangGames.FearingGorillaVR|com.AnotherAxiom.GorillaTag|woosterGames.animalCompany|com.UniversalProductions.Gameoftheyear|com.pangames.kord) return 0 ;;
+    com.TH3GangGames.FearingGorillaVR|com.AnotherAxiom.GorillaTag|woosterGames.animalCompany|com.UniversalProductions.Gameoftheyear|com.pangames.kord|com.Karma.LethalApe) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -790,7 +793,7 @@ launch_and_wait() {
   u="$2"
   comp="$(component_for_pkg "$p")"
   [ -n "$comp" ] || comp="$p/com.unity3d.player.UnityPlayerActivity"
-  say "Launching $(label_for_pkg "$p") (user $u)..."
+  say "Launching $(label_for_pkg "$p") (user $u)..." >&2
   am start --user "$u" -n "$comp" >/dev/null 2>&1 || cmd activity start-activity --user "$u" -n "$comp" >/dev/null 2>&1 || true
   waited=0
   while [ "$waited" -lt 90 ]; do
@@ -1122,6 +1125,9 @@ inject_proc() {
     if grep -q "stale" "$LOG" 2>/dev/null; then
       warn "The loader rejected a stale/old libIIUniversalMenu.so (expected v$VERSION, build $LIB_VERSION_CODE)."
       warn "Close and reopen the game completely, then inject again."
+    elif logcat -d -v brief -s UniversalMenu:I 2>/dev/null | grep -q "InitApi missing required symbols"; then
+      warn "This game hides or renames its IL2CPP runtime exports (obfuscated libil2cpp build)."
+      warn "This game version is not supported by this injector build yet; see the UniversalMenu log for the missing symbols."
     fi
     return 1
   fi
@@ -1187,7 +1193,7 @@ EOF
 inject_alias_or_pkg() {
   arg="$1"
   case "$arg" in
-    fearing|gorilla|animal|dumb|kord) inject_pkg "$(known_pkg "$arg")" ;;
+    fearing|gorilla|animal|dumb|kord|lethal|lethalape) inject_pkg "$(known_pkg "${arg%ape}")" ;;
     tdib|thedayitbegan|com.jittles.thedayitbegan) warn "TDiB is intentionally blocked by policy."; return 1 ;;
     *.*) inject_pkg "$arg" ;;
     *) warn "Unknown game/package: $arg"; return 1 ;;
@@ -1313,7 +1319,7 @@ print_menu() {
   echo
   echo "  KNOWN GAMES"
   n=0
-  for key in fearing gorilla animal dumb kord; do
+  for key in fearing gorilla animal dumb kord lethal; do
     n=$((n + 1))
     kp="$(known_pkg "$key")"
     kl="$(known_label "$key")"
@@ -1344,7 +1350,7 @@ EOF
       [ -n "${pkg:-}" ] || continue
       if is_known_pkg "$pkg"; then continue; fi
       extra=$((extra + 1))
-      idx=$((5 + extra))
+      idx=$((6 + extra))
       tag="running  pid $pid  user $user"
       _mlabel="$(menu_label "$pid")"
       if [ "$_mlabel" != "not loaded" ]; then tag="$tag  [$_mlabel]";
@@ -1400,10 +1406,10 @@ interactive_menu() {
       *[!0-9]*)
         warn "Invalid option: $choice" ;;
       *)
-        if [ "$choice" -ge 1 ] && [ "$choice" -le 5 ]; then
+        if [ "$choice" -ge 1 ] && [ "$choice" -le 6 ]; then
           idx="$choice"
           i=0
-          for key in fearing gorilla animal dumb kord; do
+          for key in fearing gorilla animal dumb kord lethal; do
             i=$((i + 1))
             if [ "$i" = "$idx" ]; then
               inject_pkg "$(known_pkg "$key")"
@@ -1411,10 +1417,10 @@ interactive_menu() {
             fi
           done
         else
-          # Extra running Unity app by its menu number (6 + extra index - 1).
+          # Extra running Unity app by its menu number (7 + extra index - 1).
           scan_unity_procs
-          found_line="$(printf '%s' "$UP_LIST" | awk -F'|' -v want="$choice" -v known="com.TH3GangGames.FearingGorillaVR,com.AnotherAxiom.GorillaTag,woosterGames.animalCompany,com.UniversalProductions.Gameoftheyear,com.pangames.kord" '
-            BEGIN { n=5; split(known, k, ","); for (i in k) km[k[i]]=1 }
+          found_line="$(printf '%s' "$UP_LIST" | awk -F'|' -v want="$choice" -v known="com.TH3GangGames.FearingGorillaVR,com.AnotherAxiom.GorillaTag,woosterGames.animalCompany,com.UniversalProductions.Gameoftheyear,com.pangames.kord,com.Karma.LethalApe" '
+            BEGIN { n=6; split(known, k, ","); for (i in k) km[k[i]]=1 }
             NF>0 { if ($2 in km) continue; n++; if (n==want) { print; exit } }')"
           if [ -n "$found_line" ]; then
             IFS='|' read -r pid pkg uid user <<EOF
@@ -1447,7 +1453,7 @@ usage() {
   echo "Auto-update: checks GitHub at most every 6h (ME_AUTO_UPDATE=0 disables;"
   echo "             ME_UPDATE_INTERVAL=<seconds> changes the interval)."
   echo
-  echo "Aliases: fearing, gorilla, animal, dumb, kord"
+  echo "Aliases: fearing, gorilla, animal, dumb, kord, lethal"
   echo "Any other 64-bit Unity IL2CPP package can be given as a package name."
 }
 

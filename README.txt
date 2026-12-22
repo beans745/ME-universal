@@ -33,7 +33,7 @@ Quick start (Windows)
        Auto-detect, Current foreground app, Inject any package, Process viewer,
        Device/game status, Logs, Clean up legacy Frida server & port forward,
        Exit.
-     - Pick a game number (1-5) or a tool number. The injector deploys
+     - Pick a game number (1-6) or a tool number. The injector deploys
        libIIUniversalMenu.so and runs the patched stealth engine over ADB for
        two short attaches (direct dlopen, then a fresh attach calling
        JNI_OnLoad); it does not restart a game that is already running.
@@ -81,7 +81,7 @@ Quick start (Linux)
   2. chmod +x injectmenu.sh connect_headset.sh   (if the copy lost exec bits)
   3. ./connect_headset.sh     (if ADB is not connected yet)
   4. ./injectmenu.sh
-     - Same interactive menu and options as Windows (games 1-5, then Auto,
+     - Same interactive menu and options as Windows (games 1-6, then Auto,
        Current, Any, Process viewer, Status, Logs, Clean up legacy server,
        Exit).
      - The first run unpacks the bundled stealth inject engine into
@@ -125,6 +125,81 @@ Quick start (Linux)
 
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
+
+ME universal v4.9.7 "Lethal Ape obfuscated-IL2CPP support"
+-------------------------------------------------------------------------------------------
+  - Fixes the "JNI_OnLoad stage failed" error (JNI_OnLoad returned -1) when
+    injecting into Lethal Ape (com.Karma.LethalApe, Unity 6000.2.6f2):
+      * Root cause: Lethal Ape's libil2cpp.so has no standard il2cpp_* exports
+        and renames its entire 241-entry IL2CPP runtime API export block
+        (0x1c6b014..0x1c6c60c, immediately after
+        UnityAdsEngineSetDidFinishCallback) with per-build random names in the
+        exact same order as stock Unity 6. InitApi() could not resolve its
+        required symbols, so JNI_OnLoad returned -1 and the menu never
+        initialized.
+      * The library now has an explicit kLethalApeExports table (56
+        required/optional runtime API mappings, including domain_get,
+        domain_get_assemblies, class_from_name, string_new, array_new,
+        object_new, runtime_invoke and field_static_get/set_value) resolved
+        from the verified ordinal map and guarded by the distinctive Lethal
+        Ape exports KNriIila_Lx, hvMopbxYmtN, CMFnVNlciHZ and oEtffAHcpCZ.
+        Other known games keep their existing symbol tables.
+      * Lethal Ape is known game 6: "sh me.sh lethal" / "lethalape",
+        interactive menu option 6, and the ME-Injector "6 Lethal Ape" button.
+        If a future game build still hides/renames its IL2CPP exports, me.sh
+        prints a targeted hint pointing to the UniversalMenu log.
+      * me.sh's "Launching ..." message now goes to stderr so the
+        launch-and-wait helper's stdout carries only the process line.
+  - Menu/gameplay payload behaviour is unchanged from v4.9.6 (left-controller
+    Y toggle, handheld fingertip touch ball, search, stealth injection,
+    stale-library sweep and version guard). Versions bumped to 4.9.7
+    (versionCode 497 / library version 40907) across app, me.sh and library.
+  - Bundle/versions updated to v4.9.7:
+      * ME-Injector.apk v4.9.7 (versionCode 497), md5
+        92d0f1916128e4ac48dd76b4767fac9a (40239457 bytes), sha256
+        f47f3c756c2ea597d1ed2b680a6583063596c700291b3d7c4d3c0013f7a1ba3b.
+      * ondevice/me-device.zip md5 5893c618800f0e948be290b31af6035c
+        (40056818 bytes), sha256
+        7bbe33736fd8526ecc50b3ad3f1efb079a52a0d6268d414d19489e1f6537ef13
+        (me.sh inside md5 34f856eb45fddbdbf8dd6188c0dd38bb, 55948 bytes;
+        README.txt inside md5 a67677dc6fed9b193e1acd9ba2a9aba6, 14478 bytes).
+      * libIIUniversalMenu.so v4.9.7 md5
+        e5d869736b64ebc0f71eaae783a08446 (14159232 bytes), sha256
+        7929a107ef0f5593b926f32425ef77445a4c41719cc1c310ac6d67692f24b780.
+        Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Verified on the Quest 3S (Android 14, SukiSU/KernelSU):
+      * Library rebuilt and stripped (ELF64 AArch64, 16 KB segment-aligned;
+        exports JNI_OnLoad, IIUniversalStart, IIUniversalSetAnchorMode,
+        IIUniversalIsInitialized and IIUniversalMenuVersion -> 40907;
+        v4.9.7 strings present, v4.9.6 absent; all 56 table entries resolve
+        in Lethal Ape's dynsym and all four guard exports are present).
+      * APK rebuilt and re-signed (APK Signature Scheme v3 verified,
+        versionCode 497 / versionName 4.9.7, embedded assets/me-device.zip
+        md5 5893c618800f0e948be290b31af6035c matching local bundle and
+        LIB_MD5; galaxy launcher icon/header unchanged); installed on user 0
+        and user 10. Payload /data/local/tmp/me updated (markers .bundle.md5
+        5893c6..., .menu.version 4.9.7, .payload.ok
+        4.9.7:e5d869...:1fac..., .libsweep 4.9.7:e5d869...; me.sh md5
+        34f856... passes sh -n; status reports v4.9.7).
+      * Lethal Ape restarted (pid 17947, user 10) and injected with
+        "ME_AUTO_UPDATE=0 sh /data/local/tmp/me/me.sh lethal": success.
+        last_inject.log: ME_DLOPEN_OK base=0x7bfc87a000 size=14913536
+        via=dlopen-now version=40907; ME_LIB_VERSION 40907; ME_ANCHOR req=3
+        ret=3 state=ok; ME_INIT 1; ME_ONLOAD_OK ret=65542
+        vm=0xb400007f6a389540 base=0x7bfc87a000 init=1. .loaded.17947 =
+        4.9.7:e5d869736b64ebc0f71eaae783a08446:6406419:454346;
+        /proc/17947/maps maps
+        /data/user/10/com.Karma.LethalApe/files/libIIUniversalMenu.so
+        (inode 6406419). Logcat UniversalMenu(17947): "il2cpp symbols
+        collected: 2402 base=0x7e19d10000 obfuscated=56", "IL2CPP API
+        resolved", "il2cpp attach ...", and generic scene scans running
+        (images=97 classes=14357 behaviours~2144 renderers~2438). The
+        one-time sweep replaced stale copies in user 0/10 app data with the
+        v4.9.7 library; TDiB's library (md5
+        f352698dc40016aa7c43a5caa2192cd4) and libIIUniversalMenu_tdib.so
+        (md5 a5760fc86ba6ca034962c0694d07628b) were left untouched, and
+        dev.vrfrida had no library files touched.
 
 ME universal v4.9.6 "Global stale-library sweep + version guard + fast injector startup"
 --------------------------------------------------------------------------------------------
@@ -1189,7 +1264,7 @@ What is in this folder
                            installed on the headset and NOT needed for
                            injection. For the standalone on-device root
                            injector use android-injector\ME-Injector.apk
-                           (v4.9.3, bundles the same payload as me-device.zip).
+                           (v4.9.7, bundles the same payload as me-device.zip).
   android-injector\        Standalone root-wrapper APK project + signed
                            ME-Injector.apk (root/su required, no PC needed).
   ondevice\                On-device arm64 stealth bundle (me-device.zip,

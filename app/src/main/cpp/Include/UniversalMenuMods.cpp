@@ -513,7 +513,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.9.6  |  " + std::to_string(n) + " mods  |  Fingertip touch ball + Y (left) toggle + search + stealth  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.9.7  |  " + std::to_string(n) + " mods  |  Fingertip touch ball + Y (left) toggle + search + stealth  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================

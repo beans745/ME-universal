@@ -1617,7 +1617,7 @@ static void HStaticStatusSummary() {
     void* rr = HInvokeGet(FindMethod(HPhotonClass(), "get_CloudRegion", {}, false), nullptr, nullptr, &rok);
     if (rok && rr) region = ReadStringRaw(rr);
     if (region.empty()) region = "?";
-    std::string s = "ME v4.9.6 | mods=" + std::to_string(HCountMods(m)) +
+    std::string s = "ME v4.9.7 | mods=" + std::to_string(HCountMods(m)) +
                     " | room=" + (inRoom ? "yes" : "no") + (master ? "*" : "") +
                     " | players=" + players + " | region=" + region +
                     " | admin=" + (m->netAdminOn ? "on" : "off") +
@@ -3197,11 +3197,11 @@ void Menu::BuildHugeMods() {
                " mods | 30 themes | 11 styles | 16 UI SFX | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
         "Shows the v4.0 huge-update summary with the live mod count, theme/style/UI SFX totals and the always-on web GUI note.");
-    AddMod(0, "m_about41", "About ME universal v4.9.6", ModType::Action, nullptr, [this]() {
-        Notify("ME universal v4.9.6 | " + std::to_string(HCountMods(this)) +
+    AddMod(0, "m_about41", "About ME universal v4.9.7", ModType::Action, nullptr, [this]() {
+        Notify("ME universal v4.9.7 | " + std::to_string(HCountMods(this)) +
                " mods | fingertip touch ball | Y (left) toggle | menu search | handheld menu | auto cosmetics | 12 tabs", 5.f);
     }, nullptr, {}, false, nullptr,
-        "Shows the v4.9.6 summary with the live mod count: menu opens/closes with Y on the LEFT controller, handheld touch clicks at your gorilla index fingertip with a small visible ball at the click point, and the SEARCH keyboard/result flow is complete (type, DONE, paged results, edit/exit). Also keeps the v4.9 high-contrast menu redesign, handheld panel ON by default, stealth injection, auto cosmetics, game lag and always-on Web GUI. v4.9.6 also sweeps stale libIIUniversalMenu.so copies from every user/app on the headset and verifies the loaded library before reporting success.");
+        "Shows the v4.9.7 summary with the live mod count: menu opens/closes with Y on the LEFT controller, handheld touch clicks at your gorilla index fingertip with a small visible ball at the click point, and the SEARCH keyboard/result flow is complete (type, DONE, paged results, edit/exit). Also keeps the v4.9 high-contrast menu redesign, handheld panel ON by default, stealth injection, auto cosmetics, game lag and always-on Web GUI. v4.9.7 adds support for Lethal Ape's obfuscated IL2CPP runtime exports (Unity 6000.2) while keeping the global stale-library sweep and loaded-library verification of earlier releases.");
 
     // ======================= MOVEMENT (1) =======================
     addBump(1, "mv_fly_plus", "Fly Speed +", "flyspeed", +1, 1,

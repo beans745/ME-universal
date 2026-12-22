@@ -1,4 +1,4 @@
-ME Universal Menu v4.9.6 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.9.7 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.9.6
-                         (md5 0378a8502b39c8642bac7a9b8d3d8388,
-                         14154752 bytes; 16 KB segment-aligned)
+  libIIUniversalMenu.so  ME Universal Menu v4.9.7
+                         (md5 e5d869736b64ebc0f71eaae783a08446,
+                         14159232 bytes; 16 KB segment-aligned)
   me_dlopen.js.in        Stage 1 loader: dlopen with dlerror diagnostics,
                          lazy-binding and android_dlopen_ext(fd) fallback
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
@@ -61,12 +61,23 @@ Updating the payload:
   - `sh me.sh status` shows the active menu version.
   - Injector branding (v4.9.4+): ME-Injector.apk uses the galaxy "ME"
     logo for its launcher icon and in the app header.
+  - Lethal Ape support (v4.9.7): Lethal Ape (com.Karma.LethalApe, Unity
+    6000.2) obfuscates its IL2CPP runtime exports in libil2cpp.so: its 241
+    standard il2cpp_* exports are replaced by per-build random names (in
+    the same order), so the stock lookup failed in InitApi and JNI_OnLoad
+    returned -1.  libIIUniversalMenu.so now recognizes that build (guarded
+    by distinctive exports KNriIila_Lx / hvMopbxYmtN / CMFnVNlciHZ /
+    oEtffAHcpCZ) and resolves its required/optional runtime symbols from
+    an explicit 56-entry ordinal-matched table.  Use `sh me.sh lethal` or
+    `sh me.sh lethalape`, menu option `6`, or the ME-Injector "6 Lethal
+    Ape" button.  me.sh also reports a specific hint if a future game build
+    still fails JNI_OnLoad with hidden/renamed IL2CPP exports.
   - Stale library sweep and version guard (v4.9.6):
       * On startup, injection and refresh, me.sh scans all users' app data
         (/data/user/*/*/files, cache/bundled-payload, code_cache, no_backup),
         /data/data, /data/local/tmp and /data/media through init's mount
         namespace (/proc/1/root), and atomically replaces every stale
-        libIIUniversalMenu*.so with the verified v4.9.6 library.  Owner,
+        libIIUniversalMenu*.so with the verified v4.9.7 library.  Owner,
         group, mode and the directory's SELinux label are preserved, the
         replacement is MD5-verified, and TDiB
         (com.jittles.thedayitbegan, and *tdib* backups) is always skipped.
@@ -80,16 +91,16 @@ Updating the payload:
         deployed MD5 is re-verified and the mapped inode(s) in
         /proc/<pid>/maps must equal the deployed inode after dlopen and
         after the stability wait.
-      * The library exports IIUniversalMenuVersion() returning 40906.
+      * The library exports IIUniversalMenuVersion() returning 40907.
         Stage 1 checks it after dlopen (and rejects an already-mapped older
-        library) and logs `ME_DLOPEN_OK ... version=40906`.  Stage 2 checks it
-        before JNI_OnLoad and logs `ME_LIB_VERSION 40906`; stale libraries
+        library) and logs `ME_DLOPEN_OK ... version=40907`.  Stage 2 checks it
+        before JNI_OnLoad and logs `ME_LIB_VERSION 40907`; stale libraries
         log `ME_ONLOAD_ERR stale libIIUniversalMenu.so ...` and are not
         loaded.  me.sh requires the version marker plus `ME_INIT 1` and
         writes a per-process `.loaded.<pid>` marker
         (version:md5:inode:starttime), so status no longer depends on logcat
-        rotation.  Status/menus show `MENU LOADED v4.9.6`,
-        `MAPPED v4.9.6 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
+        rotation.  Status/menus show `MENU LOADED v4.9.7`,
+        `MAPPED v4.9.7 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
   - Fast startup fix (v4.9.6): stale-session cleanup now runs a single
     `ps -A -o PID,ARGS | awk` pass instead of looping /proc/[0-9]* with
     tr/sed per process (which forked thousands of processes, adding tens of
@@ -167,9 +178,9 @@ Stage 1 dlopen diagnostics (v4.9.5):
     tries RTLD_NOW, RTLD_LAZY, and finally android_dlopen_ext() with an
     already-open read-only fd (ANDROID_DLEXT_USE_LIBRARY_FD), so path,
     namespace or lazy-symbol quirks can still succeed.
-  - Since v4.9.6 it also verifies IIUniversalMenuVersion() == 40906 after
+  - Since v4.9.6 it also verifies IIUniversalMenuVersion() == 40907 after
     every load attempt (and for an already-mapped library), logging
-    `ME_DLOPEN_OK ... version=40906` or `ME_DLOPEN_ERR stale ...` and
+    `ME_DLOPEN_OK ... version=40907` or `ME_DLOPEN_ERR stale ...` and
     stopping instead of reporting a stale library as loaded.
   - The deployed library is copied into the app's own files/ directory with
     the app UID, mode 755 and the SELinux label taken from the app's
@@ -190,8 +201,8 @@ temporarily or add the app to the root manager's allowlist first.
 The menu auto-detects the foreground app and every running 64-bit Unity
 IL2CPP process.  Press:
   a  Auto-detect the foreground / running Unity game and inject it
-  1-5  Pick a known game (it is launched if installed but not running)
-  6+  Pick another running Unity IL2CPP app (auto-detected)
+  1-6  Pick a known game (it is launched if installed but not running)
+  7+   Pick another running Unity IL2CPP app (auto-detected)
   p  Inject by package name (any supported 64-bit Unity IL2CPP package)
   s  Status
   l  Logs
@@ -206,6 +217,7 @@ waited on for up to 90 seconds before giving up):
   animal    Animal Company       woosterGames.animalCompany
   dumb      Dumb Fun Sandbox     com.UniversalProductions.Gameoftheyear
   kord      Kord                 com.pangames.kord
+  lethal    Lethal Ape           com.Karma.LethalApe
 
 TDiB (com.jittles.thedayitbegan) is intentionally blocked everywhere.
 No PC, frida-server or ADB port forward is needed once this bundle is on

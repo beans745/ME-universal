@@ -45,7 +45,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * ME Universal Menu v4.9.6 - on-device root wrapper.
+ * ME Universal Menu v4.9.7 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled
@@ -380,6 +380,7 @@ public class MainActivity extends Activity {
         addGameButton(games, "3  Animal Co.", "3");
         addGameButton(games, "4  Dumb Fun", "4");
         addGameButton(games, "5  Kord", "5");
+        addGameButton(games, "6  Lethal Ape", "6");
         root.addView(games);
         addSpacer(root, 8);
 

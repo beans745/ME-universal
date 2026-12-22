@@ -139,6 +139,70 @@ const ObfuscatedExport kAnimalCompanyExports[] = {
     {"il2cpp_resolve_icall", "CSVVkowLktm"},
 };
 
+// Lethal Ape (com.Karma.LethalApe, Unity 6000.2.6f2) renames its whole
+// 241-entry IL2CPP API export block in place with per-build random names while
+// keeping the exact same export order as standard Unity 6 libil2cpp builds
+// (verified against Gorilla Tag 6000.2.9f1, Dumb Fun 6000.1.0f1 and TDiB
+// 6000.2.12f1).  Map the API symbols used by UnityRuntime to those exports.
+const ObfuscatedExport kLethalApeExports[] = {
+    {"il2cpp_domain_get", "KNriIila_Lx"},
+    {"il2cpp_domain_get_assemblies", "hvMopbxYmtN"},
+    {"il2cpp_assembly_get_image", "TSdqmfjqHyL"},
+    {"il2cpp_thread_attach", "NgdkpeVIhRv"},
+    {"il2cpp_thread_detach", "MYOMVwAwLOm"},
+    {"il2cpp_thread_current", "edLAXHJIZMJ"},
+    {"il2cpp_image_get_name", "vzTKqNgMwDe"},
+    {"il2cpp_image_get_filename", "KWIqQeMvjIv"},
+    {"il2cpp_image_get_class_count", "rhGgJiinUCV"},
+    {"il2cpp_image_get_class", "ZIwnhHOfiqV"},
+    {"il2cpp_class_from_name", "CMFnVNlciHZ"},
+    {"il2cpp_class_get_name", "kuAgWIxBSRm"},
+    {"il2cpp_class_get_namespace", "fxgiCDJrSWp"},
+    {"il2cpp_class_get_parent", "DtoHUKVfFoI"},
+    {"il2cpp_class_get_image", "aBFHqTKqIYP"},
+    {"il2cpp_class_get_type", "FjBDU_WrwvC"},
+    {"il2cpp_class_get_methods", "uuSzvNZmdac"},
+    {"il2cpp_class_get_fields", "ABTK_JtCuiq"},
+    {"il2cpp_class_get_flags", "UKHuzViAvCv"},
+    {"il2cpp_class_value_size", "rABgGFv_YFc"},
+    {"il2cpp_class_is_assignable_from", "Wmz_nNkEMUB"},
+    {"il2cpp_method_get_name", "NjrpQCMLXNH"},
+    {"il2cpp_method_get_param_count", "hLDPpnjkEIe"},
+    {"il2cpp_method_get_param", "VvHfddyjOUY"},
+    {"il2cpp_method_get_param_name", "NUM__OuJOpK"},
+    {"il2cpp_method_get_return_type", "ZOMUtinwcNL"},
+    {"il2cpp_method_get_flags", "pkWpkxNOKQd"},
+    {"il2cpp_field_get_name", "MTwNnjHMEwO"},
+    {"il2cpp_field_get_offset", "mfYXKGjpAmn"},
+    {"il2cpp_field_get_type", "wYmTHGfuEEM"},
+    {"il2cpp_field_static_get_value", "NPZa_ifkkca"},
+    {"il2cpp_field_static_set_value", "oJwfSPIAxvQ"},
+    {"il2cpp_field_get_value", "fwURqyhIpUa"},
+    {"il2cpp_field_set_value", "UwxWmjaqxPl"},
+    {"il2cpp_class_from_il2cpp_type", "EjKYAMxXWKf"},
+    {"il2cpp_type_get_object", "yeJWVBMyYzL"},
+    {"il2cpp_type_get_class_or_element_class", "MmGAynBLKw_"},
+    {"il2cpp_object_new", "wAoDqwlIJmc"},
+    {"il2cpp_object_unbox", "UgUcSiJcAZB"},
+    {"il2cpp_value_box", "Jya_mCmSWXF"},
+    {"il2cpp_runtime_invoke", "KYNcAirUDUf"},
+    {"il2cpp_runtime_class_init", "Gn_TwAWsMqR"},
+    {"il2cpp_string_new", "oEtffAHcpCZ"},
+    {"il2cpp_string_new_utf16", "ogmFSCgdpVN"},
+    {"il2cpp_string_length", "pkXtdVggOuS"},
+    {"il2cpp_string_chars", "dvFhqWDYWIQ"},
+    {"il2cpp_array_new", "VlMFluWvWlJ"},
+    {"il2cpp_array_length", "UzMNtbvMHVw"},
+    {"il2cpp_gchandle_new", "XtflZtXyNku"},
+    {"il2cpp_gchandle_get_target", "oSfqlLxpUbl"},
+    {"il2cpp_gchandle_free", "WNcQqZQAqGo"},
+    {"il2cpp_resolve_icall", "myaPiwsyFQc"},
+    {"il2cpp_custom_attrs_from_method", "kDNyhkMJdNz"},
+    {"il2cpp_custom_attrs_has_attr", "MSyxGVfxZrc"},
+    {"il2cpp_custom_attrs_get_attr", "kBQhwZiAZfj"},
+    {"il2cpp_custom_attrs_free", "jIT_eeOuCSN"},
+};
+
 bool IsKnownIl2CppSuffix(const std::string& suffix) {
     static const char* const known[] = {
         "domain_get", "domain_get_assemblies", "assembly_get_image",
@@ -196,6 +260,13 @@ size_t ApplyObfuscatedExports(std::unordered_map<std::string, void*>& out) {
     applied += ApplyTable(out, kAnimalCompanyExports,
                           sizeof(kAnimalCompanyExports) / sizeof(kAnimalCompanyExports[0]),
                           kAcRequired, sizeof(kAcRequired) / sizeof(kAcRequired[0]));
+    // Lethal Ape build signature exports.
+    static const char* const kLethalApeRequired[] = {
+        "KNriIila_Lx", "hvMopbxYmtN", "CMFnVNlciHZ", "oEtffAHcpCZ"
+    };
+    applied += ApplyTable(out, kLethalApeExports,
+                          sizeof(kLethalApeExports) / sizeof(kLethalApeExports[0]),
+                          kLethalApeRequired, sizeof(kLethalApeRequired) / sizeof(kLethalApeRequired[0]));
     return applied;
 }
 

@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.9.6** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.9.7** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,7 +46,7 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v4.9.6 payload in its own app
+3. The app extracts and verifies the bundled v4.9.7 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
    when the bundle changes, ~40 MB), runs the one-time stale-library sweep and
    opens the interactive injector menu in the output panel.
@@ -54,8 +54,8 @@ download is needed.
    - **a Auto-inject**: inject the foreground game, or the only running
      Unity game.
    - **p Package**: type any Unity IL2CPP package name and press **Send**.
-   - **1-5**: launch/inject the known games (Fearing Gorilla, Gorilla Tag,
-     Animal Company, Dumb Fun Sandbox, Kord).
+   - **1-6**: launch/inject the known games (Fearing Gorilla, Gorilla Tag,
+     Animal Company, Dumb Fun Sandbox, Kord, Lethal Ape).
    - Other running Unity IL2CPP apps are listed as numbers; type the number
      in the input box and press **Send**.
    - **s Status**, **l Logs**, **u Update payload**, **r Reload menu**,
@@ -100,7 +100,7 @@ Payload update reliability (v4.9.0+):
   prepares the payload at startup/refresh), `me.sh` walks all users' app data
   through init's mount namespace (`/proc/1/root`) plus `/data/data`,
   `/data/local/tmp` and `/data/media`, and atomically replaces every stale
-  `libIIUniversalMenu*.so` copy with the verified v4.9.6 library. Owner,
+  `libIIUniversalMenu*.so` copy with the verified v4.9.7 library. Owner,
   group, mode and the directory's SELinux label are preserved, each
   replacement is MD5-verified, and TDiB paths plus `*tdib*` backups are
   always skipped. A version+hash-keyed `.libsweep` marker makes this a
@@ -114,11 +114,11 @@ Payload update reliability (v4.9.0+):
   must match `LIB_MD5`, and the inode(s) mapped in `/proc/<pid>/maps` must
   equal the deployed inode after dlopen and after the stability wait.
 - Library version guard (v4.9.6): `libIIUniversalMenu.so` exports
-  `IIUniversalMenuVersion()` returning `40906`. Stage 1 checks it after every
+  `IIUniversalMenuVersion()` returning `40907`. Stage 1 checks it after every
   dlopen attempt (and rejects an already-mapped older library) and logs
-  `ME_DLOPEN_OK ... version=40906`; stage 2 checks it before `JNI_OnLoad` and
-  logs `ME_LIB_VERSION 40906` (stale libraries log `ME_ONLOAD_ERR stale ...`
-  and never report success). `me.sh` requires `ME_LIB_VERSION 40906` plus
+  `ME_DLOPEN_OK ... version=40907`; stage 2 checks it before `JNI_OnLoad` and
+  logs `ME_LIB_VERSION 40907` (stale libraries log `ME_ONLOAD_ERR stale ...`
+  and never report success). `me.sh` requires `ME_LIB_VERSION 40907` plus
   `ME_INIT 1`, re-checks the mapped inode, and stores a `.loaded.<pid>`
   marker (version:md5:inode:starttime) so status survives logcat rotation.
 - Fast startup fix (v4.9.6): stale-session cleanup now uses one
@@ -129,6 +129,23 @@ Payload update reliability (v4.9.0+):
   its verified cache marker (`.verified`) and size checks on later opens
   instead of re-hashing ~100 MB every time; full MD5s are still verified on
   extraction/install/refresh and the library MD5 before every injection.
+- Lethal Ape / obfuscated IL2CPP support (v4.9.7): Lethal Ape
+  (`com.Karma.LethalApe`, Unity 6000.2.6f2) previously failed with
+  `JNI_OnLoad returned -1` because its `libil2cpp.so` has no standard
+  `il2cpp_*` exports and renames its entire 241-entry IL2CPP API export block
+  (`0x1c6b014..0x1c6c60c`, right after
+  `UnityAdsEngineSetDidFinishCallback`) with per-build random names in the
+  same order as standard Unity 6. `InitApi()` therefore failed required
+  symbol checks. The library now detects that build (guarded by distinctive
+  exports `KNriIila_Lx`, `hvMopbxYmtN`, `CMFnVNlciHZ`, `oEtffAHcpCZ`) and
+  resolves its required/optional runtime symbols from an explicit
+  ordinal-matched table (56 mappings, including `domain_get`,
+  `domain_get_assemblies`, `class_from_name`, `string_new`, `array_new`,
+  `object_new`, `runtime_invoke`, `field_static_get_value` and
+  `field_static_set_value`). Lethal Ape is known game **6** (`lethal` /
+  `lethalape` in `me.sh`); if a future build hides/renames its exports,
+  `me.sh` now points at the obfuscated-IL2CPP failure in the UniversalMenu
+  log instead of leaving only a bare `JNI_OnLoad returned -1`.
 
 `dlopen` reliability and diagnostics (v4.9.5):
 
@@ -220,6 +237,46 @@ verified, versionCode 495 / versionName 4.9.5, embedded
 alignment, `v4.9.5` strings present, `v4.9.4` absent, exports `JNI_OnLoad`,
 `IIUniversalStart`, `IIUniversalSetAnchorMode`, `IIUniversalIsInitialized`).
 
+v4.9.7 adds Lethal Ape (`com.Karma.LethalApe`, Unity 6000.2.6f2) support
+after the reported `JNI_OnLoad returned -1`:
+
+- Root cause: Lethal Ape's `libil2cpp.so` has no standard `il2cpp_*` exports;
+  its 241-entry IL2CPP API block (`0x1c6b014..0x1c6c60c`, right after
+  `UnityAdsEngineSetDidFinishCallback`) uses per-build random export names in
+  the exact same order as Unity 6. `InitApi()` failed required checks, so
+  `JNI_OnLoad` returned `-1` (`JNI_ERR`).
+- Fix: `kLethalApeExports` resolves 56 required/optional runtime symbols by
+  ordinal, guarded by distinctive exports `KNriIila_Lx`, `hvMopbxYmtN`,
+  `CMFnVNlciHZ`, `oEtffAHcpCZ`; existing games keep their existing tables.
+- Lethal Ape is known game 6: `me.sh lethal` / `lethalape`, interactive menu
+  `6`, and the injector's **6 Lethal Ape** button. `me.sh` also shows an
+  obfuscated-IL2CPP hint if another build fails `JNI_OnLoad`.
+- Versions bumped to 4.9.7 / versionCode 497 / library version 40907 across
+  app, `me.sh` and the library; menu payload behavior is unchanged from
+  v4.9.6.
+- Verified on Quest 3S (Android 14, SukiSU/KernelSU): APK v4.9.7 (40239457
+  bytes, md5 `92d0f1916128e4ac48dd76b4767fac9a`) installed on user 0 and user
+  10 with embedded bundle md5 `5893c618800f0e948be290b31af6035c` matching
+  local; library rebuilt and stripped (14159232 bytes, md5
+  `e5d869736b64ebc0f71eaae783a08446`, `v4.9.7` strings present, `v4.9.6`
+  absent, exports `JNI_OnLoad`, `IIUniversalStart`,
+  `IIUniversalSetAnchorMode`, `IIUniversalIsInitialized`,
+  `IIUniversalMenuVersion` returning 40907, 16 KB segment alignment).
+  `me.sh` (55948 bytes, md5 `34f856eb45fddbdbf8dd6188c0dd38bb`) passes
+  `sh -n`; production payload markers `.bundle.md5 5893c6...`,
+  `.menu.version 4.9.7`, `.payload.ok 4.9.7:e5d869...:1fac...`, `.libsweep
+  4.9.7:e5d869...`. Lethal Ape was restarted (pid 17947, user 10) and
+  injected with `me.sh lethal`; `last_inject.log` showed `ME_DLOPEN_OK
+  base=0x7bfc87a000 size=14913536 via=dlopen-now version=40907`,
+  `ME_LIB_VERSION 40907`, `ME_ANCHOR req=3 ret=3 state=ok`, `ME_INIT 1`,
+  `ME_ONLOAD_OK ret=65542 vm=0xb400007f6a389540 base=0x7bfc87a000 init=1`,
+  `.loaded.17947 = 4.9.7:e5d869736b64ebc0f71eaae783a08446:6406419:454346`,
+  and mapped inode 6406419 matched. Logcat showed `il2cpp symbols
+  collected: 2402 ... obfuscated=56`, `IL2CPP API resolved`, `il2cpp attach
+  ...` and the generic tick scan running (images=97 classes=14357).
+  TDiB's library and `libIIUniversalMenu_tdib.so` backup, and `dev.vrfrida`
+  files, were left untouched.
+
 v4.9.6 keeps the v4.9.5 menu behaviour (left-Y toggle, handheld fingertip
 touch ball and click stabilisation, search, stealth injection, galaxy
 branding) and fixes stale library loading plus injector startup:
@@ -279,11 +336,13 @@ Verified on Quest 3S (Android 14, SukiSU / KernelSU):
   `Work-0`, `codec`, `JobWorker`, helper process is `media.codec`, and all
   agent mappings/threads disappear after the injector is stopped.
 
-v4.9.6 additionally verified the full two-stage `dlopen` -> fresh-attach
-`JNI_OnLoad` injection into a running Unity IL2CPP app from the app's own
-private mount namespace with the same bundled `me.sh` (see the v4.9.6 notes
-above). If an injection still fails on a specific game, use **l Logs** /
-`sh /data/local/tmp/me/me.sh logs` to see the exact loader message.
+v4.9.7 verified the two-stage `dlopen` -> fresh-attach `JNI_OnLoad`
+injection into Lethal Ape with its obfuscated IL2CPP runtime exports;
+v4.9.6 verified the same flow from the app's own private mount namespace
+with the bundled `me.sh` against another Unity IL2CPP app (see the v4.9.7
+and v4.9.6 notes above). If an injection still fails on a specific game,
+use **l Logs** / `sh /data/local/tmp/me/me.sh logs` to see the exact loader
+message.
 
 ## Rebuild
 
