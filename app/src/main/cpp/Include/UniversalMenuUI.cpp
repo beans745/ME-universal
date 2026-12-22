@@ -360,6 +360,7 @@ static Rect HomeRect() { return Rect{-564.f, -271.f, -442.f, -237.f}; }
 static Rect BackRect() { return Rect{-434.f, -271.f, -312.f, -237.f}; }
 static Rect NotifRect() { return Rect{-284.f, 283.f, 560.f, 321.f}; } // matches the sub-tab strip slot
 static Rect SearchRect() { return Rect{158.f, 346.f, 344.f, 378.f}; }
+static Rect HandheldRect() { return Rect{58.f, 345.f, 152.f, 379.f}; }
 static Rect DescRect() { return Rect{-284.f, -336.f, 560.f, -228.f}; }
 static Rect ScrollTrackRect() { return Rect{560.f, -160.f, 590.f, 288.f}; }
 static Rect SideInfoRect() { return Rect{-564.f, -374.f, -312.f, -283.f}; }
@@ -914,6 +915,7 @@ void Menu::CreateUI() {
         BuildUiImage(topBar, "IIUniTopBar", 138.f, 331.f, 856.f, 3.f);
         BuildUiImage(brandBg, "IIUniBrandBg", -262.f, 362.f, 46.f, 46.f);
         BuildUiImage(activeBg, "IIUniActiveBg", 412.f, 362.f, 116.f, 30.f);
+        BuildUiImage(handheldBg, "IIUniHandheldBg", 105.f, 362.f, 94.f, 34.f);
         BuildUiImage(searchBg, "IIUniSearchBg", 251.f, 362.f, 186.f, 32.f);
         Rect dr = DescRect();
         BuildUiImage(descBg, "IIUniDescBg", dr.cx(), dr.cy(), dr.w(), dr.h());
@@ -960,8 +962,9 @@ void Menu::CreateUI() {
     BuildUiText(catTitleT, "IIUniCatTitle", -452.f, 356.f, 200.f, 22.f, 14, 3, true);
     BuildUiText(brandT, "IIUniBrand", -262.f, 362.f, 44.f, 40.f, 22, 4, true);
     BuildUiText(headerT, "IIUniHeader", -102.f, 372.f, 260.f, 28.f, 24, 3, true);
-    BuildUiText(headerSubT, "IIUniHeaderSub", -42.f, 346.f, 380.f, 20.f, 14, 3, false);
+    BuildUiText(headerSubT, "IIUniHeaderSub", -98.f, 346.f, 268.f, 20.f, 12, 3, false);
     BuildUiText(activeT, "IIUniActive", 412.f, 362.f, 108.f, 26.f, 13, 4, true);
+    BuildUiText(handheldT, "IIUniHandheld", 105.f, 362.f, 86.f, 30.f, 10, 4, true);
     BuildUiText(searchT, "IIUniSearch", 251.f, 362.f, 174.f, 26.f, 13, 4, true);
     BuildUiText(pageT, "IIUniPage", 138.f, -196.f, 380.f, 36.f, 17, 4, true);
     BuildUiText(descTitleT, "IIUniDescTitle", 134.f, -250.f, 760.f, 22.f, 15, 3, true);
@@ -1024,6 +1027,8 @@ void Menu::CreateUI() {
             if (Text_set_resizeTextMaxSize.valid()) CallI<void>(Text_set_resizeTextMaxSize, t.text, mx);
         };
         bestFit(notifT, 11, 16);
+        bestFit(headerSubT, 8, 13);
+        bestFit(handheldT, 8, 12);
         bestFit(searchT, 9, 13);
         for (int i = 0; i < ITEM_SLOTS; i++) {
             bestFit(itemT[i], 12, 20);
@@ -1039,8 +1044,9 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.7.0");
+    SetUiTextString(headerSubT, "v4.8.0");
     SetUiTextString(activeT, "0 ACTIVE");
+    SetUiTextString(handheldT, "HANDHELD ON");
     SetUiTextString(searchT, "SEARCH");
     SetUiTextString(descTitleT, "WELCOME");
     SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
@@ -1113,6 +1119,7 @@ void Menu::DestroyUI() {
     for (auto& p : uiPressT) p = 0.f;
     for (auto& h : uiGrpHoverT) h = 0.f;
     for (auto& p : uiGrpPressT) p = 0.f;
+    ResetHandTouch();
     for (int g = 0; g < MAX_GROUPS; g++) { grpBg[g] = UiImage{}; grpAccent[g] = UiImage{}; grpT[g] = UiText{}; }
     panelBg = UiImage{};
     asciiBg = UiImage{};
@@ -1159,8 +1166,8 @@ void Menu::DestroyUI() {
         itemFill[i] = UiImage{}; itemThumb[i] = UiImage{};
         itemGlow[i] = UiImage{}; itemTrack[i] = UiImage{}; itemValBg[i] = UiImage{}; itemValT[i] = UiText{};
     }
-    brandBg = UiImage{}; activeBg = UiImage{}; descBg = UiImage{}; descAccent = UiImage{};
-    searchBg = UiImage{}; searchT = UiText{};
+    brandBg = UiImage{}; activeBg = UiImage{}; handheldBg = UiImage{}; descBg = UiImage{}; descAccent = UiImage{};
+    searchBg = UiImage{}; searchT = UiText{}; handheldT = UiText{};
     pageTrackBg = UiImage{}; pageThumbBg = UiImage{}; sideInfoBg = UiImage{}; sideRule = UiImage{};
     brandT = UiText{}; headerSubT = UiText{}; activeT = UiText{}; descTitleT = UiText{}; sideInfoT = UiText{};
     kbKeys.clear();
@@ -1229,6 +1236,8 @@ void Menu::RefreshLayout() {
     }
     SetGoActive(searchBg.go, true);
     SetGoActive(searchT.go, true);
+    SetGoActive(handheldBg.go, true);
+    SetGoActive(handheldT.go, true);
     for (int i = 0; i < ITEM_SLOTS; i++) {
         bool vis = page * ITEM_SLOTS + i < nMods;
         SetGoActive(itemGlow[i].go, vis);
@@ -1336,9 +1345,10 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.7.0";
+    sub += "v4.8.0";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
+    SetUiTextString(handheldT, uiAnchorMode >= 3 ? "HANDHELD ON" : "HANDHELD OFF");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");
     {
         std::string sl = "SEARCH";
@@ -1418,6 +1428,17 @@ void Menu::RefreshTexts() {
             if (m.type == ModType::Slider) dbody += "  (Click or drag along the bar to adjust.)";
             if (m.IsDropdown()) dbody += "  (Click the row to open the option list.)";
         }
+    } else if (hoverSlot == 207) {
+        dtitle = "OCULUS / HANDHELD MENU";
+        bool handOn = uiAnchorMode >= 3;
+        std::string holder = uiAnchorMode == 4 ? "right" : "left";
+        std::string presser = uiAnchorMode == 4 ? "left" : "right";
+        dbody = (handOn
+                    ? "Handheld touch mode is ON: the panel follows your " + holder +
+                      " hand and your " + presser +
+                      " hand presses buttons directly (no ray pointer). "
+                    : std::string("Handheld touch mode is OFF: the panel is world-locked and the right-hand pointer selects items. "))
+                + "Click to switch. In handheld mode, touch a row and hold to drag sliders; move your hand away to release.";
     } else if (hoverSlot == 206) {
         dtitle = searchActive ? "SEARCH  /  " + searchQuery : "SEARCH MODS";
         dbody = "Searches every category by name, description and options. Click to open the on-panel keyboard, type one or more words and press DONE. Home, Back or any category tab exits search.";
@@ -1441,8 +1462,10 @@ void Menu::RefreshTexts() {
         dbody = "Returns to the previous tab, sub-tab or page (up to 24 steps of history). Home also saves your spot so Back can return to it.";
     } else {
         dtitle = "ME universal  /  " + (cats.empty() ? std::string("MENU") : cats[catIndex].name);
-        dbody = "Point at a category, mod or button to see what it does. Trigger selects and drags sliders. "
-                "R-Stick scrolls pages, L-Stick switches tabs, B closes.";
+        dbody = (uiAnchorMode >= 3
+                    ? "Touch a category, mod or button with your free hand to select it. Hold on a slider and move your hand to drag. "
+                    : "Point at a category, mod or button to see what it does. Trigger selects and drags sliders. ")
+                + std::string("R-Stick scrolls pages, L-Stick switches tabs, B closes.");
     }
     SetUiTextString(descTitleT, descOn ? dtitle : std::string());
     SetUiTextString(descT, descOn ? dbody : std::string());
@@ -1455,11 +1478,17 @@ void Menu::RefreshTexts() {
     // Sidebar info card doubles as a tips card or a live status summary.
     if (showHints) {
         SetUiTextString(sideInfoT,
-                        "CONTROLS\n"
-                        "Trigger   Select / drag\n"
-                        "R-Stick   Page up / down\n"
-                        "L-Stick   Previous / next tab\n"
-                        "B         Close menu");
+                        uiAnchorMode >= 3
+                        ? "CONTROLS\n"
+                          "Touch     Select / drag\n"
+                          "R-Stick   Page up / down\n"
+                          "L-Stick   Previous / next tab\n"
+                          "B         Close menu"
+                        : "CONTROLS\n"
+                          "Trigger   Select / drag\n"
+                          "R-Stick   Page up / down\n"
+                          "L-Stick   Previous / next tab\n"
+                          "B         Close menu");
     } else {
         SetUiTextString(sideInfoT,
                         "STATUS\n"
@@ -2129,17 +2158,26 @@ void Menu::RefreshColors(bool force) {
         return c;
     };
     int bPrev = MAX_CATS + ITEM_SLOTS, bNext = bPrev + 1, bClose = bPrev + 2;
-    int bHome = bPrev + 3, bBack = bPrev + 4;
+    int bHome = bPrev + 3, bBack = bPrev + 4, bHandheld = bPrev + 5;
+    bool handheldOn = uiAnchorMode >= 3;
     SetUiImageColor(prevBg, btnColor(bPrev, kColBtn, kColBtnHover), force);
     SetUiImageColor(nextBg, btnColor(bNext, kColBtn, kColBtnHover), force);
     SetUiImageColor(closeBg, btnColor(bClose, kColDanger, kColDangerHover), force);
     SetUiImageColor(homeBg, btnColor(bHome, kColBtn, kColBtnHover), force);
     SetUiImageColor(backBg, btnColor(bBack, kColBtn, kColBtnHover), force);
+    {
+        Color hc = btnColor(bHandheld, handheldOn ? kColOn : kColBtn,
+                            handheldOn ? kColOnHover : kColBtnHover);
+        if (handheldOn) hc = ColLerp(hc, Color(0.10f, 0.62f, 0.34f, 1.f), 0.42f);
+        SetUiImageColor(handheldBg, hc, force);
+    }
     SetUiTextColor(prevT, Color(kColText.r, kColText.g, kColText.b, op), force);
     SetUiTextColor(nextT, Color(kColText.r, kColText.g, kColText.b, op), force);
     SetUiTextColor(closeT, Color(1, 1, 1, op), force);
     SetUiTextColor(homeT, Color(kColText.r, kColText.g, kColText.b, op), force);
     SetUiTextColor(backT, Color(kColText.r, kColText.g, kColText.b, op), force);
+    SetUiTextColor(handheldT, handheldOn ? Color(0.84f, 1.f, 0.90f, op)
+                                        : Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.94f * op), force);
     SetUiTextColor(pageT, Color(kColText.r, kColText.g, kColText.b, 0.86f * op), force);
     SetUiTextColor(footerT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.72f * op), force);
 
@@ -2209,6 +2247,7 @@ int Menu::HitTestUI(float px, float py) const {
     }
     for (int i = 0; i < nCats; i++)
         if (CatRect(i).contains(px, py)) return i;
+    if (HandheldRect().contains(px, py)) return 207;
     if (SearchRect().contains(px, py)) return 206;
     if (PrevRect().contains(px, py)) return 200;
     if (NextRect().contains(px, py)) return 201;
@@ -2458,6 +2497,13 @@ void Menu::HandleSlotClick(int slot) {
         OpenSearchKeyboard();
         return;
     }
+    if (slot == 207) {
+        bool on = uiAnchorMode >= 3;
+        SetUiAnchor(on ? 0 : 3);
+        PlayUiSound(on ? SFX_OFF : SFX_ON);
+        Notify(on ? "Handheld menu: OFF (world lock)" : "Handheld menu: ON (left hand, touch)", 2.f);
+        return;
+    }
     if (slot == 399) {
         CloseDropdown(true);
         return;
@@ -2548,6 +2594,51 @@ bool Menu::MenuPointerLocal(Vector3& outPx, bool& inside) {
     Vector3 p = lo + ld * t;
     outPx = p;
     inside = std::fabs(p.x) <= PANEL_W * 0.5f && std::fabs(p.y) <= PANEL_H * 0.5f;
+    return true;
+}
+
+void Menu::ResetHandTouch() {
+    uiTouchHand = nullptr;
+    uiTouchNextScan = 0.f;
+    uiTouchNextAt = 0.f;
+    uiTouchDown = false;
+    uiTouchEdge = false;
+}
+
+// The handheld panel follows one hand; the other hand presses its front face.
+// Local panel coordinates use the same pixel space as the UGUI elements, so the
+// free hand's position can drive HitTestUI directly without a ray or pointer.
+bool Menu::HandTouchLocal(Vector3& outPx, bool& inside) {
+    inside = false;
+    uiTouchEdge = false;
+    if (!uiRootTr || !IsAlive(uiRootTr) || uiAnchorMode < 3) return false;
+    if (!uiTouchHand || !IsAlive(uiTouchHand) || realNow >= uiTouchNextScan) {
+        uiTouchNextScan = realNow + 0.4f;
+        bool rightAnchor = uiAnchorMode == 4;
+        uiTouchHand = FindHandTransform(!rightAnchor);
+    }
+    if (!uiTouchHand || !IsAlive(uiTouchHand)) return false;
+
+    Vector3 lp = InverseTransformPoint(uiRootTr, GetPosition(uiTouchHand));
+    outPx = lp;
+    float scale = uiRootScaleApplied > 1e-7f ? uiRootScaleApplied
+                  : (uiBaseScale > 1e-7f ? uiBaseScale : BASE_SCALE);
+    float zM = lp.z * scale; // negative = viewer/front side of the panel
+    bool inBounds = std::fabs(lp.x) <= PANEL_W * 0.5f + 12.f &&
+                    std::fabs(lp.y) <= PANEL_H * 0.5f + 12.f;
+    // Hover only while the hand is close to the front face; this keeps a hand
+    // resting near the panel from highlighting controls from far away or behind.
+    inside = inBounds && zM < 0.025f && zM > -0.18f;
+
+    // Hysteresis prevents a single touch from chattering into several clicks:
+    // press when the hand centre reaches ~5 cm of the front face (roughly one
+    // hand radius), release after pulling ~8.5 cm away.
+    float nearZ = uiTouchDown ? -0.085f : -0.050f;
+    bool down = inBounds && zM > nearZ && zM < 0.025f;
+    if (down && !uiTouchDown && realNow < uiTouchNextAt) down = false;
+    uiTouchEdge = down && !uiTouchDown;
+    if (uiTouchDown && !down) uiTouchNextAt = realNow + 0.08f;
+    uiTouchDown = down;
     return true;
 }
 
@@ -2727,6 +2818,7 @@ void Menu::ApplyUiStyle(int idx) {
     slice(notifBg);
     slice(brandBg);
     slice(activeBg);
+    slice(handheldBg);
     slice(searchBg);
     slice(descBg);
     slice(sideInfoBg);
@@ -3219,6 +3311,7 @@ int Menu::AnimIndexForSlot(int slot) const {
     if (slot == 202) return MAX_CATS + ITEM_SLOTS + 2;
     if (slot == 204) return MAX_CATS + ITEM_SLOTS + 3;
     if (slot == 205) return MAX_CATS + ITEM_SLOTS + 4;
+    if (slot == 207) return MAX_CATS + ITEM_SLOTS + 5;
     return -1;
 }
 
@@ -3239,9 +3332,11 @@ void Menu::ResetAnimatedPositions() {
     PositionUiImage(brandBg, -262.f, 362.f, 46.f, 46.f);
     PositionUiText(brandT, -262.f, 362.f, 44.f, 40.f);
     PositionUiText(headerT, -102.f, 372.f, 260.f, 28.f);
-    PositionUiText(headerSubT, -42.f, 346.f, 380.f, 20.f);
+    PositionUiText(headerSubT, -98.f, 346.f, 268.f, 20.f);
     PositionUiImage(activeBg, 412.f, 362.f, 116.f, 30.f);
     PositionUiText(activeT, 412.f, 362.f, 108.f, 26.f);
+    PositionUiImage(handheldBg, 105.f, 362.f, 94.f, 34.f);
+    PositionUiText(handheldT, 105.f, 362.f, 86.f, 30.f);
     PositionUiImage(searchBg, 251.f, 362.f, 186.f, 32.f);
     PositionUiText(searchT, 251.f, 362.f, 174.f, 26.f);
     PositionUiImage(closeBg, 530.f, 362.f, 76.f, 34.f);
@@ -3251,9 +3346,9 @@ void Menu::ResetAnimatedPositions() {
     Rect sir = SideInfoRect();
     PositionUiImage(sideInfoBg, sir.cx(), sir.cy(), sir.w(), sir.h());
     PositionUiText(sideInfoT, -438.f, -328.5f, 226.f, 86.f);
-    scale1(brandBg); scale1(activeBg); scale1(closeBg);
+    scale1(brandBg); scale1(activeBg); scale1(handheldBg); scale1(closeBg);
     scale1(searchBg); scale1(searchT);
-    scale1(brandT); scale1(activeT); scale1(closeT);
+    scale1(brandT); scale1(activeT); scale1(handheldT); scale1(closeT);
 
     // ---- category rail
     for (int i = 0; i < nCats; i++) {
@@ -3463,9 +3558,10 @@ void Menu::AnimateUI(float rd) {
         if (std::fabs(target - uiHoverT[ai]) < 0.002f) uiHoverT[ai] = target;
     }
     int bBase = MAX_CATS + ITEM_SLOTS;
-    for (int b = 0; b < 5; b++) {
+    static const int kBottomSlots[6] = {200, 201, 202, 204, 205, 207};
+    for (int b = 0; b < 6; b++) {
         int ai = bBase + b;
-        int slot = b < 3 ? 200 + b : 204 + (b - 3);
+        int slot = kBottomSlots[b];
         float target = (hoverSlot == slot) ? 1.f : 0.f;
         uiHoverT[ai] += (target - uiHoverT[ai]) * kH;
         if (std::fabs(target - uiHoverT[ai]) < 0.002f) uiHoverT[ai] = target;
@@ -3611,13 +3707,13 @@ void Menu::AnimateUI(float rd) {
 
         // ---- bottom buttons: hover lift, press sink, page bounce
         {
-            Rect br[5] = {PrevRect(), NextRect(), CloseRect(), HomeRect(), BackRect()};
-            UiImage* bi[5] = {&prevBg, &nextBg, &closeBg, &homeBg, &backBg};
-            UiText* bt[5] = {&prevT, &nextT, &closeT, &homeT, &backT};
-            float bh[5] = {38.f, 38.f, 32.f, 32.f, 32.f};
-            float bpad[5] = {8.f, 8.f, 4.f, 6.f, 6.f};
+            Rect br[6] = {PrevRect(), NextRect(), CloseRect(), HomeRect(), BackRect(), HandheldRect()};
+            UiImage* bi[6] = {&prevBg, &nextBg, &closeBg, &homeBg, &backBg, &handheldBg};
+            UiText* bt[6] = {&prevT, &nextT, &closeT, &homeT, &backT, &handheldT};
+            float bh[6] = {38.f, 38.f, 32.f, 32.f, 32.f, 30.f};
+            float bpad[6] = {8.f, 8.f, 4.f, 6.f, 6.f, 8.f};
             float bounce = uiPageBounce > 0.f ? std::sin(uiPageBounce * 3.14159265f) * 9.f : 0.f;
-            for (int b = 0; b < 5; b++) {
+            for (int b = 0; b < 6; b++) {
                 int ai = bBase + b;
                 float h = uiHoverT[ai], p = uiPressT[ai];
                 float sc = 1.f + h * 0.05f - p * 0.085f;
@@ -3771,6 +3867,8 @@ void Menu::HideNormalContentForKeyboard() {
     SetGoActive(pageThumbBg.go, false);
     SetGoActive(searchBg.go, false);
     SetGoActive(searchT.go, false);
+    SetGoActive(handheldBg.go, false);
+    SetGoActive(handheldT.go, false);
     for (int g = 0; g < MAX_GROUPS; g++) {
         SetGoActive(grpBg[g].go, false);
         SetGoActive(grpAccent[g].go, false);
@@ -3844,9 +3942,14 @@ void Menu::RefreshKeyboard(float rd) {
 
     std::string typed = searchTyping ? searchDraft : SB::TypedTtsText();
     std::string pv;
+    bool touchMode = input.xrActive && uiAnchorMode >= 3;
     if (typed.empty()) {
-        pv = searchTyping ? "Search mods: point at keys and pull Trigger to type..."
-                          : "Robot Voice Text: point at keys and pull Trigger to type...";
+        if (touchMode)
+            pv = searchTyping ? "Search mods: touch keys with your free hand to type..."
+                              : "Robot Voice Text: touch keys with your free hand to type...";
+        else
+            pv = searchTyping ? "Search mods: point at keys and pull Trigger to type..."
+                              : "Robot Voice Text: point at keys and pull Trigger to type...";
     } else {
         std::string shown = typed;
         if (shown.size() > 72) shown = "..." + shown.substr(shown.size() - 68);
@@ -3856,12 +3959,12 @@ void Menu::RefreshKeyboard(float rd) {
     char hint[256];
     if (searchTyping) {
         snprintf(hint, sizeof(hint),
-                 "Search Mods  |  %zu / 40 chars  |  Trigger types  |  DONE searches  |  CANCEL restores",
-                 typed.size());
+                 "Search Mods  |  %zu / 40 chars  |  %s types  |  DONE searches  |  CANCEL restores",
+                 typed.size(), touchMode ? "Touch" : "Trigger");
     } else {
         snprintf(hint, sizeof(hint),
-                 "Robot Voice  |  %zu / %d chars  |  Trigger types  |  DONE saves  |  CANCEL restores",
-                 typed.size(), SB::TtsMaxChars());
+                 "Robot Voice  |  %zu / %d chars  |  %s types  |  DONE saves  |  CANCEL restores",
+                 typed.size(), SB::TtsMaxChars(), touchMode ? "Touch" : "Trigger");
     }
     SetUiTextString(kbHintT, hint);
 
@@ -3918,18 +4021,30 @@ void Menu::HandleKeyboardPointer() {
     kbHover = -1;
     bool inside = false;
     bool hitPlane = false;
+    bool touchValid = false;
     Vector3 px{};
-    if (input.hasRay && uiRootTr) {
-        hitPlane = MenuPointerLocal(px, inside);
-        if (inside) kbHover = HitTestKeyboard(px.x, px.y);
+    if (input.xrActive && uiAnchorMode >= 3) {
+        touchValid = HandTouchLocal(px, inside);
+        if (touchValid) {
+            hitPlane = true;
+            input.clickEdge = uiTouchEdge;
+            input.clickHeld = uiTouchDown;
+        }
     }
+    if (!touchValid && input.hasRay && uiRootTr) {
+        hitPlane = MenuPointerLocal(px, inside);
+    }
+    if (inside) kbHover = HitTestKeyboard(px.x, px.y);
     Vector3 dotPos{};
     Color dotCol = Color(1.f, 0.72f, 0.42f, 1.f);
-    if (hitPlane) {
+    if (hitPlane && !touchValid) {
         dotPos = TransformPoint(uiRootTr, Vector3(px.x, px.y, kPointerPlaneZ));
         if (inside) dotCol = kbHover >= 0 ? Accent(1.f) : Color(0.72f, 0.80f, 0.96f, 1.f);
     }
-    if (input.xrActive) {
+    if (touchValid) {
+        UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+    } else if (input.xrActive) {
         if (hitPlane) {
             UpdatePointerDot(dotPos, true, dotCol);
             UpdatePointerLine(input.ray.origin, dotPos, true, dotCol);
@@ -4013,6 +4128,7 @@ void Menu::HandleMenuPointer() {
     if (!open || !uiRoot) {
         UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
         UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        ResetHandTouch();
         dragSliderSlot = -1;
         return;
     }
@@ -4105,28 +4221,40 @@ void Menu::HandleMenuPointer() {
 
     bool inside = false;
     bool hitPlane = false;
+    bool touchValid = false;
     Vector3 px{};
     Vector3 dotPos{};
     Color dotCol = Color(1.f, 0.55f, 0.3f, 1.f);
-    if (input.hasRay && uiRootTr) {
-        hitPlane = MenuPointerLocal(px, inside);
-        if (inside) {
-            int newHover = HitTestUI(px.x, px.y);
-            if (newHover != hoverSlot) {
-                hoverSlot = newHover;
-                uiDirtyText = true;
-                uiNextColorRefresh = 0.f; // hover changes refresh colours immediately
-            }
-        }
-        if (ddOpenSlot >= 0) {
-            ddHoverOpt = (inside && hoverSlot >= 400 && hoverSlot < 400 + DD_SLOTS) ? ddScroll + (hoverSlot - 400) : -1;
-        }
-        if (hitPlane) {
-            dotPos = TransformPoint(uiRootTr, Vector3(px.x, px.y, kPointerPlaneZ));
-            if (inside) dotCol = Accent(1.f);
+    if (input.xrActive && uiAnchorMode >= 3) {
+        touchValid = HandTouchLocal(px, inside);
+        if (touchValid) {
+            hitPlane = true;
+            input.clickEdge = uiTouchEdge;
+            input.clickHeld = uiTouchDown;
         }
     }
-    if (input.xrActive) {
+    if (!touchValid && input.hasRay && uiRootTr) {
+        hitPlane = MenuPointerLocal(px, inside);
+    }
+    if (inside) {
+        int newHover = HitTestUI(px.x, px.y);
+        if (newHover != hoverSlot) {
+            hoverSlot = newHover;
+            uiDirtyText = true;
+            uiNextColorRefresh = 0.f; // hover changes refresh colours immediately
+        }
+    }
+    if (ddOpenSlot >= 0) {
+        ddHoverOpt = (inside && hoverSlot >= 400 && hoverSlot < 400 + DD_SLOTS) ? ddScroll + (hoverSlot - 400) : -1;
+    }
+    if (hitPlane && !touchValid) {
+        dotPos = TransformPoint(uiRootTr, Vector3(px.x, px.y, kPointerPlaneZ));
+        if (inside) dotCol = Accent(1.f);
+    }
+    if (touchValid) {
+        UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+    } else if (input.xrActive) {
         if (hitPlane) {
             UpdatePointerDot(dotPos, true, dotCol);
             UpdatePointerLine(input.ray.origin, dotPos, true, dotCol);

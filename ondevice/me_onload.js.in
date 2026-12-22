@@ -1,7 +1,7 @@
 (function () {
   // Stage 2: fresh injector attach calls JNI_OnLoad with the existing JavaVM.
   var API_LEVEL = @API_LEVEL@;
-  // 0 = normal world lock, 3/4 = handheld left/right (injector toggle).
+  // 0 = normal world lock; 3 = handheld left touch (default); 4 = handheld right.
   var ANCHOR_MODE = @ANCHOR_MODE@;
 
   // See me_dlopen.js.in: fix the agent's cached Android API level before any

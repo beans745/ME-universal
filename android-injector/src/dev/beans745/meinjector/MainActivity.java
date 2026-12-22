@@ -36,7 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * ME Universal Menu v4.7.0 - on-device root wrapper.
+ * ME Universal Menu v4.8.0 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled
@@ -110,7 +110,7 @@ public class MainActivity extends Activity {
     private Button startButton;
     private Button handheldButton;
 
-    private boolean handheldMenuOn = false;
+    private boolean handheldMenuOn = true;
 
     private Process rootProc;
     private Writer rootWriter;
@@ -128,7 +128,7 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(COLOR_BG);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        handheldMenuOn = prefs.getBoolean(PREF_HANDHELD, false);
+        handheldMenuOn = prefs.getBoolean(PREF_HANDHELD, true);
         setContentView(buildUi());
         showIntro();
         setUiState(UiState.NOT_STARTED);
@@ -210,7 +210,7 @@ public class MainActivity extends Activity {
 
         TextView info = new TextView(this);
         info.setText("Press START and approve the superuser prompt on your headset. "
-                + "Optional: toggle Handheld menu to start the in-game menu in your left hand. "
+                + "Handheld menu is ON by default (left-hand touch panel); tap the toggle below to start world-locked instead. "
                 + "Then open / launch your Unity IL2CPP game and inject. "
                 + "OFFLINE / PRIVATE LOBBIES ONLY — TDiB is blocked; Pavlov/UE is not supported.");
         info.setTextColor(COLOR_MUTED);
@@ -418,8 +418,8 @@ public class MainActivity extends Activity {
             return;
         }
         handheldButton.setText(handheldMenuOn
-                ? "Handheld menu: ON  (left hand — tap to turn OFF)"
-                : "Handheld menu: OFF  (tap to turn ON — left hand)");
+                ? "Handheld menu: ON  (left hand touch — tap to turn OFF)"
+                : "Handheld menu: OFF  (tap to turn ON — left hand touch)");
         handheldButton.setTextColor(textStateList(handheldMenuOn ? COLOR_GREEN_TEXT : COLOR_TEXT));
         handheldButton.setBackground(buttonBackground(
                 handheldMenuOn ? COLOR_GREEN : COLOR_PANEL_2,

@@ -176,7 +176,7 @@ def print_logo(subtitle=""):
     palette = ["51", "45", "39", "33", "99", "141", "213"]
     for i, line in enumerate(lines):
         print(_paint(line, "1;38;5;%s" % palette[i % len(palette)]))
-    tag = "ME UNIVERSAL MENU  v4.7.0  \u00b7  Stealth Frida %s" % FRIDA_VERSION
+    tag = "ME UNIVERSAL MENU  v4.8.0  \u00b7  Stealth Frida %s" % FRIDA_VERSION
     if subtitle:
         tag += "  \u00b7  " + subtitle
     if not _UNICODE:
@@ -584,7 +584,9 @@ GAMES = {
 }
 ORDER = ["fg", "gt", "ac", "tdib", "dumb"]
 SERIAL = None
-HANDHELD_MENU = os.environ.get("ME_HANDHELD", "").strip().lower() in ("1", "true", "yes", "on")
+_handheld_env = os.environ.get("ME_HANDHELD", "").strip().lower()
+# v4.8: handheld left-hand touch menu is the default; explicit 0/false/off opts out.
+HANDHELD_MENU = _handheld_env not in ("0", "false", "no", "off")
 
 # Loading the menu with Module.load() crashes Unity IL2CPP targets because the
 # loader runs on the injected agent's JS thread (/memfd:libart-jit-64.so).  The
@@ -2296,7 +2298,7 @@ def print_usage():
         print("  " + clr(cmd.ljust(20), "accent") + clr(desc, "white"))
     print()
     _info("Run with no arguments for the interactive menu.")
-    _info("In the interactive menu press 'h' to toggle Handheld menu, or set ME_HANDHELD=1.")
+    _info("In the interactive menu press 'h' to toggle Handheld menu (ON by default), or set ME_HANDHELD=0 to disable.")
     _info("The stealth inject engine is unpacked once into the user cache on first use.")
     _info("Injection uses short-lived on-device attaches only: no Frida server, port or ADB forward.")
 
@@ -2311,7 +2313,7 @@ def main():
         return 0
     if first in ("version", "--version", "-v"):
         print_logo()
-        print("  ME universal injector " + clr("v4.7.0", "white") + "  " + clr("\u00b7", "gray") +
+        print("  ME universal injector " + clr("v4.8.0", "white") + "  " + clr("\u00b7", "gray") +
               "  stealth Frida " + clr(FRIDA_VERSION, "green"))
         return 0
     if first in ("check", "--check", "check-frida"):

@@ -126,6 +126,48 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.8.0 "Handheld touch menu ON by default + top-bar button"
+-------------------------------------------------------------------------
+  - Handheld Gorilla Tag-style menu is now the default and is touch-driven:
+      * The library starts in handheld left-hand mode (mode 3). A dedicated
+        top-bar button between the title and Search shows "HANDHELD ON" or
+        "HANDHELD OFF" and switches live between handheld left hand (3) and
+        world lock (0), acting as the in-game Oculus/VR menu button.
+      * In handheld mode the panel follows the holding hand, stays angled
+        toward the face, and is scaled to 50% of the floating panel (smaller
+        tablet feel) while keeping the existing UI theme and layout.
+      * The free hand presses the panel directly: hand position is mapped
+        into panel-local coordinates and drives hover, press, click and
+        slider/scrollbar drag with press/release hysteresis. The ray pointer
+        dot, pointer line and trigger clicks are hidden/suppressed while a
+        free-hand transform is available; if no hand transform is found the
+        old ray pointer remains as a fallback. The in-panel keyboard accepts
+        the same touch path. Pointer behavior outside handheld mode (world
+        lock, desktop and keyboard navigation) is unchanged.
+      * Main > "Handheld Menu (Left Hand)", Settings > "Menu Position",
+        Reset All Mods and Reset UI Settings now restore handheld ON (mode 3)
+        as the default; Handheld Right, On Left/Right Hand and World Lock
+        remain available.
+      * Fresh injector preferences default to handheld ON in ME-Injector,
+        me.sh (missing/invalid .anchor_mode -> 3, saved values including 0
+        preserved, ME_HANDHELD=0 opt-out, ME_HANDHELD=1 / ME_ANCHOR_MODE
+        overrides) and desktop tools/universal_injector.py (ME_HANDHELD=0
+        disables the default). Saved explicit OFF choices are preserved.
+  - Bundle/versions updated to v4.8.0:
+      * ME-Injector.apk v4.8.0 (versionCode 480), payload bundle
+        51b838d312cd90741bad2276d14d65c2 (40044250 bytes),
+        libIIUniversalMenu.so md5 d2566e6bc69c75a42066560b5ade2f10
+        (14156616 bytes), ME-Injector.apk md5
+        11d920b8e98fc9ce1ad483da0bd52d7b (40083809 bytes).
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Build/static verification only for this update: library and APK
+    rebuilt, shell/Python/JS syntax checks, ELF64 arm64 export/string
+    checks, bundle/APK hashes checked; no headset injection or VR play
+    test was performed.
+  - Preserved: UI themes/styles/web GUI, two-stage stealth injection, TDiB
+    block, hidden sensorhub/45129 untouched, dev.vrfrida untouched.
+
 ME universal v4.7.0 "Handheld menu toggle in the injectors"
 -----------------------------------------------------------
   - Injector handheld menu toggle (in addition to the in-game toggle):
@@ -766,7 +808,7 @@ What is in this folder
                            installed on the headset and NOT needed for
                            injection. For the standalone on-device root
                            injector use android-injector\ME-Injector.apk
-                           (v4.7.0, bundles the same payload as me-device.zip).
+                           (v4.8.0, bundles the same payload as me-device.zip).
   android-injector\        Standalone root-wrapper APK project + signed
                            ME-Injector.apk (root/su required, no PC needed).
   ondevice\                On-device arm64 stealth bundle (me-device.zip,

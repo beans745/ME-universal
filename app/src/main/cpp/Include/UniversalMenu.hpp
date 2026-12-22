@@ -207,7 +207,7 @@ public:
     static constexpr int MAX_CATS = 13;
     static constexpr int MAX_GROUPS = 10;
     static constexpr int ITEM_SLOTS = 8;
-    static constexpr int ANIM_SLOTS = MAX_CATS + ITEM_SLOTS + 5; // rail + rows + prev/next/close/home/back
+    static constexpr int ANIM_SLOTS = MAX_CATS + ITEM_SLOTS + 6; // rail + rows + prev/next/close/home/back/handheld
     static constexpr float PANEL_W = 1180.f, PANEL_H = 800.f;
     static constexpr float BASE_SCALE = 0.00082f;
 
@@ -257,6 +257,8 @@ public:
     UiText grpT[MAX_GROUPS];
     UiText prevT, nextT, closeT;
     UiImage prevBg, nextBg, closeBg;
+    UiImage handheldBg;
+    UiText handheldT;
     bool uiDirtyLayout = true, uiDirtyText = true;
     int hoverSlot = -1, lastHoverSlot = -2;
     // ---- animated ASCII galaxy background (Galaxy style)
@@ -278,9 +280,15 @@ public:
     // ---- theme / animation
     int themeIdx = 0;
     int uiStyleIdx = 0;
-    int uiAnchorMode = 0; // 0 World, 1 Left Hand, 2 Right Hand, 3 Handheld Left, 4 Handheld Right
+    int uiAnchorMode = 3; // 0 World, 1 Left Hand, 2 Right Hand, 3 Handheld Left, 4 Handheld Right
     void* uiAnchorHand = nullptr;
     float uiAnchorNextScan = 0.f;
+    // Handheld touch input: the free hand presses the floating panel directly.
+    void* uiTouchHand = nullptr;
+    float uiTouchNextScan = 0.f;
+    float uiTouchNextAt = 0.f;
+    bool uiTouchDown = false;
+    bool uiTouchEdge = false;
     bool reduceMotion = false;
     float animSpeed = 1.f;
     float uiOpacity = 1.f;
@@ -1358,6 +1366,8 @@ public:
     void ScrubPageFromY(float py, bool finish = false);
     void HandleMenuPointer();
     bool MenuPointerLocal(Vector3& outPx, bool& inside);
+    bool HandTouchLocal(Vector3& outPx, bool& inside);
+    void ResetHandTouch();
     int HitTestUI(float px, float py) const;
     void EnsurePointerDot();
     void UpdatePointerDot(Vector3 worldPos, bool visible, Color c);

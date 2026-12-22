@@ -1,4 +1,4 @@
-ME Universal Menu v4.7.0 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.8.0 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.7.0
-                         (md5 cc167892954cb69eb2d07a18e2c32bb6,
-                         14150456 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.8.0
+                         (md5 d2566e6bc69c75a42066560b5ade2f10,
+                         14156616 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
@@ -37,13 +37,23 @@ Updating the payload:
   - `sh me.sh status` shows the active menu version.
 
 Handheld menu toggle (injector + in-game):
-  - Injectors: press `h` in this injector menu (or run
+  - Default: handheld left-hand touch mode (mode 3) is ON when no saved
+    preference exists. Press `h` in this injector menu (or run
     `sh me.sh handheld [on|off|left|right]`), or use the Handheld menu
-    toggle in ME-Injector.apk. The setting is saved in `.anchor_mode` and
-    the next fresh injection starts the menu on your left hand.
-  - In-game: Main > "Handheld Menu (Left Hand)" toggles the classic
-    GT-style held panel; Settings > "Menu Position" also offers Handheld
-    (Right Hand), On Left/Right Hand and World Lock.
+    toggle in ME-Injector.apk. The setting is saved in `.anchor_mode`
+    and a saved value (including 0 = world lock) is preserved. Missing
+    or invalid `.anchor_mode` defaults to 3; `ME_HANDHELD=1` forces 3,
+    `ME_HANDHELD=0` opts out, and `ME_ANCHOR_MODE=0..4` overrides.
+  - In-game: the top-bar HANDHELD ON/OFF button switches handheld touch
+    mode (mode 3) and world lock (mode 0) live. Main > "Handheld Menu
+    (Left Hand)" and Settings > "Menu Position" expose the same setting
+    plus Handheld (Right Hand), On Left/Right Hand and World Lock.
+  - Handheld touch: the panel follows the holding hand at 50% of the
+    floating panel scale and is pressed directly with the free hand
+    (no ray pointer, dot or line). Touch a row to select; hold and move
+    along a slider to drag. The in-panel keyboard also accepts touch.
+    If no free-hand transform can be found, the old ray pointer remains
+    as a fallback.
 
 The two-stage load matches the desktop injector: stage 1 calls
 dlopen(RTLD_NOW) in a short-lived attach and detaches; after a pause,

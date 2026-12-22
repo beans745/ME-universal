@@ -1,16 +1,16 @@
 #!/system/bin/sh
-# ME Universal Menu v4.7.0 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.8.0 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.7.0"
+VERSION="4.8.0"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="cc167892954cb69eb2d07a18e2c32bb6"
+LIB_MD5="d2566e6bc69c75a42066560b5ade2f10"
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14150456
+LIB_SIZE=14156616
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -21,7 +21,7 @@ SELF="$SCRIPT_DIR/$(basename -- "$0")"
 ZIP="$DIR/me-device.zip"
 LOG="$DIR/last_inject.log"
 ANCHOR_FILE="$DIR/.anchor_mode"
-ANCHOR_MODE=0
+ANCHOR_MODE=3
 ORIG_ARG="${1:-}"
 SELF_START_MD5="$(md5sum "$SELF" 2>/dev/null | awk '{print $1}')"
 SCRIPT_UPDATED=0
@@ -47,22 +47,25 @@ warn() { printf '[me] %s\n' "$*" >&2; }
 die() { printf '[me] ERROR: %s\n' "$*" >&2; exit 1; }
 
 load_anchor_mode() {
-  # ME_HANDHELD=1 (legacy shortcut) or ME_ANCHOR_MODE=0..4 override the file.
+  # Default is handheld left-hand touch mode (3). ME_HANDHELD=1 forces it on,
+  # ME_HANDHELD=0 opts out, ME_ANCHOR_MODE=0..4 overrides, and a saved valid
+  # .anchor_mode (including 0) is preserved across launches.
   if [ "${ME_HANDHELD:-0}" = "1" ]; then ANCHOR_MODE=3; return 0; fi
   if [ -n "${ME_ANCHOR_MODE:-}" ]; then
     case "$ME_ANCHOR_MODE" in
       0|1|2|3|4) ANCHOR_MODE="$ME_ANCHOR_MODE" ;;
-      *) ANCHOR_MODE=0 ;;
+      *) ANCHOR_MODE=3 ;;
     esac
     return 0
   fi
-  _am="0"
+  if [ "${ME_HANDHELD:-}" = "0" ]; then ANCHOR_MODE=0; return 0; fi
+  _am="3"
   if [ -f "$ANCHOR_FILE" ]; then
     _am="$(cat "$ANCHOR_FILE" 2>/dev/null | tr -d ' \r\n')"
   fi
   case "$_am" in
     0|1|2|3|4) ANCHOR_MODE="$_am" ;;
-    *) ANCHOR_MODE=0 ;;
+    *) ANCHOR_MODE=3 ;;
   esac
 }
 

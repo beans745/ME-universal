@@ -254,9 +254,9 @@ void Menu::BuildMods() {
     });
     AddMod(0, "handheldmenu", "Handheld Menu (Left Hand)", ModType::Toggle, [this](bool on) {
         SetUiAnchor(on ? 3 : 0);
-        Notify(on ? "Handheld menu: left hand" : "Menu position: world lock", 1.6f);
+        Notify(on ? "Handheld menu: left hand (touch)" : "Menu position: world lock", 1.6f);
     }, nullptr, nullptr, {}, false, nullptr,
-        "Classic Gorilla Tag handheld menu: the panel follows your left hand and stays angled toward your face so the right-hand pointer can click it. Turn off to return to the normal world-locked menu. Settings > Menu Position also offers Handheld Right Hand and the older On Left/Right Hand modes.");
+        "Gorilla Tag-style handheld menu, ON by default: the panel follows your left hand, stays angled toward your face and is pressed directly with your right hand (no ray pointer). Touch a row to select it and hold to drag sliders. Turn off for the normal world-locked pointer menu. Settings > Menu Position also offers Handheld Right Hand and the older On Left/Right Hand modes.");
     AddMod(0, "resetall", "Reset All Mods", ModType::Action, nullptr, [this]() {
         ResetAllMods();
     });
@@ -461,6 +461,8 @@ void Menu::BuildMods() {
     if (auto* m = FindMod("haptics")) m->enabled = true;
     if (auto* m = FindMod("showfps")) m->enabled = true;
     if (auto* m = FindMod("notifs")) m->enabled = true;
+    if (auto* m = FindMod("handheldmenu")) m->enabled = true;
+    if (auto* m = FindMod("uianchor")) m->cycleIndex = 3;
     if (auto* m = FindMod("scale")) m->cycleIndex = menuScaleIdx;
     if (auto* m = FindMod("dist")) m->cycleIndex = menuDistIdx;
 
@@ -511,7 +513,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.7.0  |  " + std::to_string(n) + " mods  |  Handheld menu + injector toggle + stealth + search  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.8.0  |  " + std::to_string(n) + " mods  |  Handheld touch default + Oculus button + stealth  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
@@ -1456,7 +1458,7 @@ void Menu::BuildExtraMods() {
     })) m->enabled = true; // default ON (Galaxy style)
     AddMod(8, "resetui", "Reset UI Settings", ModType::Action, nullptr, [this]() {
         menuScaleIdx = 2; menuDistIdx = 2; themeIdx = 0; uiOpacity = 1.f; animSpeed = 1.f; reduceMotion = false;
-        uiStyleIdx = 0; uiAnchorMode = 0; uiAnchorHand = nullptr;
+        uiStyleIdx = 0; uiAnchorMode = 3; uiAnchorHand = nullptr; ResetHandTouch();
         asciiBgOn = true;
         uiAmbientFx = true; uiGlowOn = true; uiTransitionIdx = 0; uiFadeT = 0.f; uiGlowPhase = 0.f;
         if (auto* m = FindMod("asciibg")) m->enabled = true;
@@ -1464,8 +1466,9 @@ void Menu::BuildExtraMods() {
         if (auto* m = FindMod("uiglow")) m->enabled = true;
         if (auto* m = FindMod("uitransition")) m->cycleIndex = 0;
         for (const char* id : {"scale", "dist"}) if (auto* m = FindMod(id)) m->cycleIndex = 2;
-        for (const char* id : {"uistyle", "uianchor"}) if (auto* m = FindMod(id)) m->cycleIndex = 0;
-        if (auto* m = FindMod("handheldmenu")) m->enabled = false;
+        if (auto* m = FindMod("uistyle")) m->cycleIndex = 0;
+        if (auto* m = FindMod("uianchor")) m->cycleIndex = 3;
+        if (auto* m = FindMod("handheldmenu")) m->enabled = true;
         uiAnchorNextScan = 0.f;
         if (auto* m = FindMod("theme")) m->cycleIndex = 0;
         for (const char* id : {"animspeed", "opacity"}) {
@@ -4089,6 +4092,7 @@ void Menu::SetUiAnchor(int mode) {
     uiAnchorMode = mode;
     uiAnchorHand = nullptr;
     uiAnchorNextScan = 0.f;
+    ResetHandTouch();
     if (auto* m = FindMod("uianchor")) m->cycleIndex = mode;
     if (auto* m = FindMod("handheldmenu")) m->enabled = (mode == 3 || mode == 4);
     ApplyUiScale();
@@ -4102,7 +4106,7 @@ void Menu::ApplyUiScale() {
     if (uiStyleIdx == 7) s *= 0.86f; // Compact style
     // Handheld mode is held much closer than the world-locked panel, so shrink
     // it to a comfortable tablet size instead of filling the whole view.
-    if (uiAnchorMode >= 3) s *= 0.66f;
+    if (uiAnchorMode >= 3) s *= 0.50f;
     float dist = g_uiDistTable[menuDistIdx < 5 ? menuDistIdx : 2] * (uiDistMul > 0.05f ? uiDistMul : 1.f);
     uiBaseScale = s;
     SetLocalScale(uiRootTr, Vector3(s, s, s));
@@ -4153,9 +4157,9 @@ void Menu::UpdateUiAnchor() {
     if (Length(toCam) < 0.1f) toCam = Vector3(0, 0, 1);
     float baseDist = g_uiDistTable[menuDistIdx < 5 ? menuDistIdx : 2];
     if (handheld) {
-        // Classic GT handheld style: the panel sits just above the controller,
-        // follows the hand every frame and stays angled toward the face so the
-        // right-hand pointer can click it naturally.
+        // Classic GT handheld style: the panel sits just above the holding hand,
+        // follows it every frame and stays angled toward the face so the free
+        // hand can press it directly with touch input.
         Vector3 pos = hp + toCam * (baseDist * 0.075f) + camUp * 0.095f;
         SetPosition(uiRootTr, pos);
         SetRotation(uiRootTr, LookRotation(Normalized(pos - camPos), camUp));

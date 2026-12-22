@@ -104,7 +104,7 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v4.7.0 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v4.8.0 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     BuildMods();
@@ -171,6 +171,7 @@ void Menu::Tick() {
 
     if (input.toggleEdge) {
         open = !open;
+        ResetHandTouch(); // a fresh open never inherits a held/stale touch press
         uiNextColorRefresh = 0.f;
         if (open) {
             uiDirtyLayout = true;
@@ -1515,9 +1516,19 @@ void Menu::ResetAllMods() {
     audioDopplerScale = 1.f;
     audioPitchMul = 1.f;
     audioPriority = 128;
+    // v4.8: handheld touch mode is the default UI anchor; restore it after the
+    // generic mod reset loop has switched every toggle/cycle back to off/0.
+    uiAnchorMode = 3;
+    uiAnchorHand = nullptr;
+    uiAnchorNextScan = 0.f;
+    ResetHandTouch();
+    if (auto* am = FindMod("uianchor")) am->cycleIndex = 3;
+    if (auto* hm = FindMod("handheldmenu")) hm->enabled = true;
+    ApplyUiScale();
     dragSliderSlot = -1;
     uiPageBounce = 0.f;
     for (int i = 0; i < ITEM_SLOTS; i++) uiFlashT[i] = 0.f;
+    uiDirtyLayout = true;
     uiDirtyText = true;
     Notify("All mods reset", 2.5f);
 }
