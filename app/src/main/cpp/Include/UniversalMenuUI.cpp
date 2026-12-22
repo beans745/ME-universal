@@ -1039,7 +1039,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.6.0");
+    SetUiTextString(headerSubT, "v4.7.0");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(searchT, "SEARCH");
     SetUiTextString(descTitleT, "WELCOME");
@@ -1336,7 +1336,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.6.0";
+    sub += "v4.7.0";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");

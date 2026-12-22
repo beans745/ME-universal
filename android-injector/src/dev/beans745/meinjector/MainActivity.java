@@ -3,6 +3,7 @@ package dev.beans745.meinjector;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
@@ -35,7 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * ME Universal Menu v4.6.0 - on-device root wrapper.
+ * ME Universal Menu v4.7.0 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled
@@ -68,6 +69,9 @@ public class MainActivity extends Activity {
     private static final int COLOR_RED_TEXT = 0xFFFCA5A5;
     private static final int COLOR_DISABLED_BG = 0xFF161D27;
     private static final int COLOR_DISABLED_TEXT = 0xFF5B6675;
+
+    private static final String PREFS_NAME = "me_injector_prefs";
+    private static final String PREF_HANDHELD = "handheld_menu";
 
     private static final String DEFAULT_HINT =
             "Type a menu number (e.g. 6), package name, or response, then press Send";
@@ -104,6 +108,9 @@ public class MainActivity extends Activity {
     private EditText input;
     private Button sendButton;
     private Button startButton;
+    private Button handheldButton;
+
+    private boolean handheldMenuOn = false;
 
     private Process rootProc;
     private Writer rootWriter;
@@ -120,6 +127,8 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(COLOR_BG);
         getWindow().setNavigationBarColor(COLOR_BG);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        handheldMenuOn = prefs.getBoolean(PREF_HANDHELD, false);
         setContentView(buildUi());
         showIntro();
         setUiState(UiState.NOT_STARTED);
@@ -201,6 +210,7 @@ public class MainActivity extends Activity {
 
         TextView info = new TextView(this);
         info.setText("Press START and approve the superuser prompt on your headset. "
+                + "Optional: toggle Handheld menu to start the in-game menu in your left hand. "
                 + "Then open / launch your Unity IL2CPP game and inject. "
                 + "OFFLINE / PRIVATE LOBBIES ONLY — TDiB is blocked; Pavlov/UE is not supported.");
         info.setTextColor(COLOR_MUTED);
@@ -276,6 +286,24 @@ public class MainActivity extends Activity {
         startRow.addView(clearButton);
         root.addView(startRow);
         addSpacer(root, 8);
+
+        // Handheld menu toggle (applies to the next START) ----------------
+        handheldButton = makeButton("", COLOR_PANEL_2, COLOR_BORDER, COLOR_TEXT, 14);
+        LinearLayout.LayoutParams handheldLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(50));
+        handheldLp.bottomMargin = dp(6);
+        handheldButton.setLayoutParams(handheldLp);
+        handheldButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                handheldMenuOn = !handheldMenuOn;
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putBoolean(PREF_HANDHELD, handheldMenuOn).apply();
+                refreshHandheldButton();
+            }
+        });
+        root.addView(handheldButton);
+        refreshHandheldButton();
 
         // Actions rows ---------------------------------------------------
         LinearLayout actions1 = new LinearLayout(this);
@@ -383,6 +411,19 @@ public class MainActivity extends Activity {
         root.addView(inputRow);
 
         return root;
+    }
+
+    private void refreshHandheldButton() {
+        if (handheldButton == null) {
+            return;
+        }
+        handheldButton.setText(handheldMenuOn
+                ? "Handheld menu: ON  (left hand — tap to turn OFF)"
+                : "Handheld menu: OFF  (tap to turn ON — left hand)");
+        handheldButton.setTextColor(textStateList(handheldMenuOn ? COLOR_GREEN_TEXT : COLOR_TEXT));
+        handheldButton.setBackground(buttonBackground(
+                handheldMenuOn ? COLOR_GREEN : COLOR_PANEL_2,
+                handheldMenuOn ? COLOR_GREEN_PRESSED : COLOR_BORDER));
     }
 
     private void addSpacer(LinearLayout parent, int heightDp) {
@@ -508,6 +549,7 @@ public class MainActivity extends Activity {
         String md5 = BuildConfig.BUNDLE_MD5;
         String libMd5 = BuildConfig.LIB_MD5;
         String menuVersion = BuildConfig.MENU_VERSION;
+        String anchorMode = handheldMenuOn ? "3" : "0";
         String url = shellSingleQuote(BuildConfig.BUNDLE_URL);
 
         return ""
@@ -516,6 +558,7 @@ public class MainActivity extends Activity {
                 + "M=" + md5 + "; "
                 + "L=" + libMd5 + "; "
                 + "V=" + menuVersion + "; "
+                + "A=" + anchorMode + "; "
                 + "U=" + url + "; "
                 + "BB=$(command -v busybox 2>/dev/null); "
                 + "for X in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /system/bin/busybox /system/xbin/busybox; do "
@@ -587,6 +630,7 @@ public class MainActivity extends Activity {
                 + "fi; "
                 + "if [ -f \"$D/me.sh\" ] && grep -q \"^VERSION=\\\"$V\\\"\" \"$D/me.sh\" 2>/dev/null && "
                 +    "[ \"$(md5sum \"$D/libIIUniversalMenu.so\" 2>/dev/null | cut -d' ' -f1)\" = \"$L\" ]; then "
+                +   "printf '%s\\n' \"$A\" > \"$D/.anchor_mode\" 2>/dev/null; chmod 600 \"$D/.anchor_mode\" 2>/dev/null; "
                 +   "exec sh \"$D/me.sh\"; "
                 + "else "
                 +   "echo \"[app] ERROR: payload v$V is not installed; refusing to run a stale build.\"; "
@@ -913,6 +957,9 @@ public class MainActivity extends Activity {
 
         for (Button b : commandButtons) {
             b.setEnabled(atMenu);
+        }
+        if (handheldButton != null) {
+            handheldButton.setEnabled(state == UiState.NOT_STARTED || state == UiState.ENDED);
         }
         input.setEnabled(atMenu || awaitInput);
         sendButton.setEnabled(atMenu || awaitInput);

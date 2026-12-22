@@ -1,11 +1,21 @@
 ﻿#include "UniversalMenu.hpp"
 #include "Soundboard.hpp"
+#include <atomic>
 #include <cstdio>
 
 namespace UM {
 
 Menu* g_menu = nullptr;
 static Menu g_menuStorage;
+static std::atomic<int> g_pendingAnchorMode{-1};
+
+// Called by the stage-2 loader right after JNI_OnLoad.  The value is consumed
+// on the Unity main thread in Menu::Tick so no Unity API is touched here.
+extern "C" __attribute__((visibility("default"))) int IIUniversalSetAnchorMode(int mode) {
+    if (mode < 0 || mode > 4) return -1;
+    g_pendingAnchorMode.store(mode);
+    return mode;
+}
 
 void* FindClassAnywhere(const char* name) {
     if (!name || !*name || !UR::api.image_get_class_count || !UR::api.image_get_class) return nullptr;
@@ -94,7 +104,7 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v4.6.0 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v4.7.0 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     BuildMods();
@@ -151,6 +161,11 @@ void Menu::Tick() {
     }
 
     if (realNow >= nextRefScan) EnsureRefs();
+    int pendingAnchor = g_pendingAnchorMode.exchange(-1);
+    if (pendingAnchor >= 0) {
+        SetUiAnchor(pendingAnchor);
+        Log("menu anchor set by injector: mode=%d", uiAnchorMode);
+    }
     RefreshAimHand();
     UpdateInput();
 

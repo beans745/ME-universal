@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.6.0** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.7.0** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -41,7 +41,11 @@ download is needed.
      request (this is common with the **ReBalance SU Hider** module on Quest).
      Temporarily disable that module or add ME Injector to the manager's
      allowlist, then press **START** again.
-3. The app extracts the bundled v4.6.0 payload to `/data/local/tmp/me` (first
+   - Optional: before START, tap the **Handheld menu: OFF/ON** button on the
+     main screen. ON starts the in-game menu as a left-hand held Gorilla
+     Tag-style panel (mode 3); OFF uses the normal world-locked menu. The
+     button state is saved across app restarts and shown on the button.
+3. The app extracts the bundled v4.7.0 payload to `/data/local/tmp/me` (first
    run or when the bundle changes, ~40 MB) and opens the interactive injector
    menu in the output panel.
 4. Open your Unity game first, then inject:
@@ -63,9 +67,18 @@ stale payload if an update fails. `u Update payload` and `sh me.sh refresh`
 now also replace `me.sh` itself from the bundle, so older installs can no
 longer get stuck on an old build.
 
-For the in-game **handheld Gorilla Tag-style menu**, enable **Main > Handheld
-Menu (Left Hand)** or pick **Handheld (Left Hand)** / **Handheld (Right
-Hand)** under **Settings > Menu Position**.
+For the in-game **handheld Gorilla Tag-style menu**, use the injector's
+**Handheld menu** toggle before START (or press `h` in the injector terminal
+menu / run `sh /data/local/tmp/me/me.sh handheld on`), or switch live in-game
+with **Main > Handheld Menu (Left Hand)** or **Settings > Menu Position >
+Handheld (Left Hand)** / **Handheld (Right Hand)**. The injector mode is
+handed to the library after `JNI_OnLoad` and applied on the Unity main thread
+at the start of the next injection.
+
+v4.7.0 static verification only: the APK/library rebuild, embedded bundle
+hash, `me.sh` syntax, loader JS syntax and ELF exports/strings were checked;
+no live headset injection or VR play test was performed for the injector
+toggle change.
 
 After each action the app automatically sends the menu's
 `Press Enter to return to the menu` keypress and brings back the main menu.

@@ -1,6 +1,8 @@
 (function () {
   // Stage 2: fresh injector attach calls JNI_OnLoad with the existing JavaVM.
   var API_LEVEL = @API_LEVEL@;
+  // 0 = normal world lock, 3/4 = handheld left/right (injector toggle).
+  var ANCHOR_MODE = @ANCHOR_MODE@;
 
   // See me_dlopen.js.in: fix the agent's cached Android API level before any
   // agent module/memory enumeration call runs.
@@ -131,6 +133,23 @@
     } catch (eInit) {
       init = -1;
     }
+    var anchor = 0;
+    var anchorState = "off";
+    if (ANCHOR_MODE > 0) {
+      try {
+        var setAnchorAddr = mod.findExportByName("IIUniversalSetAnchorMode");
+        if (setAnchorAddr) {
+          var fSetAnchor = new NativeFunction(setAnchorAddr, "int", ["int"]);
+          anchor = fSetAnchor(ANCHOR_MODE);
+          anchorState = (anchor === ANCHOR_MODE) ? "ok" : "failed";
+        } else {
+          anchorState = "export-missing";
+        }
+      } catch (eAnchor) {
+        anchorState = "error:" + eAnchor;
+      }
+    }
+    console.log("ME_ANCHOR req=" + ANCHOR_MODE + " ret=" + anchor + " state=" + anchorState);
     console.log("ME_INIT " + init);
     console.log("ME_ONLOAD_OK ret=" + ret + " vm=" + vm + " base=" + mod.base + " init=" + init);
   } catch (e) {

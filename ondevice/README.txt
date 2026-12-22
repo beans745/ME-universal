@@ -1,4 +1,4 @@
-ME Universal Menu v4.6.0 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.7.0 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.6.0
-                         (md5 e04e133de7da86089bbc66a3453ab91a,
-                         14149152 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.7.0
+                         (md5 cc167892954cb69eb2d07a18e2c32bb6,
+                         14150456 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
@@ -36,10 +36,14 @@ Updating the payload:
     bundles so a stale zip cannot downgrade the injector.
   - `sh me.sh status` shows the active menu version.
 
-In-game handheld menu (v4.6.0):
-  - Main > "Handheld Menu (Left Hand)" toggles the classic GT-style held
-    panel; Settings > "Menu Position" also offers Handheld (Right Hand),
-    On Left/Right Hand and World Lock.
+Handheld menu toggle (injector + in-game):
+  - Injectors: press `h` in this injector menu (or run
+    `sh me.sh handheld [on|off|left|right]`), or use the Handheld menu
+    toggle in ME-Injector.apk. The setting is saved in `.anchor_mode` and
+    the next fresh injection starts the menu on your left hand.
+  - In-game: Main > "Handheld Menu (Left Hand)" toggles the classic
+    GT-style held panel; Settings > "Menu Position" also offers Handheld
+    (Right Hand), On Left/Right Hand and World Lock.
 
 The two-stage load matches the desktop injector: stage 1 calls
 dlopen(RTLD_NOW) in a short-lived attach and detaches; after a pause,
@@ -67,6 +71,7 @@ IL2CPP process.  Press:
   s  Status
   l  Logs
   u  Re-download / refresh the payload bundle
+  h  Toggle handheld menu for the next injection
   0  Exit
 
 Known-game shortcuts (also launch the game if needed):

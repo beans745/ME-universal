@@ -103,6 +103,16 @@ Quick start (Linux)
      InjectMenu.bat check           ./injectmenu.sh check
      InjectMenu.bat version         ./injectmenu.sh version
 
+  Handheld menu toggle (injector):
+     - In the interactive injector menu press h to toggle the handheld
+       menu (left-hand Gorilla Tag-style panel) for the next fresh
+       injection; "status" shows the current toggle state.  You can also
+       start the desktop injector with ME_HANDHELD=1.
+     - On-device: ME-Injector.apk has a "Handheld menu" toggle (saved
+       across restarts), and me.sh accepts "handheld [on|off|left|right]"
+       or the menu's h option.  The mode is saved in /data/local/tmp/me/
+       .anchor_mode and passed to the library through the stage-2 loader.
+
   Injector terminal UI:
      - ANSI colors and Unicode logo/boxes are enabled automatically on a
        color terminal (UTF-8 output + Windows VT mode on). For plain output
@@ -115,6 +125,48 @@ Quick start (Linux)
 
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
+
+ME universal v4.7.0 "Handheld menu toggle in the injectors"
+-----------------------------------------------------------
+  - Injector handheld menu toggle (in addition to the in-game toggle):
+      * ME-Injector.apk now has a large "Handheld menu: OFF/ON" button on
+        the main screen.  The choice is saved in app preferences and shown
+        before START; ON passes mode 3 (left-hand handheld) to the payload,
+        OFF passes mode 0 (world lock).  The root bootstrap writes the mode
+        to /data/local/tmp/me/.anchor_mode only after verifying the bundled
+        payload version and library MD5, so stale builds are still refused.
+      * me.sh reads .anchor_mode (root-only 0600), adds "h" to the
+        interactive menu, "sh me.sh handheld [on|off|left|right]" plus
+        ME_HANDHELD=1 / ME_ANCHOR_MODE=0..4 env overrides, and reports the
+        handheld state in status.  The mode is substituted into
+        me_onload.js.in (@ANCHOR_MODE@) for the next injection.
+      * Desktop tools/universal_injector.py: press "h" in the interactive
+        menu to toggle the handheld menu (shown in the menu and status),
+        or set ME_HANDHELD=1; ONLOAD_JS injects the requested mode on the
+        next fresh injection.
+      * New exported library API IIUniversalSetAnchorMode(int mode) stores
+        the requested mode atomically from the stage-2 loader; the Unity
+        main thread consumes it in Menu::Tick() via the existing
+        SetUiAnchor() (no Unity API calls from the Frida thread).  The
+        stage-2 loader logs ME_ANCHOR req/ret/state so the injector can
+        confirm the request.
+      * In-game behavior is unchanged from v4.6.0: Main > "Handheld Menu
+        (Left Hand)" and Settings > "Menu Position" (Handheld Left/Right,
+        On Left/Right Hand, World Lock) still switch the mode live.
+      * Build/static verification only for this change (library and APK
+        builds, sh -n, py_compile, node --check on both loader scripts,
+        ELF export/string checks, bundle/APK hash checks); no headset
+        injection or VR play test was performed.
+  - Bundle/versions updated to v4.7.0:
+      * ME-Injector.apk v4.7.0 (versionCode 470), payload bundle
+        1f039f197e34b6786b72f62118a23655 (40040866 bytes),
+        libIIUniversalMenu.so md5 cc167892954cb69eb2d07a18e2c32bb6
+        (14150456 bytes), ME-Injector.apk md5
+        dfe139de0e8724bb8967769461239718 (40079713 bytes).
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Preserved: UI/styles/web GUI, two-stage stealth injection, TDiB block,
+    hidden sensorhub/45129 untouched, dev.vrfrida untouched.
 
 ME universal v4.6.0 "Handheld GT menu + self-updating Quest payload"
 --------------------------------------------------------------------
@@ -714,7 +766,7 @@ What is in this folder
                            installed on the headset and NOT needed for
                            injection. For the standalone on-device root
                            injector use android-injector\ME-Injector.apk
-                           (v4.6.0, bundles the same payload as me-device.zip).
+                           (v4.7.0, bundles the same payload as me-device.zip).
   android-injector\        Standalone root-wrapper APK project + signed
                            ME-Injector.apk (root/su required, no PC needed).
   ondevice\                On-device arm64 stealth bundle (me-device.zip,

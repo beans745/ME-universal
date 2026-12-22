@@ -176,7 +176,7 @@ def print_logo(subtitle=""):
     palette = ["51", "45", "39", "33", "99", "141", "213"]
     for i, line in enumerate(lines):
         print(_paint(line, "1;38;5;%s" % palette[i % len(palette)]))
-    tag = "ME UNIVERSAL MENU  v4.6.0  \u00b7  Stealth Frida %s" % FRIDA_VERSION
+    tag = "ME UNIVERSAL MENU  v4.7.0  \u00b7  Stealth Frida %s" % FRIDA_VERSION
     if subtitle:
         tag += "  \u00b7  " + subtitle
     if not _UNICODE:
@@ -584,6 +584,7 @@ GAMES = {
 }
 ORDER = ["fg", "gt", "ac", "tdib", "dumb"]
 SERIAL = None
+HANDHELD_MENU = os.environ.get("ME_HANDHELD", "").strip().lower() in ("1", "true", "yes", "on")
 
 # Loading the menu with Module.load() crashes Unity IL2CPP targets because the
 # loader runs on the injected agent's JS thread (/memfd:libart-jit-64.so).  The
@@ -718,6 +719,7 @@ DLOPEN_JS = AGENT_API_PATCH_JS + r"""
 
 ONLOAD_JS = AGENT_API_PATCH_JS + r"""
 (function () {
+  var ANCHOR_MODE = __ANCHOR_MODE__;
   function findGlobalExport(name) {
     if (Module.findGlobalExportByName) return Module.findGlobalExportByName(name);
     if (Module.findExportByName) return Module.findExportByName(null, name);
@@ -772,6 +774,23 @@ ONLOAD_JS = AGENT_API_PATCH_JS + r"""
     } catch (eInit) {
       init = -1;
     }
+    var anchor = 0;
+    var anchorState = 'off';
+    if (ANCHOR_MODE > 0) {
+      try {
+        var setAnchorAddr = m.findExportByName('IIUniversalSetAnchorMode');
+        if (setAnchorAddr) {
+          var fSetAnchor = new NativeFunction(setAnchorAddr, 'int', ['int']);
+          anchor = fSetAnchor(ANCHOR_MODE);
+          anchorState = (anchor === ANCHOR_MODE) ? 'ok' : 'failed';
+        } else {
+          anchorState = 'export-missing';
+        }
+      } catch (eAnchor) {
+        anchorState = 'error:' + eAnchor;
+      }
+    }
+    console.log('ME_ANCHOR req=' + ANCHOR_MODE + ' ret=' + anchor + ' state=' + anchorState);
     console.log('ME_INIT ' + init);
     console.log('ME_ONLOAD_OK ret=' + ret + ' vm=' + vm + ' base=' + m.base + ' init=' + init);
   } catch (e) {
@@ -1648,10 +1667,14 @@ def inject_frida(game, pid, target):
     if not _proc_alive(pid):
         raise RuntimeError("Target process %d is no longer running." % pid)
     api_level = get_device_api_level()
+    anchor_mode = 3 if HANDHELD_MENU else 0
     dlopen_js = (DLOPEN_JS.replace("__AGENT_API_LEVEL__", str(api_level))
                  .replace("__LIB_PATH__", json.dumps(target["dst"])))
-    onload_js = ONLOAD_JS.replace("__AGENT_API_LEVEL__", str(api_level))
+    onload_js = (ONLOAD_JS.replace("__AGENT_API_LEVEL__", str(api_level))
+                 .replace("__ANCHOR_MODE__", str(anchor_mode)))
     _info("Attaching to %s (PID %d) with stealth engine..." % (game["label"], pid))
+    if anchor_mode:
+        _info("Handheld menu toggle: ON (left hand, applied on load)")
 
     # Stage 1: direct dlopen(RTLD_NOW) in a short-lived attach.  Module.load()
     # would run on the Gum JS thread and crash Unity IL2CPP targets.
@@ -1667,6 +1690,8 @@ def inject_frida(game, pid, target):
         state = menu_state_in_proc(pid)
         if state == "loaded":
             _info("Menu is already loaded in this game session.")
+            if HANDHELD_MENU:
+                _info("Handheld toggle applies to a fresh injection; use the in-game menu to switch now.")
             return "already"
         raise RuntimeError(
             "libIIUniversalMenu.so is already mapped in PID %d, but the menu never "
@@ -1699,6 +1724,13 @@ def inject_frida(game, pid, target):
     if ret <= 0:
         raise RuntimeError("JNI_OnLoad returned invalid value %r." % ret)
     _ok("JNI_OnLoad returned %s " % ret + clr("(base=%s)" % m2.group(3), "gray"))
+    if anchor_mode:
+        anchor_m = re.search(r"ME_ANCHOR\s+req=(\d+)\s+ret=(-?\d+)\s+state=(\S+)", out or "")
+        if anchor_m and int(anchor_m.group(1)) == anchor_mode and int(anchor_m.group(2)) == anchor_mode:
+            _ok("Handheld menu enabled for this injection " + clr("(left hand)", "gray"))
+        else:
+            _warn("Handheld menu was requested but not confirmed by the library"
+                  + (": " + anchor_m.group(0) if anchor_m else " (no ME_ANCHOR marker)."))
     # IIUniversalIsInitialized() is the authoritative check: JNI_OnLoad is only
     # allowed to report success after Menu::Start has set initialized=true.
     init_m = re.search(r"ME_INIT\s+(-?\d+)", out or "")
@@ -1995,6 +2027,8 @@ def _stealth_engine_remote_text():
 def cmd_status():
     print()
     _rule("DEVICE / GAME STATUS")
+    print("  " + clr("Handheld menu  ", "gray") +
+          (clr("ON (left hand)", "green") if HANDHELD_MENU else clr("OFF", "white")))
     fg = parse_foreground()
     if fg:
         proc = find_proc(fg["pkg"])
@@ -2145,6 +2179,8 @@ def print_menu():
     print("  " + clr("DEVICE     ", "gray") + clr(dev_txt, "white"))
     print("  " + clr("FOREGROUND ", "gray") + clr(fg_txt, "cyan"))
     print("  " + clr("STEALTH    ", "gray") + clr(stealth_txt, "white"))
+    print("  " + clr("HANDHELD   ", "gray") + clr("ON (left hand, next injection)" if HANDHELD_MENU else "OFF",
+                                                      "green" if HANDHELD_MENU else "white"))
     print()
     running_names = set()
     try:
@@ -2174,6 +2210,8 @@ def print_menu():
         "%s  %s" % (clr(str(n + 5).rjust(2), "accent"), "Device, game & stealth status"),
         "%s  %s" % (clr(str(n + 6).rjust(2), "accent"), "Show recent UniversalMenu logs"),
         "%s  %s" % (clr(str(n + 7).rjust(2), "accent"), "Clean up legacy Frida server & port forward"),
+        "%s  %s" % (clr(" h", "accent"), "Toggle handheld menu for next injection " +
+                   clr("(currently %s)" % ("ON left hand" if HANDHELD_MENU else "OFF"), "darkgray")),
         "%s  %s" % (clr(" 0", "accent"), "Exit"),
     ]
     _box("TOOLS", tool_rows)
@@ -2185,6 +2223,7 @@ def print_menu():
 
 
 def interactive_loop():
+    global HANDHELD_MENU
     n = len(ORDER)
     while True:
         try:
@@ -2198,7 +2237,11 @@ def interactive_loop():
         if choice in ("", "0"):
             return 0
         try:
-            if choice.isdigit() and 1 <= int(choice) <= n:
+            if choice.lower() in ("h", "handheld"):
+                HANDHELD_MENU = not HANDHELD_MENU
+                _info("Handheld menu for next injection: " +
+                      (clr("ON (left hand)", "green") if HANDHELD_MENU else clr("OFF", "white")))
+            elif choice.isdigit() and 1 <= int(choice) <= n:
                 key = ORDER[int(choice) - 1]
                 inject_game(key, interactive=True)
             elif choice == str(n + 1):
@@ -2253,6 +2296,7 @@ def print_usage():
         print("  " + clr(cmd.ljust(20), "accent") + clr(desc, "white"))
     print()
     _info("Run with no arguments for the interactive menu.")
+    _info("In the interactive menu press 'h' to toggle Handheld menu, or set ME_HANDHELD=1.")
     _info("The stealth inject engine is unpacked once into the user cache on first use.")
     _info("Injection uses short-lived on-device attaches only: no Frida server, port or ADB forward.")
 
@@ -2267,7 +2311,7 @@ def main():
         return 0
     if first in ("version", "--version", "-v"):
         print_logo()
-        print("  ME universal injector " + clr("v4.6.0", "white") + "  " + clr("\u00b7", "gray") +
+        print("  ME universal injector " + clr("v4.7.0", "white") + "  " + clr("\u00b7", "gray") +
               "  stealth Frida " + clr(FRIDA_VERSION, "green"))
         return 0
     if first in ("check", "--check", "check-frida"):

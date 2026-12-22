@@ -1617,7 +1617,7 @@ static void HStaticStatusSummary() {
     void* rr = HInvokeGet(FindMethod(HPhotonClass(), "get_CloudRegion", {}, false), nullptr, nullptr, &rok);
     if (rok && rr) region = ReadStringRaw(rr);
     if (region.empty()) region = "?";
-    std::string s = "ME v4.6.0 | mods=" + std::to_string(HCountMods(m)) +
+    std::string s = "ME v4.7.0 | mods=" + std::to_string(HCountMods(m)) +
                     " | room=" + (inRoom ? "yes" : "no") + (master ? "*" : "") +
                     " | players=" + players + " | region=" + region +
                     " | admin=" + (m->netAdminOn ? "on" : "off") +
@@ -3197,11 +3197,11 @@ void Menu::BuildHugeMods() {
                " mods | 30 themes | 11 styles | 16 UI SFX | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
         "Shows the v4.0 huge-update summary with the live mod count, theme/style/UI SFX totals and the always-on web GUI note.");
-    AddMod(0, "m_about41", "About ME universal v4.6.0", ModType::Action, nullptr, [this]() {
-        Notify("ME universal v4.6.0 | " + std::to_string(HCountMods(this)) +
+    AddMod(0, "m_about41", "About ME universal v4.7.0", ModType::Action, nullptr, [this]() {
+        Notify("ME universal v4.7.0 | " + std::to_string(HCountMods(this)) +
                " mods | handheld menu | menu search | auto cosmetics | game lag | 12 tabs | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
-        "Shows the v4.6.0 summary with the live mod count: handheld GT-style menu (Main > Handheld Menu or Settings > Menu Position), stealth injection, menu search, auto-detected in-game cosmetics, game-lag RPC/effect spam + prefab storm, 12 tabs and the always-on Web GUI.");
+        "Shows the v4.7.0 summary with the live mod count: handheld GT-style menu (Main > Handheld Menu or Settings > Menu Position), stealth injection, menu search, auto-detected in-game cosmetics, game-lag RPC/effect spam + prefab storm, 12 tabs and the always-on Web GUI.");
 
     // ======================= MOVEMENT (1) =======================
     addBump(1, "mv_fly_plus", "Fly Speed +", "flyspeed", +1, 1,

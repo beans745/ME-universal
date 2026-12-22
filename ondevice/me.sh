@@ -1,16 +1,16 @@
 #!/system/bin/sh
-# ME Universal Menu v4.6.0 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.7.0 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.6.0"
+VERSION="4.7.0"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="e04e133de7da86089bbc66a3453ab91a"
+LIB_MD5="cc167892954cb69eb2d07a18e2c32bb6"
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14149152
+LIB_SIZE=14150456
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -20,6 +20,8 @@ DIR="${ME_DIR:-$SCRIPT_DIR}"
 SELF="$SCRIPT_DIR/$(basename -- "$0")"
 ZIP="$DIR/me-device.zip"
 LOG="$DIR/last_inject.log"
+ANCHOR_FILE="$DIR/.anchor_mode"
+ANCHOR_MODE=0
 ORIG_ARG="${1:-}"
 SELF_START_MD5="$(md5sum "$SELF" 2>/dev/null | awk '{print $1}')"
 SCRIPT_UPDATED=0
@@ -43,6 +45,58 @@ fi
 say() { printf '[me] %s\n' "$*"; }
 warn() { printf '[me] %s\n' "$*" >&2; }
 die() { printf '[me] ERROR: %s\n' "$*" >&2; exit 1; }
+
+load_anchor_mode() {
+  # ME_HANDHELD=1 (legacy shortcut) or ME_ANCHOR_MODE=0..4 override the file.
+  if [ "${ME_HANDHELD:-0}" = "1" ]; then ANCHOR_MODE=3; return 0; fi
+  if [ -n "${ME_ANCHOR_MODE:-}" ]; then
+    case "$ME_ANCHOR_MODE" in
+      0|1|2|3|4) ANCHOR_MODE="$ME_ANCHOR_MODE" ;;
+      *) ANCHOR_MODE=0 ;;
+    esac
+    return 0
+  fi
+  _am="0"
+  if [ -f "$ANCHOR_FILE" ]; then
+    _am="$(cat "$ANCHOR_FILE" 2>/dev/null | tr -d ' \r\n')"
+  fi
+  case "$_am" in
+    0|1|2|3|4) ANCHOR_MODE="$_am" ;;
+    *) ANCHOR_MODE=0 ;;
+  esac
+}
+
+anchor_label() {
+  case "${1:-$ANCHOR_MODE}" in
+    1) echo "ON (left hand)" ;;
+    2) echo "ON (right hand)" ;;
+    3) echo "ON (left hand, handheld)" ;;
+    4) echo "ON (right hand, handheld)" ;;
+    *) echo "OFF" ;;
+  esac
+}
+
+save_anchor_mode() {
+  if printf '%s\n' "$ANCHOR_MODE" > "$ANCHOR_FILE" 2>/dev/null; then
+    chmod 600 "$ANCHOR_FILE" 2>/dev/null || true
+    return 0
+  fi
+  warn "could not save handheld setting to $ANCHOR_FILE"
+  return 1
+}
+
+toggle_handheld() {
+  load_anchor_mode
+  if [ "$ANCHOR_MODE" = "0" ]; then ANCHOR_MODE=3; else ANCHOR_MODE=0; fi
+  save_anchor_mode || return 1
+  if [ "$ANCHOR_MODE" = "3" ]; then
+    say "Handheld menu: ON (left hand) - applies to the next injection."
+  else
+    say "Handheld menu: OFF - next injection uses the normal world-locked menu."
+  fi
+}
+
+load_anchor_mode
 
 known_pkg() {
   case "$1" in
@@ -257,13 +311,13 @@ harden_payload_dir() {
   # Root-only payload directory: other apps/processes cannot list it or read
   # the engine, library, loader scripts or injector logs.
   chown 0:0 "$DIR" 2>/dev/null || true
-  for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt me-device.zip .payload.ok .bundle.md5 .menu.version last_inject.log; do
+  for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt me-device.zip .payload.ok .bundle.md5 .menu.version .anchor_mode last_inject.log; do
     [ -e "$DIR/$f" ] && chown 0:0 "$DIR/$f" 2>/dev/null || true
   done
   chmod 700 "$DIR" 2>/dev/null || true
   chmod 700 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
   chmod 600 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" \
-    "$DIR/README.txt" "$DIR/.payload.ok" "$DIR/.bundle.md5" "$DIR/.menu.version" "$DIR/last_inject.log" 2>/dev/null || true
+    "$DIR/README.txt" "$DIR/.payload.ok" "$DIR/.bundle.md5" "$DIR/.menu.version" "$DIR/.anchor_mode" "$DIR/last_inject.log" 2>/dev/null || true
   chmod 600 "$DIR/me-device.zip" 2>/dev/null || true
 }
 
@@ -544,18 +598,22 @@ inject_proc() {
 
   DL_NAME=".cache_dl.$$.js"
   OL_NAME=".cache_ol.$$.js"
+  load_anchor_mode
   DL_JS="$STEALTH_DIR/$DL_NAME"
   OL_JS="$STEALTH_DIR/$OL_NAME"
   DL_LOG="$STEALTH_DIR/.cache_dl.$$.log"
   OL_LOG="$STEALTH_DIR/.cache_ol.$$.log"
   sed -e "s|@LIB_PATH@|$DST|g" -e "s|@API_LEVEL@|$API_LEVEL|g" "$DIR/me_dlopen.js.in" > "$DL_JS" 2>/dev/null || { warn "could not create dlopen loader script"; return 1; }
-  sed -e "s|@API_LEVEL@|$API_LEVEL|g" "$DIR/me_onload.js.in" > "$OL_JS" 2>/dev/null || { warn "could not create onload loader script"; rm -f "$DL_JS" 2>/dev/null || true; return 1; }
+  sed -e "s|@API_LEVEL@|$API_LEVEL|g" -e "s|@ANCHOR_MODE@|$ANCHOR_MODE|g" "$DIR/me_onload.js.in" > "$OL_JS" 2>/dev/null || { warn "could not create onload loader script"; rm -f "$DL_JS" 2>/dev/null || true; return 1; }
   chmod 600 "$DL_JS" "$OL_JS" 2>/dev/null || true
   STAGE_FILES="$DL_JS $OL_JS $DL_LOG $OL_LOG"
 
   : > "$LOG" 2>/dev/null || true
   say "Deploying to $DST"
   say "Injecting into $(label_for_pkg "$pkg") ($pkg, pid $pid, user $user)..."
+  if [ "$ANCHOR_MODE" != "0" ]; then
+    say "Startup menu anchor: $(anchor_label "$ANCHOR_MODE")"
+  fi
 
   # Stage 1: short-lived attach calls dlopen(RTLD_NOW), then detach.
   : > "$DL_LOG" 2>/dev/null || true
@@ -745,6 +803,8 @@ show_status() {
   parse_fg
   echo "  Version       : ME Universal Menu v$VERSION"
   [ -f "$DIR/.menu.version" ] && echo "  Payload ver   : $(cat "$DIR/.menu.version" 2>/dev/null)"
+  load_anchor_mode
+  echo "  Handheld menu : $(anchor_label "$ANCHOR_MODE")"
   echo "  Injector      : $SELF"
   echo "  Payload dir   : $DIR"
   echo "  Root          : uid $(id -u)"
@@ -851,6 +911,7 @@ EOF
   echo "   l  Show injector / UniversalMenu logs"
   echo "   u  Re-download / refresh payload bundle (internet)"
   echo "   r  Refresh"
+  echo "   h  Toggle handheld menu for next injection ($(anchor_label "$ANCHOR_MODE"))"
   echo "   0  Exit"
   echo
   echo "  WARNING: Use private/offline lobbies. Modding online games can ban your account."
@@ -880,6 +941,8 @@ interactive_menu() {
         refresh_payload || true ;;
       r|R|refresh)
         continue ;;
+      h|H|handheld)
+        toggle_handheld || true ;;
       *[!0-9]*)
         warn "Invalid option: $choice" ;;
       *)
@@ -925,6 +988,7 @@ usage() {
   echo "  sh $SELF <game|package>  Inject that game (launches it if needed)"
   echo "  sh $SELF status          Show status"
   echo "  sh $SELF logs            Show recent logs"
+  echo "  sh $SELF handheld [on|off|left|right]  Set handheld menu for next injection"
   echo "  sh $SELF refresh         Re-download payload bundle (GitHub)"
   echo
   echo "Aliases: fearing, gorilla, animal, dumb, kord"
@@ -946,6 +1010,16 @@ case "${1:-}" in
     show_logs ;;
   refresh|update)
     refresh_payload || exit 1 ;;
+  handheld|anchor|hh)
+    case "${2:-}" in
+      on|left|3) ANCHOR_MODE=3 ;;
+      right|4) ANCHOR_MODE=4 ;;
+      off|world|0) ANCHOR_MODE=0 ;;
+      '') if [ "$ANCHOR_MODE" = "0" ]; then ANCHOR_MODE=3; else ANCHOR_MODE=0; fi ;;
+      *) die "usage: sh $SELF handheld [on|off|left|right]" ;;
+    esac
+    save_anchor_mode || exit 1
+    echo "Handheld menu: $(anchor_label "$ANCHOR_MODE")" ;;
   auto|a)
     ensure_payload || exit 1
     inject_auto ;;
