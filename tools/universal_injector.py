@@ -159,7 +159,7 @@ def print_logo(subtitle=""):
     palette = ["51", "45", "39", "33", "99", "141", "213"]
     for i, line in enumerate(lines):
         print(_paint(line, "1;38;5;%s" % palette[i % len(palette)]))
-    tag = "ME UNIVERSAL MENU  v3.6  \u00b7  Frida %s" % FRIDA_VERSION
+    tag = "ME UNIVERSAL MENU  v4.2.0  \u00b7  Frida %s" % FRIDA_VERSION
     if subtitle:
         tag += "  \u00b7  " + subtitle
     if not _UNICODE:
@@ -532,13 +532,92 @@ SERIAL = None
 # that calls JNI_OnLoad() from a fresh script/session.
 # Frida's Python binding converts export attribute names to camelCase before
 # calling JS, so the JS rpc.exports keys must be camelCase too.
-DLOPEN_JS = r"""
+# Frida 17.32.1's embedded agent reads ro.build.version.sdk through the legacy
+# __system_property_get(), which on Android 14+ returns the placeholder string
+# "Must use __system_property_read_callback() to read". Parsed as an int that
+# caches API level 0 and breaks module/memory enumeration (crashes in
+# gum-js-loop / bogus pointers). Patch the cached value in the agent before any
+# Frida module or memory API call runs.
+AGENT_API_PATCH_JS = r"""
+var AGENT_API_LEVEL = __AGENT_API_LEVEL__;
+function patchAgentApiLevel() {
+  try {
+    if (!(AGENT_API_LEVEL > 0 && AGENT_API_LEVEL < 100)) {
+      return {ok:false, err:'invalid API level ' + AGENT_API_LEVEL};
+    }
+    var maps = File.readAllText('/proc/self/maps');
+    var lines = maps.split('\n');
+    var base = null;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (line.indexOf('frida-agent') < 0) continue;
+      var parts = line.trim().split(/\s+/);
+      if (parts.length < 5) continue;
+      if (parseInt(parts[2], 16) !== 0) continue;
+      var dash = parts[0].indexOf('-');
+      if (dash <= 0) continue;
+      base = ptr('0x' + parts[0].substring(0, dash));
+      break;
+    }
+    if (base === null) {
+      return {ok:false, err:'frida-agent mapping not found in /proc/self/maps'};
+    }
+    if (base.readU32() !== 0x464c457f) {
+      return {ok:false, err:'frida-agent ELF magic mismatch at ' + base};
+    }
+    function readCString(addr, max) {
+      var out = '';
+      for (var n = 0; n < max; n++) {
+        var c = addr.add(n).readU8();
+        if (c === 0) break;
+        out += String.fromCharCode(c);
+      }
+      return out;
+    }
+    var prop = readCString(base.add(0x2d7b17), 32);
+    if (prop !== 'ro.build.version.sdk') {
+      return {ok:false, err:"frida-agent version mismatch (sdk string '" + prop + "')"};
+    }
+    var want = [0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x06, 0xa9,
+                0xf3, 0x3b, 0x00, 0xf9, 0xfd, 0x83, 0x01, 0x91];
+    var got = new Uint8Array(Memory.readByteArray(base.add(0xee72ec), want.length));
+    for (var j = 0; j < want.length; j++) {
+      if (got[j] !== want[j]) {
+        return {ok:false, err:'frida-agent version mismatch (getter bytes changed)'};
+      }
+    }
+    var slot = base.add(0x2618054);
+    var before = slot.readS32();
+    if (before === AGENT_API_LEVEL) {
+      return {ok:true, base:'' + base, before:before, after:before, patched:false};
+    }
+    try {
+      slot.writeS32(AGENT_API_LEVEL);
+    } catch (eWrite) {
+      var page = slot.and(ptr(0xfff).not());
+      Memory.protect(page, 0x1000, 'rw-');
+      slot.writeS32(AGENT_API_LEVEL);
+    }
+    var after = slot.readS32();
+    if (after !== AGENT_API_LEVEL) {
+      return {ok:false, err:'frida-agent API cache verify failed (' + after + ')'};
+    }
+    return {ok:true, base:'' + base, before:before, after:after, patched:true};
+  } catch (e) {
+    return {ok:false, err:'' + e + ' ' + (e.stack || '')};
+  }
+}
+"""
+
+DLOPEN_JS = AGENT_API_PATCH_JS + r"""
 rpc.exports = {
   dlopenDirect: function(path) {
+    var prep = patchAgentApiLevel();
+    if (!prep.ok) return JSON.stringify({ok:false, err:'agent API-level patch failed: ' + prep.err, apiPatch:prep});
     try {
       const already = Process.findModuleByName('libIIUniversalMenu.so');
       if (already) {
-        return JSON.stringify({ok:true, already:true, base:'' + already.base, size:already.size});
+        return JSON.stringify({ok:true, already:true, base:'' + already.base, size:already.size, apiPatch:prep});
       }
       function findGlobalExport(name) {
         if (Module.findGlobalExportByName) return Module.findGlobalExportByName(name);
@@ -552,7 +631,7 @@ rpc.exports = {
       const h = f(p, 2); // RTLD_NOW
       const m = Process.findModuleByName('libIIUniversalMenu.so');
       if (h.isNull() && !m) return JSON.stringify({ok:false, err:'dlopen returned NULL'});
-      return JSON.stringify({ok:true, handle:'' + h, base:m ? '' + m.base : '', size:m ? m.size : 0});
+      return JSON.stringify({ok:true, handle:'' + h, base:m ? '' + m.base : '', size:m ? m.size : 0, apiPatch:prep});
     } catch (e) {
       return JSON.stringify({ok:false, err:'' + e + ' ' + (e.stack || '')});
     }
@@ -560,9 +639,11 @@ rpc.exports = {
 };
 """
 
-ONLOAD_JS = r"""
+ONLOAD_JS = AGENT_API_PATCH_JS + r"""
 rpc.exports = {
   callOnLoad: function() {
+    var prep = patchAgentApiLevel();
+    if (!prep.ok) return JSON.stringify({ok:false, err:'agent API-level patch failed: ' + prep.err, apiPatch:prep});
     try {
       const m = Process.findModuleByName('libIIUniversalMenu.so');
       if (!m) return JSON.stringify({ok:false, err:'libIIUniversalMenu.so is not loaded'});
@@ -583,7 +664,7 @@ rpc.exports = {
       if (r !== 0 || vm.isNull()) return JSON.stringify({ok:false, err:'no JavaVM (r=' + r + ')'});
       const fOnLoad = new NativeFunction(onload, 'int', ['pointer', 'pointer']);
       const ret = fOnLoad(vm, ptr(0));
-      return JSON.stringify({ok:true, vm:'' + vm, ret:ret, base:'' + m.base});
+      return JSON.stringify({ok:true, vm:'' + vm, ret:ret, base:'' + m.base, apiPatch:prep});
     } catch (e) {
       return JSON.stringify({ok:false, err:'' + e + ' ' + (e.stack || '')});
     }
@@ -1382,6 +1463,21 @@ def _device_matches_known_zymbiote_build():
     return ok
 
 
+def get_device_api_level():
+    """Read ro.build.version.sdk for the Frida agent API-level cache patch."""
+    rc, out = sh("getprop ro.build.version.sdk", timeout=10)
+    lines = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
+    val = lines[-1] if lines else ""
+    if rc != 0 or not re.fullmatch(r"\d{1,3}", val):
+        raise RuntimeError(
+            "Could not read ro.build.version.sdk from the headset (adb rc=%s, output=%r)."
+            % (rc, (out or "").strip()[:120]))
+    api = int(val)
+    if not (1 <= api <= 99):
+        raise RuntimeError("Unsupported Android API level %d from ro.build.version.sdk." % api)
+    return api
+
+
 def _frida_alive_pids(dev, attempts=3):
     """Return the PIDs visible through dev, or None when enumeration failed."""
     for i in range(max(1, attempts)):
@@ -1588,6 +1684,9 @@ def inject_frida(game, pid, target):
         raise RuntimeError("Frida server address was not initialized.")
     if ensure_frida_module() is None:
         raise RuntimeError("Python frida runtime could not be loaded (%s)." % (FRIDA_IMPORT_ERROR or "unknown error"))
+    api_level = get_device_api_level()
+    dlopen_js = DLOPEN_JS.replace("__AGENT_API_LEVEL__", str(api_level))
+    onload_js = ONLOAD_JS.replace("__AGENT_API_LEVEL__", str(api_level))
     _info("Attaching to %s (PID %d)..." % (game["label"], pid))
     dev = ensure_frida_sees_pid(pid)
     if dev is None:
@@ -1624,7 +1723,7 @@ def inject_frida(game, pid, target):
     except Exception as e:
         raise RuntimeError("Frida attach failed: %s" % e)
     try:
-        script = session.create_script(DLOPEN_JS)
+        script = session.create_script(dlopen_js)
         script.load()
         raw = script.exports_sync.dlopenDirect(target["dst"])
     except Exception as e:
@@ -1640,6 +1739,10 @@ def inject_frida(game, pid, target):
         res = {"ok": False, "err": str(raw)}
     if not res.get("ok"):
         raise RuntimeError("dlopen failed: %s" % res.get("err"))
+    patch = res.get("apiPatch")
+    if isinstance(patch, dict) and patch.get("patched"):
+        _info("Frida agent API-level cache patched %s -> %s (base=%s)." %
+              (patch.get("before"), patch.get("after"), patch.get("base")))
     if res.get("already"):
         _info("Menu is already loaded in this game session.")
         return "already"
@@ -1656,7 +1759,7 @@ def inject_frida(game, pid, target):
     except Exception as e:
         raise RuntimeError("Frida re-attach failed: %s" % e)
     try:
-        script = session.create_script(ONLOAD_JS)
+        script = session.create_script(onload_js)
         script.load()
         raw = script.exports_sync.callOnLoad()
     except Exception as e:
@@ -2241,7 +2344,7 @@ def main():
         return 0
     if first in ("version", "--version", "-v"):
         print_logo()
-        print("  ME universal injector " + clr("v3.6", "white") + "  " + clr("\u00b7", "gray") +
+        print("  ME universal injector " + clr("v4.2.0", "white") + "  " + clr("\u00b7", "gray") +
               "  bundled Frida " + clr(FRIDA_VERSION, "green"))
         return 0
     if first in ("check", "--check", "check-frida"):

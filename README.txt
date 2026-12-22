@@ -109,6 +109,70 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.2.0 "Auto cosmetics + targeted network lag"
+-----------------------------------------------------------
+  - Client-side cleanup: the old random-gun / monster-spawner rows and the
+    local-only troll and fun spawner rows are no longer registered. Cat 3 is
+    now "Cosmetics", cat 8 is "Emotes" and cat 12 is "Lag". The universal
+    platform mods moved into Movement (cat 1), and every registration is
+    filtered by ID so a stray old call cannot bring a removed row back.
+  - Auto-detected in-game cosmetics (cat 3) use each game's own wardrobe
+    system instead of generic self-visuals:
+      * Gorilla Tag: GorillaNetworking.CosmeticsController inventory, worn
+        set, ApplyCosmeticItemToSet, UpdateWornCosmetics and UnlockItem
+        variants; entry owned/unlocked flags and costs are edited only when
+        their real field type matches.
+      * The Day It Began: Photon.VR manager Cosmetics dictionary and
+        CosmeticSlots, SetCosmetic/SetCosmetics, with the game's NOTHING
+        sentinel respected.
+      * Fearing Gorilla: local Rig equipped badge/face/hat/holdable and the
+        preview fields, synced through Rig.kob with the original strings
+        saved for restore.
+      * Any other Unity IL2CPP game: a reflection scanner looks for
+        cosmetic/wardrobe/outfit/loadout/skin classes, catalog getters and
+        arrays/lists/dictionaries, Wear/Equip/Set/Adopt methods, unlock
+        methods or owned flags, equipped string fields and save/restore.
+      * Mods: Detect / Status / Rescan / Diag, Unlock All / Clear-Unequip
+        All / Restore Saved, Preset cycle/random/clear, Auto Cycle / Auto
+        Random + interval, Slot/Item next/prev, Equip Selected/Next,
+        Unequip Current Slot, Unlock Selected, Show Selection/Catalog.
+  - Targeted network lag (cat 12) works on the detected network backend and
+    can lag everyone, the nearest player, the player you are aiming at, or a
+    selected player:
+      * Target mode All / Nearest / Aimed / Selected, Next/Prev Target and
+        Status.
+      * Method Auto / Photon Targeted Events / Photon RPC Storm / Mirror
+        Message Flood / Netcode RPC Flood / Generic Sync Storm, plus payload
+        size, intensity and interval controls, a Lag Flood toggle, a one-shot
+        burst and Stop/Reset.
+      * Photon uses RaiseEvent with TargetActors and padded Hashtable
+        payloads; Photon RPCs use PhotonView.RPC with Player/RpcTarget
+        overloads; Mirror uses connection.Send byte[]/ArraySegment<byte>;
+        Netcode calls zero-argument NetworkBehaviour RPCs; Svyaz/other
+        backends fall back to their send/sync methods. All method pointers
+        are validated (offset 0 or the newer offset 8 with the name at
+        offset 24) before they are called.
+  - Unity compatibility hardening: every reflected type/method/field access
+    now validates readable and executable memory through /proc/self/maps,
+    handles BYREF/PTR wrappers, accepts the newer MethodInfo layout only when
+    its name matches, tolerates missing optional GC-handle/resolve-icall
+    exports, and falls back to Resources.FindObjectsOfTypeAll when the old
+    FindObjectsOfType overload is stripped. Transform getters/setters now
+    reject implausible/stale object pointers before they reach libunity.
+  - Frida stability fix: on Android 14+ the Frida 17.32.1 agent's legacy
+    __system_property_get("ro.build.version.sdk") call returns the
+    "Must use __system_property_read_callback() to read" placeholder, so the
+    agent caches API level 0 and can crash in gum-js-loop or hand Unity bad
+    pointers. Both injectors now read the real SDK level, locate the mapped
+    frida-agent, verify the expected ELF/rodata/code bytes and patch the
+    cached value before any Frida module or memory enumeration. If the patch
+    cannot be verified the injector aborts cleanly instead of loading.
+  - Mod counts now depend on the detected game and the curated categories;
+    the header/status line shows the live count. The old 988 union / 854 on
+    The Day It Began totals no longer apply because client-side rows were
+    removed and the auto-detected cosmetic/lag rows were added. Header
+    subtitle reads v4.2.0.
+
 ME universal v4.0 "huge update"
 ------------------------------
   - 878 mods total (215 new since v3.6): 30 UI themes, 11 menu styles,
@@ -363,6 +427,9 @@ Injection and compatibility notes
   - The menu library is loaded with a direct dlopen(RTLD_NOW) and JNI_OnLoad is
     called from a separate Frida attach.  Frida's Module.load() runs on the
     gum-js-loop thread and crashes Unity IL2CPP games, so it is not used.
+  - On Android 14+ both injectors patch Frida's cached API level before the
+    agent enumerates modules.  The patch is verified against the bundled
+    frida-agent ELF and is aborted cleanly on an unexpected Frida build.
   - Library deployment verifies the remote MD5 and requires root (su).  A
     checksum mismatch stops before injection instead of loading a truncated
     or stale library.

@@ -2,6 +2,8 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <chrono>
 #include <unordered_map>
 #include <mutex>
 
@@ -14,6 +16,99 @@ void Log(const char* fmt, ...) {
     va_start(ap, fmt);
     __android_log_vprint(ANDROID_LOG_INFO, UR_LOG_TAG, fmt, ap);
     va_end(ap);
+}
+
+// ---------------------------------------------------------------------------
+// /proc/self/maps-backed address validation (version-agnostic layout probes)
+// ---------------------------------------------------------------------------
+struct MemRange {
+    uintptr_t start = 0;
+    uintptr_t end = 0;
+    bool r = false, w = false, x = false;
+};
+
+static std::vector<MemRange> g_memRanges;
+static std::chrono::steady_clock::time_point g_memRangesAt;
+static std::mutex g_memMutex;
+
+static void RefreshMemRangesLocked() {
+    auto now = std::chrono::steady_clock::now();
+    if (!g_memRanges.empty() &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - g_memRangesAt).count() < 750)
+        return;
+    g_memRanges.clear();
+    FILE* f = fopen("/proc/self/maps", "r");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long s = 0, e = 0;
+        char perms[8] = {};
+        if (sscanf(line, "%lx-%lx %7s", &s, &e, perms) == 3 && e > s) {
+            MemRange r;
+            r.start = (uintptr_t) s;
+            r.end = (uintptr_t) e;
+            r.r = perms[0] == 'r';
+            r.w = perms[1] == 'w';
+            r.x = perms[2] == 'x';
+            g_memRanges.push_back(r);
+        }
+    }
+    fclose(f);
+    g_memRangesAt = now;
+}
+
+static bool RangeCoversLocked(uintptr_t a, size_t size, int need) {
+    // need: 0 = readable, 1 = executable, 2 = writable
+    if (!a) return false;
+    for (const auto& r : g_memRanges) {
+        if (a < r.start || a >= r.end) continue;
+        if (need == 0 && !r.r) return false;
+        if (need == 1 && !r.x) return false;
+        if (need == 2 && !r.w) return false;
+        if (size == 0) return true;
+        return size <= (size_t) (r.end - a);
+    }
+    return false;
+}
+
+bool IsReadableAddress(const void* addr, size_t size) {
+    if (!addr) return false;
+    std::lock_guard<std::mutex> lk(g_memMutex);
+    RefreshMemRangesLocked();
+    return RangeCoversLocked((uintptr_t) addr, size, 0);
+}
+
+bool IsExecutableAddress(const void* addr) {
+    if (!addr) return false;
+    std::lock_guard<std::mutex> lk(g_memMutex);
+    RefreshMemRangesLocked();
+    return RangeCoversLocked((uintptr_t) addr, 4, 1);
+}
+
+static bool MemStringEquals(const void* addr, const char* expect) {
+    if (!addr || !expect) return false;
+    size_t n = strlen(expect);
+    if (n > 200) return false;
+    std::lock_guard<std::mutex> lk(g_memMutex);
+    RefreshMemRangesLocked();
+    if (!RangeCoversLocked((uintptr_t) addr, n + 1, 0)) return false;
+    return memcmp(addr, expect, n + 1) == 0;
+}
+
+static bool ReadPtrAt(const void* base, size_t off, void*& out) {
+    out = nullptr;
+    if (!base) return false;
+    std::lock_guard<std::mutex> lk(g_memMutex);
+    RefreshMemRangesLocked();
+    if (!RangeCoversLocked((uintptr_t) base + off, sizeof(void*), 0)) return false;
+    memcpy(&out, reinterpret_cast<const char*>(base) + off, sizeof(out));
+    return true;
+}
+
+void* SafeResolveIcall(const char* name) {
+    if (!name || !*name) return nullptr;
+    if (!api.resolve_icall) return nullptr;
+    return api.resolve_icall(name);
 }
 
 bool InitApi(SymbolLookup lookup, void* userData) {
@@ -75,12 +170,16 @@ bool InitApi(SymbolLookup lookup, void* userData) {
     UR_OPT(string_new_utf16);
     UR_OPT(string_length);
     UR_OPT(string_chars);
-    UR_OPT(array_new);
+    UR_REQ(array_new);
     UR_OPT(array_length);
-    UR_REQ(gchandle_new);
-    UR_REQ(gchandle_get_target);
-    UR_REQ(gchandle_free);
-    UR_REQ(resolve_icall);
+    // GC handles are optional: Unity builds differ on whether the exported
+    // gchandle helpers exist, and every caller already has a null check or a
+    // non-handle fallback path. Treating them as required used to abort InitApi
+    // on builds that strip them.
+    UR_OPT(gchandle_new);
+    UR_OPT(gchandle_get_target);
+    UR_OPT(gchandle_free);
+    UR_OPT(resolve_icall);
 
 #undef UR_REQ
 #undef UR_OPT
@@ -177,26 +276,43 @@ void ClearClassCache() { g_classCache.clear(); }
 // ---------------------------------------------------------------------------
 TypeInfo ParseType(const void* type) {
     TypeInfo out;
-    if (!type) return out;
+    if (!type || !IsReadableAddress(type, 12)) return out;
     uint32_t bits = 0;
     memcpy(&bits, reinterpret_cast<const char*>(type) + 8, sizeof(bits));
     int kind = (int) ((bits >> 16) & 0xFF);
-    bool byref = ((bits >> 29) & 1) != 0;
-    if (kind == 0x10 || kind == 0x0f) { // BYREF / PTR wrapper in some versions
-        if (kind == 0x10) {
-            const void* inner = nullptr;
-            memcpy(&inner, type, sizeof(inner));
-            if (inner) {
-                auto parsed = ParseType(inner);
-                parsed.byref = true;
-                return parsed;
-            }
+    // Il2CppType bitfield: attrs:16, type:8, num_mods:6, byref:1, pinned:1.
+    // Older code read bit 29 (part of num_mods); accept either bit so ref/out
+    // parameters are rejected safely without breaking older layouts.
+    bool byref = (((bits >> 30) & 1) != 0) || (((bits >> 29) & 1) != 0);
+    if (kind < 0x01 || kind > 0x21) {
+        // Unexpected layout or corrupted type pointer: refuse to guess.
+        return out;
+    }
+    if (kind == 0x10) { // IL2CPP_TYPE_BYREF: data points at the inner type
+        const void* inner = nullptr;
+        memcpy(&inner, type, sizeof(inner));
+        if (inner && IsReadableAddress(inner, 12)) {
+            auto parsed = ParseType(inner);
+            parsed.byref = true;
+            out = parsed;
+            return out;
+        }
+    }
+    if (kind == 0x0f) { // PTR: data points at element type
+        const void* inner = nullptr;
+        memcpy(&inner, type, sizeof(inner));
+        if (inner && IsReadableAddress(inner, 12)) {
+            auto parsed = ParseType(inner);
+            parsed.byref = true; // pointers behave like byref for matching purposes
+            out = parsed;
+            return out;
         }
     }
     out.kind = kind;
     out.byref = byref;
-    if (kind == 0x11 || kind == 0x12) {
-        if (api.class_from_il2cpp_type) out.klass = api.class_from_il2cpp_type(type);
+    if (kind == 0x11 || kind == 0x12 || kind == 0x15) {
+        if (api.class_from_il2cpp_type && (kind == 0x11 || kind == 0x12))
+            out.klass = api.class_from_il2cpp_type(type);
         if (!out.klass && api.type_get_class_or_element_class)
             out.klass = api.type_get_class_or_element_class(type);
     }
@@ -220,8 +336,8 @@ static bool MatchesType(const void* type, const TS& spec) {
             if (ti.klass && api.class_get_name) {
                 const char* a = api.class_get_name(ti.klass);
                 const char* b = api.class_get_name(spec.klass);
-                const char* an = api.class_get_namespace(ti.klass);
-                const char* bn = api.class_get_namespace(spec.klass);
+                const char* an = api.class_get_namespace ? api.class_get_namespace(ti.klass) : "";
+                const char* bn = api.class_get_namespace ? api.class_get_namespace(spec.klass) : "";
                 if (a && b && strcmp(a, b) == 0 && strcmp(an ? an : "", bn ? bn : "") == 0) return true;
             }
             return false;
@@ -272,17 +388,39 @@ static MethodRef TryBuildMethodRef(const void* cls, const void* m, const char* n
     if (!m) return r;
     void* fn = nullptr;
     memcpy(&fn, m, sizeof(fn));
-    if (fn) {
+    if (fn && IsExecutableAddress(fn)) {
         r.info = m;
         r.fn = fn;
         r.rawIcall = false;
         r.name = name;
         return r;
     }
+    // MethodInfo layout differs across Unity versions. In older layouts offset
+    // 0 is methodPointer, 8 is invoker_method, 16 is const char* name; in newer
+    // Unity 6 builds a second executable method pointer (virtualMethodPointer)
+    // can sit at offset 8 and the name pointer moves to offset 24. Only accept
+    // the offset-8 pointer when the name is NOT at offset 16 and the name IS at
+    // offset 24, so we never mistake an invoker_method for a direct method.
+    if (!fn) {
+        void* cand = nullptr;
+        if (ReadPtrAt(m, 8, cand) && cand && IsExecutableAddress(cand)) {
+            void* nameAt16 = nullptr;
+            void* nameAt24 = nullptr;
+            bool n16 = ReadPtrAt(m, 16, nameAt16) && name && MemStringEquals(nameAt16, name);
+            bool n24 = ReadPtrAt(m, 24, nameAt24) && name && MemStringEquals(nameAt24, name);
+            if (!n16 && n24) {
+                r.info = m;
+                r.fn = cand;
+                r.rawIcall = false;
+                r.name = name;
+                return r;
+            }
+        }
+    }
     // Some internal-call wrappers have no methodPointer: try the raw icall.
     if (api.resolve_icall) {
         std::string qn = QualifiedMethodName(cls, name);
-        void* icall = api.resolve_icall(qn.c_str());
+        void* icall = SafeResolveIcall(qn.c_str());
         if (icall) {
             r.info = m;
             r.fn = icall;
@@ -333,7 +471,9 @@ MethodRef FindMethod(const void* cls, const char* name, std::initializer_list<TS
                 if (!mn || strcmp(mn, name) != 0) continue;
                 if (!overloads.empty()) overloads += "; ";
                 overloads += ParamSummary(m);
-                if (*reinterpret_cast<void* const*>(m)) overloads += " fn";
+                void* firstPtr = nullptr;
+                memcpy(&firstPtr, m, sizeof(firstPtr));
+                if (firstPtr && IsExecutableAddress(firstPtr)) overloads += " fn";
                 else overloads += " null";
             }
             c = api.class_get_parent(c);
@@ -357,7 +497,7 @@ MethodRef ResolveIcallMethod(const void* cls, const char* name, std::initializer
     if (direct.valid() && direct.rawIcall) return direct;
     if (!cls || !api.resolve_icall) return direct;
     std::string qn = QualifiedMethodName(cls, name);
-    void* fn = api.resolve_icall(qn.c_str());
+    void* fn = SafeResolveIcall(qn.c_str());
     if (fn) {
         MethodRef r = direct;
         r.fn = fn;

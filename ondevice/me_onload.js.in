@@ -1,5 +1,77 @@
 (function () {
   // Stage 2: fresh Frida attach calls JNI_OnLoad with the existing JavaVM.
+  var API_LEVEL = @API_LEVEL@;
+
+  // See me_dlopen.js.in: fix Frida's cached Android API level before any
+  // Frida module/memory enumeration call runs.
+  function patchAgentApiLevel() {
+    try {
+      if (!(API_LEVEL > 0 && API_LEVEL < 100)) {
+        return {ok: false, err: "invalid API level " + API_LEVEL};
+      }
+      var maps = File.readAllText("/proc/self/maps");
+      var lines = maps.split("\n");
+      var base = null;
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        if (line.indexOf("frida-agent") < 0) continue;
+        var parts = line.trim().split(/\s+/);
+        if (parts.length < 5) continue;
+        if (parseInt(parts[2], 16) !== 0) continue;
+        var dash = parts[0].indexOf("-");
+        if (dash <= 0) continue;
+        base = ptr("0x" + parts[0].substring(0, dash));
+        break;
+      }
+      if (base === null) {
+        return {ok: false, err: "frida-agent mapping not found in /proc/self/maps"};
+      }
+      if (base.readU32() !== 0x464c457f) {
+        return {ok: false, err: "frida-agent ELF magic mismatch at " + base};
+      }
+      function readCString(addr, max) {
+        var out = "";
+        for (var n = 0; n < max; n++) {
+          var c = addr.add(n).readU8();
+          if (c === 0) break;
+          out += String.fromCharCode(c);
+        }
+        return out;
+      }
+      var prop = readCString(base.add(0x2d7b17), 32);
+      if (prop !== "ro.build.version.sdk") {
+        return {ok: false, err: "frida-agent version mismatch (sdk string '" + prop + "')"};
+      }
+      var want = [0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x06, 0xa9,
+                  0xf3, 0x3b, 0x00, 0xf9, 0xfd, 0x83, 0x01, 0x91];
+      var got = new Uint8Array(Memory.readByteArray(base.add(0xee72ec), want.length));
+      for (var j = 0; j < want.length; j++) {
+        if (got[j] !== want[j]) {
+          return {ok: false, err: "frida-agent version mismatch (getter bytes changed)"};
+        }
+      }
+      var slot = base.add(0x2618054);
+      var before = slot.readS32();
+      if (before === API_LEVEL) {
+        return {ok: true, base: "" + base, before: before, after: before, patched: false};
+      }
+      try {
+        slot.writeS32(API_LEVEL);
+      } catch (eWrite) {
+        var page = slot.and(ptr(0xfff).not());
+        Memory.protect(page, 0x1000, "rw-");
+        slot.writeS32(API_LEVEL);
+      }
+      var after = slot.readS32();
+      if (after !== API_LEVEL) {
+        return {ok: false, err: "frida-agent API cache verify failed (" + after + ")"};
+      }
+      return {ok: true, base: "" + base, before: before, after: after, patched: true};
+    } catch (e) {
+      return {ok: false, err: "" + e + " " + (e.stack || "")};
+    }
+  }
+
   function findGlobalExport(name) {
     if (Module.findGlobalExportByName) return Module.findGlobalExportByName(name);
     if (Module.findExportByName) return Module.findExportByName(null, name);
@@ -7,6 +79,12 @@
   }
 
   try {
+    var prep = patchAgentApiLevel();
+    if (!prep.ok) {
+      console.log("ME_ONLOAD_ERR agent API-level patch failed: " + prep.err);
+      return;
+    }
+
     var mod = Process.findModuleByName("libIIUniversalMenu.so");
     if (!mod) {
       console.log("ME_ONLOAD_ERR libIIUniversalMenu.so is not mapped");

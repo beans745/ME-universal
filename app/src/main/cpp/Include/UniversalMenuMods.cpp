@@ -45,6 +45,8 @@ void Menu::AssignGroups() {
                                   "jumpforce", "jumpmult"})) g = "Jumps";
                 else if (has(id, {"longarms", "armreach", "sticky", "slidey", "slidemult", "slidecontrol",
                                   "slidevel", "unstickmult", "velocitylimit", "uniarm", "uniarm_reset"})) g = "Arms & Physics";
+                else if (has(id, {"platcolor", "platformself", "spawnwall", "plat_hands", "plat_aim",
+                                  "plat_stairs", "plat_clear"})) g = "Platforms";
                 else g = "Movement";
                 break;
             case 2:
@@ -56,13 +58,10 @@ void Menu::AssignGroups() {
                 else g = "Player";
                 break;
             case 3:
-                if (starts(id, "gspawn_")) g = "Spawner";
-                else if (has(id, {"gunforce", "gunexplode", "gunlaunch", "gunzerog", "gunmagnet", "gunfrot",
-                                  "gunspin", "gunpull", "gunpush", "gununfreeze", "gunanchor", "gunflip",
-                                  "gunlevitate", "gunresetvel", "gunrotate", "gunspark", "gunvibrate",
-                                  "gunshock", "gunimplode", "guntrap", "gunsmite", "gunforcemult",
-                                  "gunmagnetrange", "gunspinpower", "gunpushforce"})) g = "Gun Effects";
-                else g = "Gun Tools";
+                if (starts(id, "cos_detect") || has(id, {"cos_status", "cos_rescan", "cos_diag"})) g = "Detection";
+                else if (has(id, {"cos_unlock_all", "cos_lock_all", "cos_restore"})) g = "Unlock";
+                else if (starts(id, "cos_preset") || starts(id, "cos_auto") || starts(id, "cos_random")) g = "Presets";
+                else g = "Wardrobe";
                 break;
             case 4:
                 if (has(id, {"esp", "tracers", "esp_self", "esp_color", "esprange", "espsize", "espalpha",
@@ -81,8 +80,6 @@ void Menu::AssignGroups() {
                              "fixeddtslider", "gravity", "gravslider", "gravityreset", "zerog", "reverseg",
                              "highg", "gravitydir"})) g = "Time & Gravity";
                 else if (has(id, {"fpscap", "unlockfps", "battery"})) g = "Performance";
-                else if (has(id, {"platcolor", "platformself", "spawnwall", "plat_hands", "plat_aim",
-                                  "plat_stairs", "plat_clear"})) g = "Platforms";
                 else if (has(id, {"objnograv", "objlevitate", "objgravmode", "wakeall", "sleepall",
                                   "zerovelall", "stopspinall", "pushallup", "pushalldown", "pushallfwd",
                                   "pushallback", "pushallleft", "pushallright", "boostall", "worldobjdrag",
@@ -105,16 +102,10 @@ void Menu::AssignGroups() {
                 else g = "World Audio";
                 break;
             case 8:
-                if (starts(id, "struct_")) g = "Builder";
-                else if (starts(id, "fspawn_") || has(id, {"spawncube", "spawnball", "clearfun",
-                                                           "fun_spawnrow", "fun_bigball", "fun_bigcube",
-                                                           "fun_ballshower", "fun_hoop", "fun_torus",
-                                                           "fun_clearspawned", "funscale"})) g = "Spawner";
-                else if (has(id, {"randomtp", "randomlaunch", "skyhigh"})) g = "Teleport";
-                else if (starts(id, "emote_wheel") || has(id, {"emote_stop", "emote_song_mode",
-                                                               "emote_animspeed", "emote_loop"})) g = "Emote Wheel";
-                else if (starts(id, "emote_")) g = "Emotes";
-                else g = "World FX";
+                // v4.2: only the emote wheel and emote animations remain in this tab.
+                if (starts(id, "emote_wheel") || has(id, {"emote_stop", "emote_song_mode",
+                                                           "emote_animspeed", "emote_loop"})) g = "Emote Wheel";
+                else g = "Emotes";
                 break;
             case 9:
                 if (starts(id, "theme_") || id == "themenext") g = "Themes";
@@ -135,8 +126,8 @@ void Menu::AssignGroups() {
                 break;
             case 12:
                 if (starts(id, "troll_net_")) g = "Network Pranks";
-                else if (starts(id, "troll_spawn_")) g = "Spawn Pranks";
-                else g = "Chaos & Auras";
+                else if (starts(id, "lag_target") || has(id, {"lag_next_target", "lag_prev_target", "lag_status"})) g = "Lag Target";
+                else g = "Lag Flood";
                 break;
             default:
                 if (isTdib || c == tdibCat) {
@@ -213,12 +204,12 @@ void Menu::BuildMods() {
     cats[0].name = "Main";
     cats[1].name = "Movement";
     cats[2].name = "Player";
-    cats[3].name = "Gun";
+    cats[3].name = "Cosmetics";
     cats[4].name = "Visuals";
     cats[5].name = "World";
     cats[6].name = "Combat";
     cats[7].name = "Audio";
-    cats[8].name = "Fun";
+    cats[8].name = "Emotes";
     cats[9].name = "Settings";
     cats[10].name = "Server";
     cats[11].name = "Universal";
@@ -439,7 +430,7 @@ void Menu::BuildMods() {
         }
     });
     AddMod(5, "freezephys", "Freeze Physics", ModType::Toggle, [this](bool on) { ToggleFreezePhysics(on); });
-    AddMod(5, "platcolor", "Platform Color", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+    AddMod(1, "platcolor", "Platform Color", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         ApplyPlatformColorIdx(idx);
     }, {"Black", "White", "Red", "Green", "Blue", "Yellow", "Magenta", "Cyan",
         "Rainbow", "Neon Pulse", "Plasma", "Gold", "Emerald", "Violet", "Fire", "Ice"}, false, nullptr,
@@ -485,6 +476,8 @@ void Menu::BuildMods() {
     BuildUniversalExtras();
     BuildHugeMods();
     BuildTrollMods();
+    BuildCosmeticMods();
+    BuildLagMods();
     NetSpawnSyncMod();
     BuildEmoteMods();
     // v4.1.2: upgrade useful multi-option cycles to dropdown selectors (VR popup + web <select>).
@@ -523,7 +516,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v3.6  |  " + std::to_string(n) + " mods  |  Galaxy UI  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.2.0  |  " + std::to_string(n) + " mods  |  Auto cosmetics + network lag  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
@@ -1645,8 +1638,8 @@ void Menu::BuildExtraMods() {
         if (altGravityOn) SetAltGravity(altGravityMode, false);
         Notify("Gravity reset", 1.5f);
     });
-    AddMod(5, "platformself", "Spawn Platform at Feet", ModType::Action, nullptr, [this]() { SpawnPlatformAtFeet(); });
-    AddMod(5, "spawnwall", "Spawn Wall at Aim", ModType::Action, nullptr, [this]() { SpawnWallAtAim(); });
+    AddMod(1, "platformself", "Spawn Platform at Feet", ModType::Action, nullptr, [this]() { SpawnPlatformAtFeet(); });
+    AddMod(1, "spawnwall", "Spawn Wall at Aim", ModType::Action, nullptr, [this]() { SpawnWallAtAim(); });
 
     // --- Visuals (2) extra ---
     AddSlider(4, "esprange", "ESP Range", 20.f, 200.f, 5.f, 90.f, [this](float v) {
@@ -7518,22 +7511,22 @@ void Menu::BuildUniversalExtras() {
     }, nullptr, {}, false, nullptr,
         "Resets Universal Size, Size Preset, Player Size and Player Size Slider to 1x and restores the captured player scale baseline.");
 
-    // ---------------- Universal platforms (World) ----------------
-    AddMod(5, "plat_hands", "Platforms (Hands - Universal)", ModType::Toggle, [this](bool on) {
+    // ---------------- Universal platforms (Movement) ----------------
+    AddMod(1, "plat_hands", "Platforms (Hands - Universal)", ModType::Toggle, [this](bool on) {
         coolPlatUniOn = on;
         CoolPlatformsSetEnabled(6, on);
         Notify(on ? "Universal hand platforms ON (hold grip)" : "Universal hand platforms OFF", 1.7f);
     }, nullptr, nullptr, {}, false, nullptr,
         "Hold left or right grip to spawn a solid neon cool platform under that hand in ANY Unity game, including games without their own platform tab. Uses Platform Color styles and Platform Size.");
-    AddMod(5, "plat_aim", "Spawn Platform at Aim", ModType::Action, nullptr, [this]() {
+    AddMod(1, "plat_aim", "Spawn Platform at Aim", ModType::Action, nullptr, [this]() {
         SpawnCoolPlatformAtAim();
     }, nullptr, {}, false, nullptr,
         "Raycasts from your aim/camera (fallback 4.5m ahead) and spawns a solid neon cool platform at the hit point. Honors Platform Size and Platform Color in every game.");
-    AddMod(5, "plat_stairs", "Spawn Platform Stairs (4)", ModType::Action, nullptr, [this]() {
+    AddMod(1, "plat_stairs", "Spawn Platform Stairs (4)", ModType::Action, nullptr, [this]() {
         SpawnCoolPlatformStairs();
     }, nullptr, {}, false, nullptr,
         "Spawns four ascending neon platforms along your aim direction starting at the aim hit (or 4.5m ahead), handy for climbing in any Unity game. Honors Platform Size and Platform Color.");
-    AddMod(5, "plat_clear", "Clear Spawned Platforms", ModType::Action, nullptr, [this]() {
+    AddMod(1, "plat_clear", "Clear Spawned Platforms", ModType::Action, nullptr, [this]() {
         ClearCoolPlatformsSpawned();
     }, nullptr, {}, false, nullptr,
         "Destroys every platform spawned by the shared cool-platform system (feet, aim, stairs, gun) while leaving hand platforms and world objects intact.");

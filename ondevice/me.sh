@@ -1,13 +1,13 @@
 #!/system/bin/sh
-# ME Universal Menu v4.1.5 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.2.0 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 set -u
 
-VERSION="4.1.5"
+VERSION="4.2.0"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="2991aeb1db665ff5b2d69c851775ce5a"
+LIB_MD5="6815c5cda33e40618d509522cb7d079a"
 FRIDA_MD5="d48664aa59adc43180f8b47262ec624d"
-LIB_SIZE=13432000
+LIB_SIZE=14190912
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -371,12 +371,21 @@ inject_proc() {
   chmod 755 "$DST" 2>/dev/null || true
   chcon "$CTX" "$FILES" "$DST" 2>/dev/null || true
 
+  API_LEVEL="$(getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n')"
+  case "$API_LEVEL" in
+    ''|*[!0-9]*) warn "could not read ro.build.version.sdk for the Frida agent patch."; return 1 ;;
+  esac
+  if [ "$API_LEVEL" -lt 1 ] || [ "$API_LEVEL" -gt 99 ]; then
+    warn "invalid Android API level '$API_LEVEL' for the Frida agent patch."
+    return 1
+  fi
+
   DL_JS="$DIR/.me_dlopen.$$.js"
   OL_JS="$DIR/.me_onload.$$.js"
   DL_LOG="$DIR/.me_dlopen.$$.log"
   OL_LOG="$DIR/.me_onload.$$.log"
-  sed "s|@LIB_PATH@|$DST|g" "$DIR/me_dlopen.js.in" > "$DL_JS" 2>/dev/null || { warn "could not create dlopen loader script"; return 1; }
-  cp "$DIR/me_onload.js.in" "$OL_JS" 2>/dev/null || { warn "could not create onload loader script"; rm -f "$DL_JS" 2>/dev/null || true; return 1; }
+  sed -e "s|@LIB_PATH@|$DST|g" -e "s|@API_LEVEL@|$API_LEVEL|g" "$DIR/me_dlopen.js.in" > "$DL_JS" 2>/dev/null || { warn "could not create dlopen loader script"; return 1; }
+  sed -e "s|@API_LEVEL@|$API_LEVEL|g" "$DIR/me_onload.js.in" > "$OL_JS" 2>/dev/null || { warn "could not create onload loader script"; rm -f "$DL_JS" 2>/dev/null || true; return 1; }
   chmod 600 "$DL_JS" "$OL_JS" 2>/dev/null || true
 
   : > "$LOG" 2>/dev/null || true

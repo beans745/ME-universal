@@ -1,4 +1,4 @@
-ME Universal Menu v4.1.5 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.2.0 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -8,8 +8,9 @@ cannot run natively inside the Quest's arm64 Android shell.
 Bundle files (usually installed under /data/local/tmp/me):
   me.sh                  Interactive on-device injector (main program)
   frida-inject           Official Frida 17.32.1 frida-inject (android-arm64)
-  libIIUniversalMenu.so  ME Universal Menu v4.1.5
-                         (md5 2991aeb1db665ff5b2d69c851775ce5a)
+  libIIUniversalMenu.so  ME Universal Menu v4.2.0
+                         (md5 6815c5cda33e40618d509522cb7d079a,
+                         14190912 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
@@ -18,7 +19,9 @@ The two-stage load matches the desktop injector: stage 1 calls
 dlopen(RTLD_NOW) in a short-lived attach and detaches; after a pause,
 stage 2 attaches again in a fresh session and calls JNI_OnLoad with the
 existing JavaVM.  This avoids the Module.load() gum-js-loop crash on
-Unity IL2CPP games.
+Unity IL2CPP games.  Before either stage runs, the scripts patch Frida's
+cached Android API level (read from ro.build.version.sdk) so Android 14+
+does not report API level 0 through the legacy property API.
 
 Run (from a root shell on the Quest, with your Unity game already open):
   sh /data/local/tmp/me/me.sh

@@ -16,10 +16,10 @@ import zipfile
 
 VERSION_NAME = "1.0"
 VERSION_CODE = 1
-MENU_VERSION = "4.1.5"
+MENU_VERSION = "4.2.0"
 BUNDLE_URL = (
     "https://raw.githubusercontent.com/beans745/ME-universal/"
-    "7332b3223f3a43b39804d2dda29341c5cde2911f/ondevice/me-device.zip"
+    "main/ondevice/me-device.zip"
 )
 PACKAGE = "dev.beans745.meinjector"
 

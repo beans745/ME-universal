@@ -95,7 +95,7 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v3.7 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v4.2.0 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     BuildMods();
@@ -1031,7 +1031,7 @@ void* Menu::FindObjectFromInstanceId(int id) {
     static bool tried = false;
     if (!tried) {
         tried = true;
-        if (api.resolve_icall) fn = reinterpret_cast<Fn>(api.resolve_icall("UnityEngine.Object::FindObjectFromInstanceID"));
+        if (api.resolve_icall) fn = reinterpret_cast<Fn>(SafeResolveIcall("UnityEngine.Object::FindObjectFromInstanceID"));
         if (!fn) Log("FindObjectFromInstanceID icall unavailable");
     }
     if (!fn || id == 0) return nullptr;
@@ -1058,11 +1058,26 @@ bool Menu::IsOurObject(void* go) {
     return n.rfind("IIUni", 0) == 0;
 }
 
+// v4.2 curation: keep only the requested feature set.
+//  - Cat 3 is now Cosmetics (cos_* only): all local gun mods are removed.
+//  - Cat 8 is now Emotes (emote_* only): local spawners/FX/builder mods removed.
+//  - Cat 12 keeps network pranks (troll_net_*) plus the universal lag mods (lag_*).
+//  - Client-side monster spawners (gunmonster / monster_*) are removed everywhere.
+static bool IsModIdAllowed(int cat, const char* id) {
+    if (!id || !*id) return false;
+    if (strcmp(id, "gunmonster") == 0 || strncmp(id, "monster_", 8) == 0) return false;
+    if (cat == 3) return strncmp(id, "cos_", 4) == 0;
+    if (cat == 8) return strncmp(id, "emote_", 6) == 0;
+    if (cat == 12) return strncmp(id, "troll_net_", 10) == 0 || strncmp(id, "lag_", 4) == 0;
+    return true;
+}
+
 Mod* Menu::AddMod(int cat, const char* id, const char* label, ModType type,
                   std::function<void(bool)> onToggle, std::function<void()> onAction,
                   std::function<void(int)> onCycle, std::initializer_list<const char*> values,
                   bool danger, std::function<void(float)> onTick, const char* desc) {
     if (cat < 0 || cat >= (int) cats.size()) return nullptr;
+    if (!IsModIdAllowed(cat, id)) return nullptr;
     Mod m;
     m.id = id;
     m.label = label;
@@ -1093,6 +1108,7 @@ Mod* Menu::AddMod(int cat, const char* id, const char* label, ModType type,
 Mod* Menu::AddSlider(int cat, const char* id, const char* label, float mn, float mx, float step, float def,
                      std::function<void(float)> onSlide, const char* unit, int decimals, const char* desc) {
     if (cat < 0 || cat >= (int) cats.size()) return nullptr;
+    if (!IsModIdAllowed(cat, id)) return nullptr;
     Mod m;
     m.id = id;
     m.label = label;
@@ -1326,6 +1342,9 @@ void Menu::ResetAllMods() {
             }
         }
     }
+    // v4.3: stop network lag flooding and restore any saved cosmetic state.
+    LagReset();
+    CosmeticsReset();
     pendingBind = false;
     ReleaseGrab();
     gunMagnetRb = nullptr;
@@ -1476,6 +1495,8 @@ void Menu::ModsTick(float d, float rd) {
     SB::Tick(rd);
     HugeTick(rd);
     TrollTick(rd);
+    CosmeticsTick(rd);
+    LagTick(rd);
     if (overlayCleanupPending) {
         overlayCleanupPending = false;
         if (!espEnabled && !tracersEnabled && !NetPrefabScannerActive()) CleanupOverlayPools();

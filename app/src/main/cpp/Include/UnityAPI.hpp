@@ -181,7 +181,7 @@ inline void* TypeObj(const void* cls) {
     const void* type = api.class_get_type(cls);
     void* obj = type ? api.type_get_object(type) : nullptr;
     g_typeObjCache[cls] = obj;
-    if (obj) g_typeObjHandles.push_back(api.gchandle_new(obj, true));
+    if (obj && api.gchandle_new) g_typeObjHandles.push_back(api.gchandle_new(obj, true));
     return obj;
 }
 
@@ -190,7 +190,7 @@ inline void* PinnedString(const char* s) {
     auto it = g_pinnedStrings.find(s);
     if (it != g_pinnedStrings.end()) return it->second;
     void* str = NewStringRaw(s);
-    if (str) api.gchandle_new(str, true);
+    if (str && api.gchandle_new) api.gchandle_new(str, true);
     g_pinnedStrings[s] = str;
     return str;
 }
@@ -234,27 +234,94 @@ inline void Destroy(void* obj) {
     if (Obj_Destroy.valid()) CallS<void>(Obj_Destroy, obj);
 }
 
-inline Vector3 GetPosition(void* tr) { return CallI<Vector3>(Tr_get_position, tr); }
-inline void SetPosition(void* tr, Vector3 v) { CallI<void>(Tr_set_position, tr, v); }
-inline Vector3 GetLocalPosition(void* tr) { return CallI<Vector3>(Tr_get_localPosition, tr); }
-inline void SetLocalPosition(void* tr, Vector3 v) { CallI<void>(Tr_set_localPosition, tr, v); }
-inline Quaternion GetRotation(void* tr) { return CallI<Quaternion>(Tr_get_rotation, tr); }
-inline void SetRotation(void* tr, Quaternion q) { CallI<void>(Tr_set_rotation, tr, q); }
-inline Quaternion GetLocalRotation(void* tr) { return CallI<Quaternion>(Tr_get_localRotation, tr); }
-inline void SetLocalRotation(void* tr, Quaternion q) { CallI<void>(Tr_set_localRotation, tr, q); }
-inline Vector3 GetForward(void* tr) { return CallI<Vector3>(Tr_get_forward, tr); }
-inline Vector3 GetRight(void* tr) { return CallI<Vector3>(Tr_get_right, tr); }
-inline Vector3 GetUp(void* tr) { return CallI<Vector3>(Tr_get_up, tr); }
-inline Vector3 GetLocalScale(void* tr) { return CallI<Vector3>(Tr_get_localScale, tr); }
-inline void SetLocalScale(void* tr, Vector3 v) { CallI<void>(Tr_set_localScale, tr, v); }
-inline void* GetParent(void* tr) { return Tr_get_parent.valid() ? CallI<void*>(Tr_get_parent, tr) : nullptr; }
-inline void SetParent(void* tr, void* parent) {
-    if (tr && parent && Tr_SetParent.valid()) CallI<void>(Tr_SetParent, tr, parent);
+// Cheap native sanity check for managed-object pointers before passing them to
+// Unity icalls. A stale/corrupt Transform pointer (seen in the wild as a value
+// pointing into libil2cpp .bss) otherwise reaches libunity and crashes inside
+// Transform.get_position/set_position. Every real IL2CPP object starts with a
+// readable Il2CppClass* whose name pointer is a printable identifier.
+inline bool IsPlausibleObject(void* obj) {
+    if (!obj || !IsReadableAddress(obj, 0x10)) return false;
+    void* klass = nullptr;
+    memcpy(&klass, obj, sizeof(klass));
+    if (!klass || !IsReadableAddress(klass, 0x20)) return false;
+    void* name = nullptr;
+    memcpy(&name, reinterpret_cast<char*>(klass) + 0x10, sizeof(name));
+    if (!name || !IsReadableAddress(name, 2)) return false;
+    unsigned char c0 = *reinterpret_cast<unsigned char*>(name);
+    return (c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_';
 }
-inline int ChildCount(void* tr) { return CallI<int>(Tr_get_childCount, tr); }
-inline void* GetChild(void* tr, int i) { return CallI<void*>(Tr_GetChild, tr, i); }
-inline Vector3 TransformPoint(void* tr, Vector3 p) { return CallI<Vector3>(Tr_TransformPoint, tr, p); }
-inline Vector3 InverseTransformPoint(void* tr, Vector3 p) { return CallI<Vector3>(Tr_InverseTransformPoint, tr, p); }
+
+inline Vector3 GetPosition(void* tr) {
+    if (!IsPlausibleObject(tr)) return Vector3(0, 0, 0);
+    return CallI<Vector3>(Tr_get_position, tr);
+}
+inline void SetPosition(void* tr, Vector3 v) {
+    if (IsPlausibleObject(tr)) CallI<void>(Tr_set_position, tr, v);
+}
+inline Vector3 GetLocalPosition(void* tr) {
+    if (!IsPlausibleObject(tr)) return Vector3(0, 0, 0);
+    return CallI<Vector3>(Tr_get_localPosition, tr);
+}
+inline void SetLocalPosition(void* tr, Vector3 v) {
+    if (IsPlausibleObject(tr)) CallI<void>(Tr_set_localPosition, tr, v);
+}
+inline Quaternion GetRotation(void* tr) {
+    if (!IsPlausibleObject(tr)) return Quaternion(0, 0, 0, 1);
+    return CallI<Quaternion>(Tr_get_rotation, tr);
+}
+inline void SetRotation(void* tr, Quaternion q) {
+    if (IsPlausibleObject(tr)) CallI<void>(Tr_set_rotation, tr, q);
+}
+inline Quaternion GetLocalRotation(void* tr) {
+    if (!IsPlausibleObject(tr)) return Quaternion(0, 0, 0, 1);
+    return CallI<Quaternion>(Tr_get_localRotation, tr);
+}
+inline void SetLocalRotation(void* tr, Quaternion q) {
+    if (IsPlausibleObject(tr)) CallI<void>(Tr_set_localRotation, tr, q);
+}
+inline Vector3 GetForward(void* tr) {
+    if (!IsPlausibleObject(tr)) return Vector3(0, 0, 1);
+    return CallI<Vector3>(Tr_get_forward, tr);
+}
+inline Vector3 GetRight(void* tr) {
+    if (!IsPlausibleObject(tr)) return Vector3(1, 0, 0);
+    return CallI<Vector3>(Tr_get_right, tr);
+}
+inline Vector3 GetUp(void* tr) {
+    if (!IsPlausibleObject(tr)) return Vector3(0, 1, 0);
+    return CallI<Vector3>(Tr_get_up, tr);
+}
+inline Vector3 GetLocalScale(void* tr) {
+    if (!IsPlausibleObject(tr)) return Vector3(1, 1, 1);
+    return CallI<Vector3>(Tr_get_localScale, tr);
+}
+inline void SetLocalScale(void* tr, Vector3 v) {
+    if (IsPlausibleObject(tr)) CallI<void>(Tr_set_localScale, tr, v);
+}
+inline void* GetParent(void* tr) {
+    if (!IsPlausibleObject(tr)) return nullptr;
+    return Tr_get_parent.valid() ? CallI<void*>(Tr_get_parent, tr) : nullptr;
+}
+inline void SetParent(void* tr, void* parent) {
+    if (IsPlausibleObject(tr) && IsPlausibleObject(parent) && Tr_SetParent.valid())
+        CallI<void>(Tr_SetParent, tr, parent);
+}
+inline int ChildCount(void* tr) {
+    if (!IsPlausibleObject(tr)) return 0;
+    return CallI<int>(Tr_get_childCount, tr);
+}
+inline void* GetChild(void* tr, int i) {
+    if (!IsPlausibleObject(tr)) return nullptr;
+    return CallI<void*>(Tr_GetChild, tr, i);
+}
+inline Vector3 TransformPoint(void* tr, Vector3 p) {
+    if (!IsPlausibleObject(tr)) return p;
+    return CallI<Vector3>(Tr_TransformPoint, tr, p);
+}
+inline Vector3 InverseTransformPoint(void* tr, Vector3 p) {
+    if (!IsPlausibleObject(tr)) return p;
+    return CallI<Vector3>(Tr_InverseTransformPoint, tr, p);
+}
 
 inline void* CompTransform(void* comp) {
     if (!comp || !Comp_get_transform.valid()) return nullptr;
@@ -320,6 +387,17 @@ inline std::vector<void*> FindObjectsOfType(const void* cls) {
     if (Obj_FindObjectsByType3.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsByType3, typeObj, 0, 0));
     if (Obj_FindObjectsByType.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsByType, typeObj, 0));
     if (Obj_FindObjectsOfType2.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsOfType2, typeObj, false));
+    // Last-resort cross-version fallback for builds where Object.FindObjectsOfType
+    // is stripped or renamed: Resources.FindObjectsOfTypeAll(Type) still exists
+    // in every Unity version. Includes assets/prefabs, so callers must treat the
+    // results defensively (IsAlive checks are already used everywhere).
+    if (Res_FindObjectsOfTypeAll.valid()) {
+        auto v = ArrayToVector(CallS<void*>(Res_FindObjectsOfTypeAll, typeObj));
+        std::vector<void*> scene;
+        scene.reserve(v.size());
+        for (void* o : v) if (o && IsAlive(o)) scene.push_back(o);
+        return scene;
+    }
     return {};
 }
 
@@ -1862,10 +1940,10 @@ inline bool Init() {
         XR_GetLocalPosition = FindMethod(cXRInputTracking, "GetLocalPosition", {TS::Wildcard()});
         XR_GetLocalRotation = FindMethod(cXRInputTracking, "GetLocalRotation", {TS::Wildcard()});
     }
-    xrTryBool = reinterpret_cast<FnTryBool>(api.resolve_icall("UnityEngine.XR.InputDevices::TryGetFeatureValue_bool"));
-    xrTryFloat = reinterpret_cast<FnTryFloat>(api.resolve_icall("UnityEngine.XR.InputDevices::TryGetFeatureValue_float"));
-    xrTryVec2 = reinterpret_cast<FnTryVec2>(api.resolve_icall("UnityEngine.XR.InputDevices::TryGetFeatureValue_Vector2f"));
-    xrHaptic = reinterpret_cast<FnHaptic>(api.resolve_icall("UnityEngine.XR.InputDevices::SendHapticImpulse"));
+    xrTryBool = reinterpret_cast<FnTryBool>(SafeResolveIcall("UnityEngine.XR.InputDevices::TryGetFeatureValue_bool"));
+    xrTryFloat = reinterpret_cast<FnTryFloat>(SafeResolveIcall("UnityEngine.XR.InputDevices::TryGetFeatureValue_float"));
+    xrTryVec2 = reinterpret_cast<FnTryVec2>(SafeResolveIcall("UnityEngine.XR.InputDevices::TryGetFeatureValue_Vector2f"));
+    xrHaptic = reinterpret_cast<FnHaptic>(SafeResolveIcall("UnityEngine.XR.InputDevices::SendHapticImpulse"));
     if (cControllerInputPoller) {
         CIP_TriggerFloat = FindMethod(cControllerInputPoller, "TriggerFloat", {TS::Wildcard()}, false);
         CIP_GripFloat = FindMethod(cControllerInputPoller, "GripFloat", {TS::Wildcard()}, false);

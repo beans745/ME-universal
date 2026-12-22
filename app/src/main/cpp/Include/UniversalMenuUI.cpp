@@ -786,7 +786,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.1.5");
+    SetUiTextString(headerSubT, "v4.2.0");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(descTitleT, "WELCOME");
     SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
@@ -1074,7 +1074,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.1.5";
+    sub += "v4.2.0";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");

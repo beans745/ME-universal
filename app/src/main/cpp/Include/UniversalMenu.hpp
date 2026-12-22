@@ -1449,6 +1449,13 @@ public:
     UiText homeT, backT;
     void BuildTrollMods();
     void TrollTick(float rd);
+    // ---- v4.3: universal network lag + auto-detected cosmetics
+    void BuildLagMods();
+    void LagTick(float rd);
+    void LagReset();
+    void BuildCosmeticMods();
+    void CosmeticsTick(float rd);
+    void CosmeticsReset();
     void PushNavHistory();
     void NavHome();
     void NavBack();

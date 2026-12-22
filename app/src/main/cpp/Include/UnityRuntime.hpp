@@ -290,6 +290,13 @@ bool AttachThread();
 bool InitImages();
 void RefreshImages();
 
+// Cross-version memory probing helpers backed by /proc/self/maps. Used to
+// validate MethodInfo pointers / Il2CppType pointers before dereferencing them
+// on Unity versions whose layouts differ.
+bool IsReadableAddress(const void* addr, size_t size = 1);
+bool IsExecutableAddress(const void* addr);
+void* SafeResolveIcall(const char* name);
+
 struct ImageEntry { const void* image; const char* name; };
 const std::vector<ImageEntry>& Images();
 const void* FindImage(const char* name);
