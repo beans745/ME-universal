@@ -1,16 +1,16 @@
 #!/system/bin/sh
-# ME Universal Menu v4.9.0 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.9.1 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.9.0"
+VERSION="4.9.1"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="334f39299556addc0014d590244cf40a"
+LIB_MD5="8d2c82db923d846dc0cca13815c30121"
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14146552
+LIB_SIZE=14151056
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -554,6 +554,31 @@ prepare_stealth_bin() {
   return 0
 }
 
+# Kill orphaned injector sessions left behind by an earlier app update/reinstall.
+# An old interactive `sh .../me.sh` can otherwise stay alive and deploy a stale
+# in-memory copy of the payload while a new APK is being installed.
+kill_stale_injectors() {
+  _self_pid="$$"
+  for _p in /proc/[0-9]*; do
+    _q="${_p#/proc/}"
+    [ "$_q" = "$_self_pid" ] && continue
+    [ -r "$_p/cmdline" ] || continue
+    _a0="$(tr '\0' '\n' < "$_p/cmdline" 2>/dev/null | sed -n '1p')"
+    _a1="$(tr '\0' '\n' < "$_p/cmdline" 2>/dev/null | sed -n '2p')"
+    case "$_a0" in
+      sh|*/sh|dash|*/dash|bash|*/bash) ;;
+      *) continue ;;
+    esac
+    case "$_a1" in
+      "$DIR/me.sh"|/data/local/tmp/me/me.sh)
+        if kill -9 "$_q" 2>/dev/null; then
+          say "Stopped stale injector session (pid $_q)."
+        fi ;;
+    esac
+  done
+  return 0
+}
+
 detach_frida() {
   fp="$1"
   if kill -0 "$fp" 2>/dev/null; then
@@ -596,6 +621,18 @@ inject_proc() {
   fi
 
   ensure_payload || return 1
+  kill_stale_injectors
+  SRC="$DIR/libIIUniversalMenu.so"
+  SRC_MD5="$(md5sum "$SRC" 2>/dev/null | awk '{print $1}')"
+  if [ -z "$SRC_MD5" ] || [ "$SRC_MD5" != "$LIB_MD5" ]; then
+    rm -f "$DIR/.payload.ok" 2>/dev/null || true
+    ensure_payload || return 1
+    SRC_MD5="$(md5sum "$SRC" 2>/dev/null | awk '{print $1}')"
+  fi
+  if [ -z "$SRC_MD5" ] || [ "$SRC_MD5" != "$LIB_MD5" ]; then
+    warn "payload library checksum mismatch (got ${SRC_MD5:-missing}, need $LIB_MD5 for v$VERSION)"
+    return 1
+  fi
   prepare_stealth_bin || { warn "could not prepare the stealth injector binary in $STEALTH_DIR"; return 1; }
 
   FILES="/data/user/$user/$pkg/files"
@@ -615,7 +652,6 @@ inject_proc() {
   chmod 755 "$TMP" 2>/dev/null || true
   chcon "$CTX" "$TMP" 2>/dev/null || true
 
-  SRC_MD5="$(md5sum "$SRC" 2>/dev/null | awk '{print $1}')"
   TMP_MD5="$(md5sum "$TMP" 2>/dev/null | awk '{print $1}')"
   if [ -z "$SRC_MD5" ] || [ "$SRC_MD5" != "$TMP_MD5" ]; then
     rm -f "$TMP" 2>/dev/null || true
@@ -627,6 +663,11 @@ inject_proc() {
   chmod 771 "$FILES" 2>/dev/null || true
   chmod 755 "$DST" 2>/dev/null || true
   chcon "$CTX" "$FILES" "$DST" 2>/dev/null || true
+  DST_MD5="$(md5sum "$DST" 2>/dev/null | awk '{print $1}')"
+  if [ -z "$DST_MD5" ] || [ "$DST_MD5" != "$LIB_MD5" ]; then
+    warn "deployed library checksum mismatch (got ${DST_MD5:-missing}, need $LIB_MD5 for v$VERSION)"
+    return 1
+  fi
 
   API_LEVEL="$(getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n')"
   case "$API_LEVEL" in
@@ -741,7 +782,7 @@ inject_proc() {
   sleep 4
   if kill -0 "$pid" 2>/dev/null; then
     say "Injected ME Universal Menu into $(label_for_pkg "$pkg") (pid $pid)."
-    say "Go back to the game and press A on the right controller to open the menu."
+    say "Go back to the game and press Y on the left controller to open the menu."
     return 0
   fi
   warn "Game process exited after JNI_OnLoad. Check logs: sh $SELF logs"
@@ -1035,6 +1076,8 @@ usage() {
   echo "Aliases: fearing, gorilla, animal, dumb, kord"
   echo "Any other 64-bit Unity IL2CPP package can be given as a package name."
 }
+
+kill_stale_injectors
 
 case "${1:-}" in
   ''|menu|ui)

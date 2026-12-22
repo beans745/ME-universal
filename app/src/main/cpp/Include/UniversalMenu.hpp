@@ -207,7 +207,7 @@ public:
     static constexpr int MAX_CATS = 13;
     static constexpr int MAX_GROUPS = 10;
     static constexpr int ITEM_SLOTS = 8;
-    static constexpr int ANIM_SLOTS = MAX_CATS + ITEM_SLOTS + 6; // rail + rows + prev/next/close/home/back/handheld
+    static constexpr int ANIM_SLOTS = MAX_CATS + ITEM_SLOTS + 7; // rail + rows + prev/next/close/home/back/handheld/search
     static constexpr float PANEL_W = 1180.f, PANEL_H = 800.f;
     static constexpr float BASE_SCALE = 0.00082f;
 
@@ -1544,6 +1544,12 @@ public:
     void CloseSearchKeyboard(bool commit);
     void ExitSearch();
     bool SearchActive() const { return searchActive; }
+
+    // ---- v4.9.1: handheld fingertip click point + visible fingertip ball
+    void* uiTouchFingerT = nullptr;
+    Vector3 uiTouchPoint{};
+    bool uiTouchPointValid = false;
+    void* ResolveGtFingertip(bool right, void* rig);
 };
 
 extern Menu* g_menu;

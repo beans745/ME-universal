@@ -48,7 +48,7 @@ Quick start (Windows)
        codec, UnityWorker, Work-N), and the helper runs through a hardlink
        named media.codec. Both attaches detach when the stage finishes; no
        Frida server or port remains after injection.
-  3. In the game, press A on the right controller to open the menu.
+  3. In the game, press Y on the left controller to open the menu.
      - Every menu section now has sub-tabs along the top of the mod list to
        group its mods (for example "Net Prefabs" under Server); L-Stick
        switches tabs, R-Stick scrolls pages. The SEARCH button sits in the top
@@ -87,7 +87,7 @@ Quick start (Linux)
      - The first run unpacks the bundled stealth inject engine into
        ~/.cache/me-universal (override with ME_CACHE_DIR). No Frida server or
        port is used.
-  5. In the game, press A on the right controller to open the menu.
+  5. In the game, press Y on the left controller to open the menu.
   6. No server cleanup is needed after stealth injection. If an older version
      left a legacy server/forward behind, run "./injectmenu.sh stop" once.
 
@@ -125,6 +125,55 @@ Quick start (Linux)
 
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
+
+ME universal v4.9.1 "Left-Y toggle + gorilla fingertip touch ball + finished search"
+----------------------------------------------------------------------------------
+  - Menu toggle is now Y on the LEFT controller only:
+      * In XR the toggle reads ControllerInputPoller.SecondaryButtonPress for
+        XRNode.LeftHand (Y); A/B on the right controller are no longer bound to
+        the menu. Legacy XR input reads the left controller SecondaryButton,
+        and desktop input keeps Y key / F1 / right mouse as fallbacks.
+      * Toggling is edge-triggered, resets handheld touch state, and applies a
+        short 0.15 s touch grace window so the panel cannot spawn under a
+        hovering fingertip and click by itself. Hints, injector messages and
+        docs now all say Y on the left controller.
+  - Handheld touch clicks at the real gorilla fingertip with a visible ball:
+      * Gorilla Tag: resolves the local VRRig's leftIndex/rightIndex VRMapIndex,
+        fingerBone3 and the live f_index.03.<L|R>_end Transform, so hit testing,
+        hover, clicks and slider/scrollbar drag use the exact visual fingertip
+        instead of the controller grip ~30 cm behind the hand.
+      * A small 2.2 cm ball is pinned to the fingertip while handheld mode is on
+        (no longer hidden in touch mode) and tints on hover/press/active button.
+      * Falls back to the tracked hand transform, then the ray pointer, in
+        non-Gorilla Tag games or if the fingertip transform is unavailable.
+  - Search feature finished and polished:
+      * SEARCH now has the same hover-lift / press-sink animation and color
+        states as the other bottom buttons; pressing it (now reliably reachable
+        by fingertip) opens the on-panel QWERTY keyboard, lets you type words,
+        and DONE runs multi-word search across category, label, id, description,
+        group and option values.
+      * Results show "[Category] mod", result count and paging; sliders,
+        dropdowns and toggles work from search hits. Empty results show a clear
+        "No mods matched" description; SEARCH edits the current query, and BACK
+        / HOME / a category tab exits search.
+  - Injector hardening:
+      * The app bootstrap and me.sh both stop stale interactive
+        `sh .../me.sh` sessions before swapping the payload or injecting,
+        so an old session left behind by an earlier app version cannot
+        deploy a stale v4.5.0/v4.9.0 payload after an app update.
+      * Injection re-verifies the staged payload library md5 and the deployed
+        library md5 in the game's files directory before running the loaders.
+  - Bundle/versions updated to v4.9.1:
+      * ME-Injector.apk v4.9.1 (versionCode 491), md5
+        8694b034c42ffbe5cd1111cc17715d43 (40083809 bytes).
+      * ondevice/me-device.zip md5 f8b5feb0b9f7a3b2eda21e61c4f21793
+        (40043018 bytes), libIIUniversalMenu.so md5
+        8d2c82db923d846dc0cca13815c30121 (14151056 bytes).
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Preserved: authenticated dev.vrfrida untouched, two-stage stealth
+    injection, TDiB block, hidden sensorhub/45129 untouched, private/offline
+    lobbies only, v4.9 high-contrast UI redesign, existing themes/web GUI/mods.
 
 ME universal v4.9.0 "High-contrast readable menu redesign + reliable payload updates"
 ------------------------------------------------------------------------------------
@@ -865,7 +914,7 @@ What is in this folder
                            installed on the headset and NOT needed for
                            injection. For the standalone on-device root
                            injector use android-injector\ME-Injector.apk
-                           (v4.9.0, bundles the same payload as me-device.zip).
+                           (v4.9.1, bundles the same payload as me-device.zip).
   android-injector\        Standalone root-wrapper APK project + signed
                            ME-Injector.apk (root/su required, no PC needed).
   ondevice\                On-device arm64 stealth bundle (me-device.zip,

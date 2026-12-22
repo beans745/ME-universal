@@ -104,7 +104,7 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v4.9.0 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v4.9.1 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     BuildMods();
@@ -868,9 +868,9 @@ void Menu::UpdateInput() {
             xr = true;
             in.xrActive = true;
             in.rightTrigger = XRNodeFloat(CIP_TriggerFloat, 5) > 0.45f;
-            // Menu toggle uses A (right controller primary button); keep secondary only as a fallback.
-            in.rightSecondary = CIP_PrimaryButtonPress.valid() ? XRNodeBool(CIP_PrimaryButtonPress, 5)
-                                                               : XRNodeBool(CIP_SecondaryButtonPress, 5);
+            // B (right secondary) is kept distinct from the menu toggle.
+            in.rightSecondary = CIP_SecondaryButtonPress.valid() ? XRNodeBool(CIP_SecondaryButtonPress, 5)
+                                                                 : false;
             in.rightGrip = XRNodeFloat(CIP_GripFloat, 5) > 0.5f ||
                            (CIP_GetGrab.valid() && XRNodeBool(CIP_GetGrab, 5));
             inputLeftGrip = XRNodeFloat(CIP_GripFloat, 4) > 0.5f ||
@@ -879,8 +879,11 @@ void Menu::UpdateInput() {
             v = XRNodeVec2(CIP_Primary2DAxis, 5);
             in.rightStick = (std::fabs(v.x) > 0.02f || std::fabs(v.y) > 0.02f) ? v : Vector2(0, 0);
             in.leftTrigger = XRNodeFloat(CIP_TriggerFloat, 4) > 0.45f;
-            // Left controller secondary button (Y).
-            in.leftSecondary = XRNodeBool(CIP_SecondaryButtonPress, 4);
+            // Menu toggle is Y on the LEFT controller (secondary button, XRNode.LeftHand=4).
+            // Fall back to the left primary button only if the secondary method is absent.
+            in.leftSecondary = CIP_SecondaryButtonPress.valid() ? XRNodeBool(CIP_SecondaryButtonPress, 4)
+                              : (CIP_PrimaryButtonPress.valid() ? XRNodeBool(CIP_PrimaryButtonPress, 4)
+                                                                : false);
             v = XRNodeVec2(CIP_Primary2DAxis, 4);
             in.leftStick = (std::fabs(v.x) > 0.02f || std::fabs(v.y) > 0.02f) ? v : Vector2(0, 0);
             in.mouseLeft = in.mouseRight = false;
@@ -940,8 +943,8 @@ void Menu::UpdateInput() {
                 bool b = false;
                 Vector2 v{};
                 in.rightTrigger = XRTryBool(rd.deviceId, PinnedString("TriggerButton"), b) ? b : false;
-                // Menu toggle is the right controller's A button (PrimaryButton), not B.
-                in.rightSecondary = XRTryBool(rd.deviceId, PinnedString("PrimaryButton"), b) ? b : false;
+                // Menu toggle is Y on the left controller (SecondaryButton); A/B stay free.
+                in.rightSecondary = XRTryBool(rd.deviceId, PinnedString("SecondaryButton"), b) ? b : false;
                 in.rightGrip = XRTryBool(rd.deviceId, PinnedString("GripButton"), b) ? b : false;
                 in.rightStick = XRTryVec2(rd.deviceId, PinnedString("Primary2DAxis"), v) ? v : Vector2(0, 0);
                 if (ld.deviceId != 0) {
@@ -1022,11 +1025,13 @@ void Menu::UpdateInput() {
     if (in.xrActive) {
         in.clickEdge = in.rightTriggerEdge;
         in.clickHeld = in.rightTrigger;
-        in.toggleEdge = in.rightSecondaryEdge;
+        // Open/close on Y (left controller secondary button) only.
+        in.toggleEdge = in.leftSecondaryEdge;
     } else {
         in.clickEdge = in.mouseLeftEdge;
         in.clickHeld = in.mouseLeft;
-        in.toggleEdge = in.mouseRightEdge || in.keyToggleEdge;
+        // Desktop: Y key, F1, or right mouse button toggles the menu.
+        in.toggleEdge = in.leftSecondaryEdge || in.mouseRightEdge || in.keyToggleEdge;
     }
 }
 

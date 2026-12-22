@@ -176,7 +176,7 @@ def print_logo(subtitle=""):
     palette = ["51", "45", "39", "33", "99", "141", "213"]
     for i, line in enumerate(lines):
         print(_paint(line, "1;38;5;%s" % palette[i % len(palette)]))
-    tag = "ME UNIVERSAL MENU  v4.9.0  \u00b7  Stealth Frida %s" % FRIDA_VERSION
+    tag = "ME UNIVERSAL MENU  v4.9.1  \u00b7  Stealth Frida %s" % FRIDA_VERSION
     if subtitle:
         tag += "  \u00b7  " + subtitle
     if not _UNICODE:
@@ -1761,7 +1761,7 @@ def inject_frida(game, pid, target):
         logs = recent_um_logs(15)
         extra = ("\nRecent UniversalMenu logs:\n  " + "\n  ".join(logs)) if logs else "\nRun the 'logs' command after the crash for details."
         raise RuntimeError("Target process died after JNI_OnLoad.%s" % extra)
-    _ok(clr("Menu injected successfully.", "green") + " Press A on the right controller to open it.")
+    _ok(clr("Menu injected successfully.", "green") + " Press Y on the left controller to open it.")
     _info("Stealth engine detached; no Frida server or listening port is left running.")
     _info("The menu stays loaded until %s is restarted." % game["label"])
     return "injected"
@@ -2313,7 +2313,7 @@ def main():
         return 0
     if first in ("version", "--version", "-v"):
         print_logo()
-        print("  ME universal injector " + clr("v4.9.0", "white") + "  " + clr("\u00b7", "gray") +
+        print("  ME universal injector " + clr("v4.9.1", "white") + "  " + clr("\u00b7", "gray") +
               "  stealth Frida " + clr(FRIDA_VERSION, "green"))
         return 0
     if first in ("check", "--check", "check-frida"):

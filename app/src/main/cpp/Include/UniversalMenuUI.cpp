@@ -1069,12 +1069,12 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME UNIVERSAL");
-    SetUiTextString(headerSubT, "v4.9.0");
+    SetUiTextString(headerSubT, "v4.9.1");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(handheldT, "HANDHELD ON");
     SetUiTextString(searchT, "SEARCH");
     SetUiTextString(descTitleT, "WELCOME");
-    SetUiTextString(descT, "Touch or point at a category, mod or button to see what it does. Trigger / touch: select or drag. R-Stick: pages. L-Stick: tabs. B: close.");
+    SetUiTextString(descT, "Touch or point at a category, mod or button to see what it does. Trigger / touch: select or drag. R-Stick: pages. L-Stick: tabs. Y (left controller): open / close.");
     SetUiTextString(pageT, "PAGE 1 / 1");
     SetUiTextString(prevT, "< PREV");
     SetUiTextString(nextT, "NEXT >");
@@ -1370,7 +1370,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.9.0";
+    sub += "v4.9.1";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME UNIVERSAL");
     SetUiTextString(handheldT, uiAnchorMode >= 3 ? "HANDHELD ON" : "HANDHELD OFF");
@@ -1393,7 +1393,7 @@ void Menu::RefreshTexts() {
     } else if (notifications && !notif.empty() && realNow < notifUntil) {
         ntext = notif;
     } else if (showHints && !topTabStrip) {
-        ntext = "Trigger / touch: select  |  R-Stick: pages  |  L-Stick: tabs  |  B: close  |  Player: " +
+        ntext = "Trigger / touch: select  |  R-Stick: pages  |  L-Stick: tabs  |  Y (left): open / close  |  Player: " +
                 (playerGO && IsAlive(playerGO) ? NameOf(playerGO) : std::string("not set"));
     } else {
         ntext = "";
@@ -1461,7 +1461,7 @@ void Menu::RefreshTexts() {
         dbody = (handOn
                     ? "Handheld touch mode is ON: the panel follows your " + holder +
                       " hand and your " + presser +
-                      " hand presses buttons directly (no ray pointer). "
+                      " gorilla index fingertip presses buttons directly (a small ball marks the exact click point). "
                     : std::string("Handheld touch mode is OFF: the panel is world-locked and the right-hand pointer selects items. "))
                 + "Click to switch. In handheld mode, touch a row and hold to drag sliders; move your hand away to release.";
     } else if (hoverSlot == 206) {
@@ -1475,7 +1475,7 @@ void Menu::RefreshTexts() {
         dbody = "Shows the next group of mods in this tab. Tip: use the scrollbar, R-Stick or PageDown / DownArrow.";
     } else if (hoverSlot == 202) {
         dtitle = "CLOSE MENU";
-        dbody = "Hides the panel without disabling active mods. Press B (or F1 / right mouse) to reopen.";
+        dbody = "Hides the panel without disabling active mods. Press Y on the left controller (or Y key / F1 / right mouse) to reopen.";
     } else if (hoverSlot == 203) {
         dtitle = "SCROLLBAR";
         dbody = "Drag up or down to jump through pages in this tab. Hover a row to see its description here.";
@@ -1485,12 +1485,21 @@ void Menu::RefreshTexts() {
     } else if (hoverSlot == 205) {
         dtitle = "BACK";
         dbody = "Returns to the previous tab, sub-tab or page (up to 24 steps of history). Home also saves your spot so Back can return to it.";
+    } else if (searchActive) {
+        dtitle = "SEARCH  /  " + searchQuery;
+        if (searchHits.empty()) {
+            dbody = "No mods matched. Tap SEARCH to try different words, or BACK / HOME / a category tab to exit search.";
+        } else {
+            dbody = std::to_string((int) searchHits.size()) +
+                    " matching mod(s). Tap a result to use it; use NEXT / PREV or R-Stick for more pages. "
+                    "Tap SEARCH to edit the query, or BACK / HOME / a category tab to exit search.";
+        }
     } else {
         dtitle = "ME UNIVERSAL  /  " + (cats.empty() ? std::string("MENU") : cats[catIndex].name);
         dbody = (uiAnchorMode >= 3
-                    ? "Touch a category, mod or button with your free hand to select it. Hold on a slider and move your hand to drag. "
+                    ? "Touch a category, mod or button with your free-hand gorilla fingertip to select it; the ball marks the click point. Hold on a slider and move your hand to drag. "
                     : "Point at a category, mod or button to see what it does. Trigger selects and drags sliders. ")
-                + std::string("R-Stick scrolls pages, L-Stick switches tabs, B closes.");
+                + std::string("R-Stick scrolls pages, L-Stick switches tabs, Y on the left controller opens / closes.");
     }
     SetUiTextString(descTitleT, descOn ? dtitle : std::string());
     SetUiTextString(descT, descOn ? dbody : std::string());
@@ -1505,15 +1514,15 @@ void Menu::RefreshTexts() {
         SetUiTextString(sideInfoT,
                         uiAnchorMode >= 3
                         ? "CONTROLS\n"
-                          "Touch     Select / drag\n"
+                          "Fingertip Select / drag\n"
                           "R-Stick   Page up / down\n"
                           "L-Stick   Previous / next tab\n"
-                          "B         Close menu"
+                          "Y (left)  Open / close menu"
                         : "CONTROLS\n"
                           "Trigger   Select / drag\n"
                           "R-Stick   Page up / down\n"
                           "L-Stick   Previous / next tab\n"
-                          "B         Close menu");
+                          "Y (left)  Open / close menu");
     } else {
         SetUiTextString(sideInfoT,
                         "STATUS\n"
@@ -1832,14 +1841,6 @@ void Menu::RefreshColors(bool force) {
             SetUiImageColor(activeBg, Color(0.115f, 0.165f, 0.310f, 0.97f * op), force);
             SetUiTextColor(activeT, Color(0.80f, 0.88f, 1.f, 0.96f * op), force);
         }
-
-        if (searchActive || searchTyping) {
-            SetUiImageColor(searchBg, Color(0.060f, 0.360f, 0.430f, 0.995f * op), force);
-            SetUiTextColor(searchT, Color(0.95f, 1.f, 1.f, op), force);
-        } else {
-            SetUiImageColor(searchBg, Color(0.115f, 0.165f, 0.310f, 0.97f * op), force);
-            SetUiTextColor(searchT, Color(0.88f, 0.93f, 1.f, 0.98f * op), force);
-        }
     }
 
     // ---- toast / notification pill (same slot as the sub-tab strip) ---------
@@ -2120,7 +2121,7 @@ void Menu::RefreshColors(bool force) {
     Color btnBase(0.115f, 0.165f, 0.320f, 1.f), btnHover(0.225f, 0.345f, 0.660f, 1.f);
     Color dangerBase(0.490f, 0.090f, 0.140f, 1.f), dangerHover(0.750f, 0.160f, 0.240f, 1.f);
     int bPrev = MAX_CATS + ITEM_SLOTS, bNext = bPrev + 1, bClose = bPrev + 2;
-    int bHome = bPrev + 3, bBack = bPrev + 4, bHandheld = bPrev + 5;
+    int bHome = bPrev + 3, bBack = bPrev + 4, bHandheld = bPrev + 5, bSearch = bPrev + 6;
     bool handheldOn = uiAnchorMode >= 3;
     SetUiImageColor(prevBg, btnColor(bPrev, btnBase, btnHover), force);
     SetUiImageColor(nextBg, btnColor(bNext, btnBase, btnHover), force);
@@ -2131,6 +2132,14 @@ void Menu::RefreshColors(bool force) {
         Color onBase(0.050f, 0.360f, 0.250f, 1.f), onHover(0.075f, 0.510f, 0.365f, 1.f);
         Color hc = btnColor(bHandheld, handheldOn ? onBase : btnBase, handheldOn ? onHover : btnHover);
         SetUiImageColor(handheldBg, hc, force);
+    }
+    {
+        bool searchHot = searchActive || searchTyping;
+        Color sBase = searchHot ? Color(0.060f, 0.360f, 0.300f, 1.f) : Color(0.115f, 0.210f, 0.400f, 1.f);
+        Color sHover = searchHot ? Color(0.090f, 0.510f, 0.420f, 1.f) : Color(0.230f, 0.400f, 0.700f, 1.f);
+        SetUiImageColor(searchBg, btnColor(bSearch, sBase, sHover), force);
+        SetUiTextColor(searchT, searchHot ? Color(0.95f, 1.f, 1.f, op)
+                                          : Color(0.90f, 0.96f, 1.f, 0.99f * op), force);
     }
     SetUiTextColor(prevT, Color(kWhite.r, kWhite.g, kWhite.b, op), force);
     SetUiTextColor(nextT, Color(kWhite.r, kWhite.g, kWhite.b, op), force);
@@ -2562,41 +2571,71 @@ bool Menu::MenuPointerLocal(Vector3& outPx, bool& inside) {
 void Menu::ResetHandTouch() {
     uiTouchHand = nullptr;
     uiTouchNextScan = 0.f;
-    uiTouchNextAt = 0.f;
+    // Brief grace window after a reset/open so a fingertip already hovering over
+    // where the panel appears cannot fire an accidental click on the first frame.
+    uiTouchNextAt = realNow + 0.15f;
     uiTouchDown = false;
     uiTouchEdge = false;
+    uiTouchFingerT = nullptr;
+    uiTouchPointValid = false;
 }
 
 // The handheld panel follows one hand; the other hand presses its front face.
 // Local panel coordinates use the same pixel space as the UGUI elements, so the
-// free hand's position can drive HitTestUI directly without a ray or pointer.
+// free hand's live fingertip position can drive HitTestUI directly without a ray.
 bool Menu::HandTouchLocal(Vector3& outPx, bool& inside) {
     inside = false;
     uiTouchEdge = false;
+    uiTouchPointValid = false;
     if (!uiRootTr || !IsAlive(uiRootTr) || uiAnchorMode < 3) return false;
+    // When the panel is held in the left hand (mode 3), the free hand is the right one.
+    bool rightFree = uiAnchorMode != 4;
     if (!uiTouchHand || !IsAlive(uiTouchHand) || realNow >= uiTouchNextScan) {
         uiTouchNextScan = realNow + 0.4f;
-        bool rightAnchor = uiAnchorMode == 4;
-        uiTouchHand = FindHandTransform(!rightAnchor);
+        void* prevFinger = uiTouchFingerT;
+        uiTouchHand = FindHandTransform(rightFree);
+        uiTouchFingerT = nullptr;
+        if (isGt) {
+            void* rig = GtLocalRig();
+            if (rig && IsAlive(rig)) uiTouchFingerT = ResolveGtFingertip(rightFree, rig);
+        }
+        if (uiTouchFingerT != prevFinger) {
+            if (uiTouchFingerT)
+                Log("handheld fingertip: %s (%p) for %s free hand",
+                    NameOf(CompGameObject(uiTouchFingerT)).c_str(), uiTouchFingerT,
+                    rightFree ? "right" : "left");
+            else if (isGt)
+                Log("handheld fingertip unavailable, using %s hand transform", rightFree ? "right" : "left");
+        }
     }
-    if (!uiTouchHand || !IsAlive(uiTouchHand)) return false;
+    if (uiTouchFingerT && (!IsPlausibleObject(uiTouchFingerT) || !IsAlive(uiTouchFingerT)))
+        uiTouchFingerT = nullptr;
+    if (!uiTouchHand || !IsAlive(uiTouchHand)) uiTouchHand = nullptr;
+    if (!uiTouchFingerT && !uiTouchHand) return false;
 
-    Vector3 lp = InverseTransformPoint(uiRootTr, GetPosition(uiTouchHand));
+    // Gorilla Tag: click point = exact gorilla index fingertip. Other games / missing rig:
+    // fall back to the tracked hand transform.
+    void* pointTr = uiTouchFingerT ? uiTouchFingerT : uiTouchHand;
+    Vector3 pointWorld = GetPosition(pointTr);
+    uiTouchPoint = pointWorld;
+    uiTouchPointValid = true;
+
+    Vector3 lp = InverseTransformPoint(uiRootTr, pointWorld);
     outPx = lp;
     float scale = uiRootScaleApplied > 1e-7f ? uiRootScaleApplied
                   : (uiBaseScale > 1e-7f ? uiBaseScale : BASE_SCALE);
     float zM = lp.z * scale; // negative = viewer/front side of the panel
     bool inBounds = std::fabs(lp.x) <= PANEL_W * 0.5f + 12.f &&
                     std::fabs(lp.y) <= PANEL_H * 0.5f + 12.f;
-    // Hover only while the hand is close to the front face; this keeps a hand
+    // Hover only while the fingertip is close to the front face; this keeps a hand
     // resting near the panel from highlighting controls from far away or behind.
-    inside = inBounds && zM < 0.025f && zM > -0.18f;
+    inside = inBounds && zM < 0.045f && zM > -0.20f;
 
-    // Hysteresis prevents a single touch from chattering into several clicks:
-    // press when the hand centre reaches ~5 cm of the front face (roughly one
-    // hand radius), release after pulling ~8.5 cm away.
-    float nearZ = uiTouchDown ? -0.085f : -0.050f;
-    bool down = inBounds && zM > nearZ && zM < 0.025f;
+    // Fingertip contact: trigger when the tip reaches ~2 cm of the panel face and
+    // release after pulling back ~5.5 cm (hysteresis prevents a single touch chattering
+    // into several clicks). The visible ball sits on this exact point.
+    float nearZ = uiTouchDown ? -0.055f : -0.022f;
+    bool down = inBounds && zM > nearZ && zM < 0.045f;
     if (down && !uiTouchDown && realNow < uiTouchNextAt) down = false;
     uiTouchEdge = down && !uiTouchDown;
     if (uiTouchDown && !down) uiTouchNextAt = realNow + 0.08f;
@@ -3274,6 +3313,7 @@ int Menu::AnimIndexForSlot(int slot) const {
     if (slot == 204) return MAX_CATS + ITEM_SLOTS + 3;
     if (slot == 205) return MAX_CATS + ITEM_SLOTS + 4;
     if (slot == 207) return MAX_CATS + ITEM_SLOTS + 5;
+    if (slot == 206) return MAX_CATS + ITEM_SLOTS + 6;
     return -1;
 }
 
@@ -3525,8 +3565,8 @@ void Menu::AnimateUI(float rd) {
         if (std::fabs(target - uiHoverT[ai]) < 0.002f) uiHoverT[ai] = target;
     }
     int bBase = MAX_CATS + ITEM_SLOTS;
-    static const int kBottomSlots[6] = {200, 201, 202, 204, 205, 207};
-    for (int b = 0; b < 6; b++) {
+    static const int kBottomSlots[7] = {200, 201, 202, 204, 205, 207, 206};
+    for (int b = 0; b < 7; b++) {
         int ai = bBase + b;
         int slot = kBottomSlots[b];
         float target = (hoverSlot == slot) ? 1.f : 0.f;
@@ -3674,13 +3714,13 @@ void Menu::AnimateUI(float rd) {
 
         // ---- bottom buttons: hover lift, press sink, page bounce
         {
-            Rect br[6] = {PrevRect(), NextRect(), CloseRect(), HomeRect(), BackRect(), HandheldRect()};
-            UiImage* bi[6] = {&prevBg, &nextBg, &closeBg, &homeBg, &backBg, &handheldBg};
-            UiText* bt[6] = {&prevT, &nextT, &closeT, &homeT, &backT, &handheldT};
-            float bh[6] = {38.f, 38.f, 34.f, 34.f, 34.f, 34.f};
-            float bpad[6] = {8.f, 8.f, 6.f, 8.f, 8.f, 8.f};
+            Rect br[7] = {PrevRect(), NextRect(), CloseRect(), HomeRect(), BackRect(), HandheldRect(), SearchRect()};
+            UiImage* bi[7] = {&prevBg, &nextBg, &closeBg, &homeBg, &backBg, &handheldBg, &searchBg};
+            UiText* bt[7] = {&prevT, &nextT, &closeT, &homeT, &backT, &handheldT, &searchT};
+            float bh[7] = {38.f, 38.f, 34.f, 34.f, 34.f, 34.f, 34.f};
+            float bpad[7] = {8.f, 8.f, 6.f, 8.f, 8.f, 8.f, 8.f};
             float bounce = uiPageBounce > 0.f ? std::sin(uiPageBounce * 3.14159265f) * 9.f : 0.f;
-            for (int b = 0; b < 6; b++) {
+            for (int b = 0; b < 7; b++) {
                 int ai = bBase + b;
                 float h = uiHoverT[ai], p = uiPressT[ai];
                 float sc = 1.f + h * 0.05f - p * 0.085f;
@@ -4009,7 +4049,15 @@ void Menu::HandleKeyboardPointer() {
         if (inside) dotCol = kbHover >= 0 ? Accent(1.f) : Color(0.72f, 0.80f, 0.96f, 1.f);
     }
     if (touchValid) {
-        UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        // Handheld: keep the visible ball pinned to the gorilla fingertip (never hidden)
+        // and tint it green on press / accent on key hover.
+        Color tc = Color(1.f, 0.72f, 0.36f, 1.f);
+        if (uiTouchDown) tc = Color(0.30f, 1.f, 0.56f, 1.f);
+        else if (inside && kbHover >= 0) tc = Accent(1.f);
+        else if (inside) tc = Color(1.f, 0.88f, 0.48f, 1.f);
+        Vector3 tp = uiTouchPointValid ? uiTouchPoint
+                                       : TransformPoint(uiRootTr, Vector3(px.x, px.y, -8.f));
+        UpdatePointerDot(tp, true, tc);
         UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
     } else if (input.xrActive) {
         if (hitPlane) {
@@ -4219,7 +4267,15 @@ void Menu::HandleMenuPointer() {
         if (inside) dotCol = Accent(1.f);
     }
     if (touchValid) {
-        UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
+        // Handheld: keep the visible ball pinned to the gorilla fingertip (never hidden)
+        // and tint it green on press / accent on control hover.
+        Color tc = Color(1.f, 0.72f, 0.36f, 1.f);
+        if (uiTouchDown) tc = Color(0.30f, 1.f, 0.56f, 1.f);
+        else if (inside && hoverSlot >= 0) tc = Accent(1.f);
+        else if (inside) tc = Color(1.f, 0.88f, 0.48f, 1.f);
+        Vector3 tp = uiTouchPointValid ? uiTouchPoint
+                                       : TransformPoint(uiRootTr, Vector3(px.x, px.y, -8.f));
+        UpdatePointerDot(tp, true, tc);
         UpdatePointerLine(Vector3(0, 0, 0), Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
     } else if (input.xrActive) {
         if (hitPlane) {

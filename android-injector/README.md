@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.9.0** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.9.1** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,7 +46,7 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v4.9.0 payload in its own app
+3. The app extracts and verifies the bundled v4.9.1 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
    when the bundle changes, ~40 MB) and opens the interactive injector menu in
    the output panel.
@@ -60,10 +60,10 @@ download is needed.
      in the input box and press **Send**.
    - **s Status**, **l Logs**, **u Update payload**, **r Reload menu**,
      **0 Exit** are also available.
-5. Go back to the game and press **A on the right controller** to open the
+5. Go back to the game and press **Y on the left controller** to open the
    ME Universal menu.
 
-Payload update reliability (v4.9.0):
+Payload update reliability (v4.9.0+):
 
 - When START is pressed, the app extracts `assets/me-device.zip` in Java into
   its private cache and verifies the bundle MD5, the `me.sh` version,
@@ -71,6 +71,10 @@ Payload update reliability (v4.9.0):
   The root shell then copies only the verified files into
   `/data/local/tmp/me` using standard toybox commands (`cp`/`mv`), so existing
   installs no longer need `unzip`, busybox or GitHub access.
+- The root bootstrap first stops stale interactive `sh .../me.sh` sessions
+  left behind by an earlier app install, and `me.sh` does the same before
+  injecting and before replacing its payload. An old session can therefore no
+  longer deploy a stale v4.5.0/v4.9.0 payload after an update.
 - The root bootstrap requires matching `.bundle.md5`, `.menu.version` and
   `.payload.ok` markers plus matching `me.sh` version/`LIB_MD5`/`FRIDA_MD5`
   lines and binary hashes. Before replacing files it removes the old markers,
@@ -82,6 +86,9 @@ Payload update reliability (v4.9.0):
   and hashes, drop the sentinel before replacing files, replace `me.sh` itself
   atomically, and verify the installed files before publishing markers. Older
   bundles are rejected so a stale zip cannot downgrade the injector.
+- Before injecting, `me.sh` verifies the staged payload library md5, copies it
+  into the game's files directory, verifies the deployed copy's md5 too, and
+  re-fetches the payload once if the staged copy does not match.
 
 For the in-game **handheld Gorilla Tag-style touch menu** (ON by default),
 use the injector's **Handheld menu** toggle before START (or press `h` in the
@@ -89,16 +96,26 @@ injector terminal menu / run `sh /data/local/tmp/me/me.sh handheld off` to opt
 out), or switch live in-game with the top-bar **HANDHELD ON/OFF** button,
 **Main > Handheld Menu (Left Hand)** or **Settings > Menu Position**. In
 handheld mode the panel is smaller (50% scale), follows the holding hand and
-is pressed directly with the free hand; the ray pointer dot/line and trigger
-clicks are hidden while hand touch is available. The injector mode is handed
-to the library after `JNI_OnLoad` and applied on the Unity main thread at the
-start of the next injection.
+is pressed directly with the free hand's gorilla index fingertip; a small
+visible ball marks that exact click point (v4.9.1). If no fingertip is found,
+the tracked hand transform and then the ray pointer are used as fallbacks.
+The menu opens/closes with **Y on the left controller** (v4.9.1). The injector
+mode is handed to the library after `JNI_OnLoad` and applied on the Unity main
+thread at the start of the next injection.
 
-v4.9.0 static verification only: the APK/library rebuild, embedded bundle
-hash, Java payload extraction/verification logic, bootstrap shell harness,
-`me.sh` syntax, loader JS syntax and ELF exports/strings were checked; no live
-headset injection or VR play test was performed for the menu redesign or
-payload-update changes.
+v4.9.1 verification (static; no live v4.9.1 injection was run): the C++
+library was rebuilt and stripped (ELF64 AArch64, exports present, `v4.9.1`
+strings present and `v4.9.0` strings absent); the release APK was rebuilt
+and re-signed (v3 signature verified, versionCode 491 / versionName 4.9.1,
+embedded `assets/me-device.zip` md5 f8b5feb0b9f7a3b2eda21e61c4f21793 with
+matching `LIB_MD5`); `me.sh` (inside the bundle) and the reconstructed app
+bootstrap both pass `sh -n`; and the stale-session killer was exercised in a
+shell harness (killed a fake `sh .../me.sh` session, left an unrelated shell
+running). The Gorilla Tag fingertip hierarchy (`VRRig.rightIndex/leftIndex` ->
+`VRMapIndex.fingerBone3` -> child[3] `f_index.03.<L|R>_end`) was confirmed
+live on Quest 3S by a read-only probe against the running game before the
+headset went offline, so the v4.9.1 fingertip/toggle/search behaviour itself
+still needs a live in-headset confirmation.
 
 After each action the app automatically sends the menu's
 `Press Enter to return to the menu` keypress and brings back the main menu.

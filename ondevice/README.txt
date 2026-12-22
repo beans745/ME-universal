@@ -1,4 +1,4 @@
-ME Universal Menu v4.9.0 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.9.1 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.9.0
-                         (md5 334f39299556addc0014d590244cf40a,
-                         14146552 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.9.1
+                         (md5 8d2c82db923d846dc0cca13815c30121,
+                         14151056 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
@@ -42,6 +42,12 @@ Updating the payload:
     replaces me.sh itself and re-verifies the installed files before
     publishing markers.  It rejects older bundles so a stale zip cannot
     downgrade the injector.
+  - The app bootstrap and me.sh both stop stale interactive `sh .../me.sh`
+    sessions (left behind by an older app install) before swapping the
+    payload or injecting, so an old session cannot deploy a stale
+    v4.5.0/v4.9.0 payload.  Injection also re-verifies the staged payload
+    library md5 and the deployed library md5 in the game's files
+    directory before running the loaders.
   - `sh me.sh status` shows the active menu version.
 
 Handheld menu toggle (injector + in-game):
@@ -57,11 +63,17 @@ Handheld menu toggle (injector + in-game):
     (Left Hand)" and Settings > "Menu Position" expose the same setting
     plus Handheld (Right Hand), On Left/Right Hand and World Lock.
   - Handheld touch: the panel follows the holding hand at 50% of the
-    floating panel scale and is pressed directly with the free hand
-    (no ray pointer, dot or line). Touch a row to select; hold and move
-    along a slider to drag. The in-panel keyboard also accepts touch.
-    If no free-hand transform can be found, the old ray pointer remains
-    as a fallback.
+    floating panel scale and is pressed directly with the free hand's
+    gorilla index fingertip (the live visual fingertip end bone). A small
+    visible ball marks the exact click point and tints on hover/press.
+    Touch a row to select; hold and move along a slider to drag. The
+    in-panel keyboard accepts the same fingertip touch. If no fingertip
+    can be found, the tracked hand transform and then the ray pointer are
+    used as fallbacks.
+  - Menu toggle: press Y on the LEFT controller to open/close (desktop:
+    Y key, F1 or right mouse).
+  - Search: tap SEARCH, type with the on-panel keyboard, press DONE; results
+    are paged/searchable and BACK/HOME or a category tab exits search.
 
 The two-stage load matches the desktop injector: stage 1 calls
 dlopen(RTLD_NOW) in a short-lived attach and detaches; after a pause,
@@ -107,7 +119,7 @@ Inside the injector, the library is deployed to:
   /data/user/<user>/<package>/files/libIIUniversalMenu.so
 with the app's UID, mode 755 and the app data SELinux label.
 
-Once injected, go back to the game and press A on the right controller
+Once injected, go back to the game and press Y on the left controller
 to open the menu.  Never inject a second library into a process that
 already has libIIUniversalMenu.so mapped; restart the game instead.
 

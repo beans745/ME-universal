@@ -513,7 +513,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.9.0  |  " + std::to_string(n) + " mods  |  High-contrast UI + reliable payload updates + stealth  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.9.1  |  " + std::to_string(n) + " mods  |  Fingertip touch ball + Y (left) toggle + search + stealth  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
@@ -2828,6 +2828,34 @@ void* Menu::FindHandTransform(bool right) {
         if (d < bestD) { bestD = d; best = t; }
     }
     return best;
+}
+
+// Gorilla Tag: resolve the exact visual index-fingertip Transform of the free hand
+// (offlineVRRig -> leftIndex/rightIndex VRMapIndex -> fingerBone3 -> f_index.03.*_end).
+// Controller grip poses sit ~30 cm behind the visible gorilla hand, so handheld touch
+// must hit-test at this live fingertip position to match what the player sees.
+void* Menu::ResolveGtFingertip(bool right, void* rig) {
+    if (!isGt || !rig || !IsPlausibleObject(rig) || !gtRigCls) return nullptr;
+    void* map = GetInstObject(rig, gtRigCls, right ? "rightIndex" : "leftIndex");
+    if (!map || !IsPlausibleObject(map)) return nullptr;
+    void* mapCls = nullptr;
+    memcpy(&mapCls, map, sizeof(mapCls));
+    if (!mapCls || !IsReadableAddress(mapCls, 0x60)) return nullptr;
+    void* bone3 = GetInstObject(map, mapCls, "fingerBone3");
+    if (!bone3 || !IsPlausibleObject(bone3)) return nullptr;
+    int n = ChildCount(bone3);
+    void* child3 = nullptr;
+    // Verified Gorilla Tag hierarchy: child[3] of fingerBone3 is f_index.03.<L|R>_end.
+    // Prefer an explicit *_end child by name so a hierarchy change still lands on the tip.
+    for (int i = 0; i < n && i < 10; i++) {
+        void* c = GetChild(bone3, i);
+        if (!c || !IsPlausibleObject(c)) continue;
+        if (i == 3) child3 = c;
+        std::string nm = NameOf(CompGameObject(c));
+        if (nm.find("_end") != std::string::npos || nm.find("End") != std::string::npos) return c;
+    }
+    if (child3) return child3;
+    return bone3;
 }
 
 void Menu::ScanAudio() {

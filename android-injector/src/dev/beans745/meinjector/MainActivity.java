@@ -44,7 +44,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * ME Universal Menu v4.9.0 - on-device root wrapper.
+ * ME Universal Menu v4.9.1 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled
@@ -538,7 +538,7 @@ public class MainActivity extends Activity {
                         + "2. The bundled arm64 stealth payload is installed to /data/local/tmp/me\n"
                         + "   (root-only) and the interactive injector menu opens here.\n"
                         + "3. Open your Unity IL2CPP game first, then press 'a' (or its number).\n"
-                        + "4. In the game, press A on the right controller to open the ME menu.\n\n"
+                        + "4. In the game, press Y on the left controller to open the ME menu.\n\n"
                         + "Works only on rooted arm64 Quest/Android with a 64-bit Unity IL2CPP\n"
                         + "game. No PC, Frida server, listening port or ADB forward is used.\n"
                         + "WARNING: private/offline lobbies only. Modding online games can get\n"
@@ -807,6 +807,18 @@ public class MainActivity extends Activity {
                 + "done; "
                 + "md5of() { if command -v md5sum >/dev/null 2>&1; then md5sum \"$1\" 2>/dev/null | cut -d' ' -f1; "
                 +   "elif [ -n \"$BB\" ] && [ -x \"$BB\" ]; then \"$BB\" md5sum \"$1\" 2>/dev/null | cut -d' ' -f1; fi; }; "
+                + "kill_stale_sessions() { "
+                +   "for P in /proc/[0-9]*; do "
+                +     "Q=\"${P#/proc/}\"; [ \"$Q\" = \"$$\" ] && continue; "
+                +     "[ -r \"$P/cmdline\" ] || continue; "
+                +     "A0=\"$(tr '\\0' '\\n' < \"$P/cmdline\" 2>/dev/null | sed -n '1p')\"; "
+                +     "A1=\"$(tr '\\0' '\\n' < \"$P/cmdline\" 2>/dev/null | sed -n '2p')\"; "
+                +     "case \"$A0\" in sh|*/sh|dash|*/dash|bash|*/bash) ;; *) continue ;; esac; "
+                +     "case \"$A1\" in \"$D/me.sh\"|/data/local/tmp/me/me.sh) "
+                +       "if kill -9 \"$Q\" 2>/dev/null; then echo \"[app] Stopped stale injector session (pid $Q).\"; fi ;; "
+                +     "esac; "
+                +   "done; "
+                +   "return 0; }; "
                 + "installed_ok() { "
                 +   "[ -f \"$D/me.sh\" ] && [ -f \"$D/frida-inject\" ] && [ -f \"$D/libIIUniversalMenu.so\" ] && "
                 +   "[ -s \"$D/me_dlopen.js.in\" ] && [ -s \"$D/me_onload.js.in\" ] && "
@@ -857,6 +869,7 @@ public class MainActivity extends Activity {
                 +   "if [ -n \"$BB\" ] && [ -x \"$BB\" ]; then \"$BB\" unzip -oq \"$Z\" -d \"$O\" >/dev/null 2>&1 && return 0; fi; "
                 +   "return 1; }; "
                 + "echo \"[app] Root granted (uid $(id -u)).\"; "
+                + "kill_stale_sessions; "
                 + "NEED=0; "
                 + "[ \"$(cat \"$D/.bundle.md5\" 2>/dev/null)\" = \"$M\" ] || NEED=1; "
                 + "[ \"$(cat \"$D/.menu.version\" 2>/dev/null)\" = \"$V\" ] || NEED=1; "
@@ -897,6 +910,7 @@ public class MainActivity extends Activity {
                 + "fi; "
                 + "if [ \"$(cat \"$D/.bundle.md5\" 2>/dev/null)\" = \"$M\" ] && [ \"$(cat \"$D/.menu.version\" 2>/dev/null)\" = \"$V\" ] && installed_ok; then "
                 +   "printf '%s\\n' \"$A\" > \"$D/.anchor_mode\" 2>/dev/null; chmod 600 \"$D/.anchor_mode\" 2>/dev/null; "
+                +   "kill_stale_sessions; "
                 +   "exec sh \"$D/me.sh\"; "
                 + "else "
                 +   "echo \"[app] ERROR: payload v$V is not installed; refusing to run a stale build.\"; "
