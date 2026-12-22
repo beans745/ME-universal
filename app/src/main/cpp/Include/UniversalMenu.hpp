@@ -1549,6 +1549,16 @@ public:
     void* uiTouchFingerT = nullptr;
     Vector3 uiTouchPoint{};
     bool uiTouchPointValid = false;
+    // ---- v4.9.3: press latch + block re-press from behind the panel
+    bool uiTouchPressFired = false;
+    bool uiTouchBlocked = false;
+    // ---- v4.9.3: freeze the handheld panel's world pose while the free fingertip is near/pressing it
+    bool hhLocked = false;
+    Vector3 hhLockPos{}, hhLockHandPos{};
+    Quaternion hhLockRot{};
+    float hhRelockAt = 0.f;
+    bool hhSmoothValid = false;
+    Vector3 hhSmoothLocal{};
     void* ResolveGtFingertip(bool right, void* rig);
 };
 

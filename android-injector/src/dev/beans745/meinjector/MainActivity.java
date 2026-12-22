@@ -44,7 +44,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * ME Universal Menu v4.9.1 - on-device root wrapper.
+ * ME Universal Menu v4.9.3 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled

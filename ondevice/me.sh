@@ -1,16 +1,16 @@
 #!/system/bin/sh
-# ME Universal Menu v4.9.1 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.9.3 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.9.1"
+VERSION="4.9.3"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="8d2c82db923d846dc0cca13815c30121"
+LIB_MD5="be3bc5e50f8b8125f5f00c6864ed36cf"
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14151056
+LIB_SIZE=14154544
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -508,7 +508,7 @@ launch_and_wait() {
   say "Launching $(label_for_pkg "$p") (user $u)..."
   am start --user "$u" -n "$comp" >/dev/null 2>&1 || cmd activity start-activity --user "$u" -n "$comp" >/dev/null 2>&1 || true
   waited=0
-  while [ "$waited" -lt 30 ]; do
+  while [ "$waited" -lt 90 ]; do
     sleep 1
     waited=$((waited + 1))
     scan_unity_procs
@@ -804,7 +804,7 @@ EOF
     return $?
   fi
   u="$(find_install_user "$pkg")" || { warn "$pkg is not installed or not running."; return 1; }
-  line="$(launch_and_wait "$pkg" "$u")" || { warn "could not launch $pkg (or it did not map libil2cpp.so within 30s)."; return 1; }
+  line="$(launch_and_wait "$pkg" "$u")" || { warn "could not launch $pkg (or it did not map libil2cpp.so within 90s)."; return 1; }
   IFS='|' read -r pid p o_uid o_user <<EOF
 $line
 EOF

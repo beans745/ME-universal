@@ -513,7 +513,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.9.1  |  " + std::to_string(n) + " mods  |  Fingertip touch ball + Y (left) toggle + search + stealth  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.9.3  |  " + std::to_string(n) + " mods  |  Fingertip touch ball + Y (left) toggle + search + stealth  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
@@ -4168,34 +4168,123 @@ void Menu::UpdateUiAnchor() {
         uiAnchorHand = FindHandTransform(rightHand);
     }
     bool camOk = camT && IsAlive(camT);
+    float baseDist = g_uiDistTable[menuDistIdx < 5 ? menuDistIdx : 2];
+    if (uiDistMul > 0.05f) baseDist *= uiDistMul;
+    // v4.9.2: handheld panel distance from the eyes. The panel is a tablet floating
+    // in front of the face, never a tray lying flat underneath it.
+    float viewDist = baseDist * 0.34f;
+    if (viewDist < 0.36f) viewDist = 0.36f;
+    if (viewDist > 0.60f) viewDist = 0.60f;
     if (!uiAnchorHand || !IsAlive(uiAnchorHand)) {
         // Hand tracking not available yet: fall back to world-lock in front of the camera
         // so the menu never ends up stuck at a stale or far-away position.
         if (camOk) {
-            float fallbackDist = g_uiDistTable[menuDistIdx < 5 ? menuDistIdx : 2];
+            float fallbackDist = handheld ? viewDist : baseDist;
             SetPosition(uiRootTr, GetPosition(camT) + GetForward(camT) * fallbackDist);
             SetRotation(uiRootTr, GetRotation(camT));
         }
         return;
     }
     Vector3 hp = GetPosition(uiAnchorHand);
-    Vector3 camPos = camOk ? GetPosition(camT) : hp + Vector3(0, 0, 1);
-    Vector3 camUp = camOk ? GetUp(camT) : Vector3(0, 1, 0);
-    Vector3 toCam = Normalized(camPos - hp);
-    if (Length(toCam) < 0.1f) toCam = Vector3(0, 0, 1);
-    float baseDist = g_uiDistTable[menuDistIdx < 5 ? menuDistIdx : 2];
-    if (handheld) {
-        // Classic GT handheld style: the panel sits just above the holding hand,
-        // follows it every frame and stays angled toward the face so the free
-        // hand can press it directly with touch input.
-        Vector3 pos = hp + toCam * (baseDist * 0.075f) + camUp * 0.095f;
-        SetPosition(uiRootTr, pos);
-        SetRotation(uiRootTr, LookRotation(Normalized(pos - camPos), camUp));
+    if (!camOk) {
+        SetPosition(uiRootTr, hp + Vector3(0, 0.1f, 0));
         return;
     }
+    Vector3 camPos = GetPosition(camT);
+    Quaternion camRot = GetRotation(camT);
+    Vector3 camUp = GetUp(camT);
+    Vector3 camFwd = GetForward(camT);
+    Vector3 camRight = GetRight(camT);
+    Vector3 toCam = Normalized(camPos - hp);
+    if (Length(toCam) < 0.1f) toCam = -camFwd;
+    if (handheld) {
+        // v4.9.2: the held panel stays screen-parallel (same rotation as the head) and
+        // is clamped into a comfortable, reachable box in front of the eyes while still
+        // following the holding hand inside that box. The previous radial
+        // LookRotation(pos - camPos, camUp) collapsed into a rolled, edge-on tray under
+        // the chin whenever the holding hand sat below the eyes, so the menu opened
+        // with its sound but was invisible. Clamping also pulls the panel back into
+        // view when the holding hand drops to the side.
+        Vector3 raw = hp + toCam * (baseDist * 0.075f) + camUp * 0.095f;
+        Vector3 rel = raw - camPos;
+        float lx = Dot(rel, camRight);
+        float ly = Dot(rel, camUp);
+        float lz = Dot(rel, camFwd);
+        float minZ = viewDist - 0.06f, maxZ = viewDist + 0.12f;
+        float minY = -0.12f, maxY = 0.10f;
+        float minX = -0.20f, maxX = 0.20f;
+        if (lz < minZ) lz = minZ; else if (lz > maxZ) lz = maxZ;
+        if (ly < minY) ly = minY; else if (ly > maxY) ly = maxY;
+        if (lx < minX) lx = minX; else if (lx > maxX) lx = maxX;
+        if (lz < 0.30f) lz = 0.30f;
+
+        // v4.9.3: is the free fingertip near/pressing the panel? (Uses last frame's
+        // fingertip sample; HandTouchLocal runs right after this in Tick.) While it is,
+        // the panel pose is frozen in world space so holding-hand tremble cannot slide
+        // controls out from under the fingertip mid-tap.
+        bool fingerNear = false;
+        if (uiTouchPointValid && uiRootTr && IsAlive(uiRootTr)) {
+            float scNow = uiRootScaleApplied > 1e-7f ? uiRootScaleApplied
+                          : (uiBaseScale > 1e-7f ? uiBaseScale : BASE_SCALE);
+            Vector3 tpLocal = InverseTransformPoint(uiRootTr, uiTouchPoint);
+            float tz = tpLocal.z * scNow;
+            fingerNear = std::fabs(tpLocal.x) <= PANEL_W * 0.5f + 140.f &&
+                         std::fabs(tpLocal.y) <= PANEL_H * 0.5f + 170.f &&
+                         tz < 0.12f && tz > -0.34f;
+        }
+        if (hhLocked) {
+            // Stay locked while the fingertip is near and the holding hand has not been
+            // moved deliberately (> 14 cm) to reposition the panel.
+            if (fingerNear && realNow >= hhRelockAt && Distance(hp, hhLockHandPos) <= 0.14f) {
+                SetPosition(uiRootTr, hhLockPos);
+                SetRotation(uiRootTr, hhLockRot);
+                hhSmoothValid = false;
+                return;
+            }
+            hhLocked = false;
+            if (fingerNear) hhRelockAt = realNow + 0.35f; // let the moved panel settle before re-locking
+            hhSmoothValid = false;                        // snap the follow filter to the new target
+        }
+
+        // Low-pass the camera-local target so arm tremble does not jitter the panel.
+        // Smoothing happens in camera-local space, so head turns still track instantly.
+        if (!hhSmoothValid) {
+            hhSmoothLocal = Vector3(lx, ly, lz);
+            hhSmoothValid = true;
+        } else {
+            float fdt = realDt;
+            if (fdt < 0.f) fdt = 0.016f;
+            if (fdt > 0.05f) fdt = 0.05f;
+            float k = 1.f - std::exp(-fdt * 16.f);
+            hhSmoothLocal.x += (lx - hhSmoothLocal.x) * k;
+            hhSmoothLocal.y += (ly - hhSmoothLocal.y) * k;
+            hhSmoothLocal.z += (lz - hhSmoothLocal.z) * k;
+        }
+        Vector3 pos = camPos + camRight * hhSmoothLocal.x + camUp * hhSmoothLocal.y + camFwd * hhSmoothLocal.z;
+        SetPosition(uiRootTr, pos);
+        SetRotation(uiRootTr, camRot);
+        if (fingerNear && realNow >= hhRelockAt) {
+            // Lock the exact pose we just placed the panel at; it stays frozen until the
+            // fingertip leaves or the holding hand is moved deliberately.
+            hhLocked = true;
+            hhLockPos = pos;
+            hhLockRot = camRot;
+            hhLockHandPos = hp;
+        }
+        return;
+    }
+    // Hand-anchored modes 1/2: keep the panel between the hand and the face, but guard
+    // LookRotation against the degenerate straight-down hand pose.
     Vector3 pos = hp + toCam * (baseDist * 0.55f) + camUp * 0.06f;
     SetPosition(uiRootTr, pos);
-    SetRotation(uiRootTr, LookRotation(Normalized(pos - camPos), camUp));
+    Vector3 look = pos - camPos;
+    float lookLen = Length(look);
+    if (lookLen < 1e-4f) SetRotation(uiRootTr, camRot);
+    else {
+        look = look / lookLen;
+        if (std::fabs(Dot(look, camUp)) > 0.92f) SetRotation(uiRootTr, camRot);
+        else SetRotation(uiRootTr, LookRotation(look, camUp));
+    }
 }
 
 // ===========================================================================

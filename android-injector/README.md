@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.9.1** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.9.3** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,7 +46,7 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v4.9.1 payload in its own app
+3. The app extracts and verifies the bundled v4.9.3 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
    when the bundle changes, ~40 MB) and opens the interactive injector menu in
    the output panel.
@@ -95,27 +95,42 @@ use the injector's **Handheld menu** toggle before START (or press `h` in the
 injector terminal menu / run `sh /data/local/tmp/me/me.sh handheld off` to opt
 out), or switch live in-game with the top-bar **HANDHELD ON/OFF** button,
 **Main > Handheld Menu (Left Hand)** or **Settings > Menu Position**. In
-handheld mode the panel is smaller (50% scale), follows the holding hand and
-is pressed directly with the free hand's gorilla index fingertip; a small
-visible ball marks that exact click point (v4.9.1). If no fingertip is found,
-the tracked hand transform and then the ray pointer are used as fallbacks.
-The menu opens/closes with **Y on the left controller** (v4.9.1). The injector
-mode is handed to the library after `JNI_OnLoad` and applied on the Unity main
-thread at the start of the next injection.
+handheld mode the panel is smaller (50% scale), floats screen-parallel in a
+clamped view box in front of the face (v4.9.2 anchor fix), follows the holding
+hand and is pressed directly with the free hand's gorilla index fingertip; a
+small visible ball marks that exact click point (v4.9.1). v4.9.3 stabilises
+clicking: the panel world pose is frozen while the free fingertip is near or
+pressing it (holding-hand tremble cannot slide controls away mid-tap), the
+follow motion is low-pass filtered otherwise, hit testing uses the eye ray
+through the fingertip so the highlight stays under the visible ball, a press
+fires once on the control under the fingertip (sliding onto a control while
+pressed still counts), pushing a finger deep through the panel cannot
+double-click on pull-back, and release uses ~6 cm hysteresis. If no fingertip
+is found, the tracked hand transform and then the ray pointer are used as
+fallbacks. The menu opens/closes with **Y on the left controller** (v4.9.1).
+The injector mode is handed to the library after `JNI_OnLoad` and applied on
+the Unity main thread at the start of the next injection.
 
-v4.9.1 verification (static; no live v4.9.1 injection was run): the C++
-library was rebuilt and stripped (ELF64 AArch64, exports present, `v4.9.1`
-strings present and `v4.9.0` strings absent); the release APK was rebuilt
-and re-signed (v3 signature verified, versionCode 491 / versionName 4.9.1,
-embedded `assets/me-device.zip` md5 f8b5feb0b9f7a3b2eda21e61c4f21793 with
-matching `LIB_MD5`); `me.sh` (inside the bundle) and the reconstructed app
-bootstrap both pass `sh -n`; and the stale-session killer was exercised in a
-shell harness (killed a fake `sh .../me.sh` session, left an unrelated shell
-running). The Gorilla Tag fingertip hierarchy (`VRRig.rightIndex/leftIndex` ->
-`VRMapIndex.fingerBone3` -> child[3] `f_index.03.<L|R>_end`) was confirmed
-live on Quest 3S by a read-only probe against the running game before the
-headset went offline, so the v4.9.1 fingertip/toggle/search behaviour itself
-still needs a live in-headset confirmation.
+v4.9.3 verification (live on Quest 3S in Gorilla Tag, private/offline room):
+the C++ library was rebuilt and stripped (ELF64 AArch64, exports `JNI_OnLoad`,
+`IIUniversalStart`, `IIUniversalSetAnchorMode`, `IIUniversalIsInitialized`
+present; `v4.9.3` strings present and `v4.9.2`/`v4.9.1` absent) and injected
+into the live Gorilla Tag process through the updated `me.sh` (payload marker
+4.9.3, library md5 be3bc5e50f8b8125f5f00c6864ed36cf, deployed library md5
+verified, "=== ME universal Menu v4.9.3 starting ===" and "initialized:
+game=GorillaTag cats=12 mods=682" logged). The menu was opened and closed with
+Y on the left controller; the panel rendered screen-parallel in front of the
+user at the clamped view distance with the visible ball pinned to
+`f_index.03.R_end`; touch clicks logged their slots and hit the intended
+category tabs, sub-tabs, page buttons, sliders and action rows with no
+duplicate or pull-back clicks. `me.sh gorilla` now waits up to 90 s for cold
+starts to map `libil2cpp.so`. The release APK was rebuilt and re-signed (v3
+signature verified, versionCode 493 / versionName 4.9.3, embedded
+`assets/me-device.zip` md5 1b62e81a6e231fa52cfbdf16f0d9472c matching
+`LIB_MD5`, installed on the test headset) and `me.sh` (inside the bundle)
+passes `sh -n` on the device. The search keyboard/result flow itself was not
+re-exercised in this live session; its code path is unchanged from v4.9.1 and
+uses the same stabilised fingertip press latch for every key tap.
 
 After each action the app automatically sends the menu's
 `Press Enter to return to the menu` keypress and brings back the main menu.

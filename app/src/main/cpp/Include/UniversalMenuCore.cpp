@@ -104,7 +104,7 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v4.9.1 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v4.9.3 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     BuildMods();

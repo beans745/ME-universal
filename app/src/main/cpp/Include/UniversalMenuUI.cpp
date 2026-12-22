@@ -1069,7 +1069,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME UNIVERSAL");
-    SetUiTextString(headerSubT, "v4.9.1");
+    SetUiTextString(headerSubT, "v4.9.3");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(handheldT, "HANDHELD ON");
     SetUiTextString(searchT, "SEARCH");
@@ -1370,7 +1370,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.9.1";
+    sub += "v4.9.3";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME UNIVERSAL");
     SetUiTextString(handheldT, uiAnchorMode >= 3 ? "HANDHELD ON" : "HANDHELD OFF");
@@ -2576,8 +2576,14 @@ void Menu::ResetHandTouch() {
     uiTouchNextAt = realNow + 0.15f;
     uiTouchDown = false;
     uiTouchEdge = false;
+    uiTouchPressFired = false;
+    uiTouchBlocked = false;
     uiTouchFingerT = nullptr;
     uiTouchPointValid = false;
+    // v4.9.3: drop the handheld pose lock / follow filter so a fresh open re-anchors.
+    hhLocked = false;
+    hhRelockAt = 0.f;
+    hhSmoothValid = false;
 }
 
 // The handheld panel follows one hand; the other hand presses its front face.
@@ -2608,9 +2614,14 @@ bool Menu::HandTouchLocal(Vector3& outPx, bool& inside) {
                 Log("handheld fingertip unavailable, using %s hand transform", rightFree ? "right" : "left");
         }
     }
-    if (uiTouchFingerT && (!IsPlausibleObject(uiTouchFingerT) || !IsAlive(uiTouchFingerT)))
+    if (uiTouchFingerT && (!IsPlausibleObject(uiTouchFingerT) || !IsAlive(uiTouchFingerT))) {
         uiTouchFingerT = nullptr;
-    if (!uiTouchHand || !IsAlive(uiTouchHand)) uiTouchHand = nullptr;
+        uiTouchNextScan = 0.f; // re Resolve the live rig fingertip immediately
+    }
+    if (uiTouchHand && !IsAlive(uiTouchHand)) {
+        uiTouchHand = nullptr;
+        uiTouchNextScan = 0.f;
+    }
     if (!uiTouchFingerT && !uiTouchHand) return false;
 
     // Gorilla Tag: click point = exact gorilla index fingertip. Other games / missing rig:
@@ -2621,24 +2632,58 @@ bool Menu::HandTouchLocal(Vector3& outPx, bool& inside) {
     uiTouchPointValid = true;
 
     Vector3 lp = InverseTransformPoint(uiRootTr, pointWorld);
-    outPx = lp;
+    // v4.9.3: hit-test where the visible ball appears to cover the panel from the eye,
+    // not its orthographic projection. At contact (zM ~ 0) the two coincide; while
+    // approaching from the front the highlight stays under the ball's visual footprint
+    // instead of lagging toward the panel centre from depth parallax.
+    float hx = lp.x, hy = lp.y;
+    bool projected = false;
+    if (camT && IsAlive(camT)) {
+        Vector3 cl = InverseTransformPoint(uiRootTr, GetPosition(camT));
+        float den = lp.z - cl.z;
+        if (den > 1e-3f || den < -1e-3f) {
+            float tt = -cl.z / den;
+            if (tt > 0.2f && tt < 5.f) {
+                hx = cl.x + (lp.x - cl.x) * tt;
+                hy = cl.y + (lp.y - cl.y) * tt;
+                projected = true;
+            }
+        }
+    }
+    outPx = Vector3(projected ? hx : lp.x, projected ? hy : lp.y, lp.z);
     float scale = uiRootScaleApplied > 1e-7f ? uiRootScaleApplied
                   : (uiBaseScale > 1e-7f ? uiBaseScale : BASE_SCALE);
     float zM = lp.z * scale; // negative = viewer/front side of the panel
-    bool inBounds = std::fabs(lp.x) <= PANEL_W * 0.5f + 12.f &&
-                    std::fabs(lp.y) <= PANEL_H * 0.5f + 12.f;
-    // Hover only while the fingertip is close to the front face; this keeps a hand
-    // resting near the panel from highlighting controls from far away or behind.
-    inside = inBounds && zM < 0.045f && zM > -0.20f;
+    bool inBounds = std::fabs(outPx.x) <= PANEL_W * 0.5f + 12.f &&
+                    std::fabs(outPx.y) <= PANEL_H * 0.5f + 12.f;
 
-    // Fingertip contact: trigger when the tip reaches ~2 cm of the panel face and
-    // release after pulling back ~5.5 cm (hysteresis prevents a single touch chattering
-    // into several clicks). The visible ball sits on this exact point.
-    float nearZ = uiTouchDown ? -0.055f : -0.022f;
-    bool down = inBounds && zM > nearZ && zM < 0.045f;
-    if (down && !uiTouchDown && realNow < uiTouchNextAt) down = false;
-    uiTouchEdge = down && !uiTouchDown;
-    if (uiTouchDown && !down) uiTouchNextAt = realNow + 0.08f;
+    // v4.9.3: touch state machine.
+    //  - A press only starts when the fingertip comes in from the FRONT of the panel
+    //    (within ~3 cm in front of the face). Once down it stays latched even if the
+    //    finger pushes deep through the panel plane, so pulling the finger back out
+    //    after a deep push can never fire a second click on the same button.
+    //  - Releasing requires pulling back ~6 cm in front of the panel (hysteresis).
+    //  - If the fingertip sits behind the panel without a press, presses are blocked
+    //    until it has been pulled back out in front.
+    bool wasDown = uiTouchDown;
+    bool down;
+    if (wasDown) {
+        down = inBounds && zM > -0.058f && zM < 0.25f;
+    } else {
+        down = inBounds && !uiTouchBlocked && zM > -0.030f && zM < 0.045f;
+        if (down && realNow < uiTouchNextAt) down = false;
+    }
+    if (!down) {
+        // Update the behind-the-panel guard only while not pressed.
+        if (zM > 0.015f) uiTouchBlocked = true;
+        else if (zM < -0.058f) uiTouchBlocked = false;
+        uiTouchPressFired = false;
+        if (wasDown) uiTouchNextAt = realNow + 0.08f;
+    }
+    // Hover (highlight / description / slider drag) while close to the panel. It stays
+    // active while pressed even if the finger pushed through the panel plane.
+    inside = inBounds && zM > -0.20f && (zM < 0.045f || down);
+    uiTouchEdge = down && !wasDown;
     uiTouchDown = down;
     return true;
 }
@@ -4032,16 +4077,24 @@ void Menu::HandleKeyboardPointer() {
     Vector3 px{};
     if (input.xrActive && uiAnchorMode >= 3) {
         touchValid = HandTouchLocal(px, inside);
-        if (touchValid) {
-            hitPlane = true;
-            input.clickEdge = uiTouchEdge;
-            input.clickHeld = uiTouchDown;
-        }
+        if (touchValid) hitPlane = true;
     }
     if (!touchValid && input.hasRay && uiRootTr) {
         hitPlane = MenuPointerLocal(px, inside);
     }
     if (inside) kbHover = HitTestKeyboard(px.x, px.y);
+    if (touchValid) {
+        // v4.9.3: press latch - fire once per press when the fingertip is over a key,
+        // even if the press began just outside the key.
+        input.clickHeld = uiTouchDown;
+        bool fire = false;
+        if (uiTouchDown && !uiTouchPressFired && kbHover >= 0) {
+            fire = true;
+            uiTouchPressFired = true;
+            Log("handheld touch key: idx=%d px=(%.0f,%.0f)", kbHover, px.x, px.y);
+        }
+        input.clickEdge = fire;
+    }
     Vector3 dotPos{};
     Color dotCol = Color(1.f, 0.72f, 0.42f, 1.f);
     if (hitPlane && !touchValid) {
@@ -4242,11 +4295,7 @@ void Menu::HandleMenuPointer() {
     Color dotCol = Color(1.f, 0.55f, 0.3f, 1.f);
     if (input.xrActive && uiAnchorMode >= 3) {
         touchValid = HandTouchLocal(px, inside);
-        if (touchValid) {
-            hitPlane = true;
-            input.clickEdge = uiTouchEdge;
-            input.clickHeld = uiTouchDown;
-        }
+        if (touchValid) hitPlane = true;
     }
     if (!touchValid && input.hasRay && uiRootTr) {
         hitPlane = MenuPointerLocal(px, inside);
@@ -4258,6 +4307,20 @@ void Menu::HandleMenuPointer() {
             uiDirtyText = true;
             uiNextColorRefresh = 0.f; // hover changes refresh colours immediately
         }
+    }
+    if (touchValid) {
+        // v4.9.3: press latch - a press fires once on the control currently under the
+        // fingertip. If the press started in a gap or slightly off a control, sliding
+        // onto a control while still pressed activates it (no missed taps), and
+        // dragging across controls during one press never fires twice.
+        input.clickHeld = uiTouchDown;
+        bool fire = false;
+        if (uiTouchDown && !uiTouchPressFired && hoverSlot >= 0) {
+            fire = true;
+            uiTouchPressFired = true;
+            Log("handheld touch click: slot=%d px=(%.0f,%.0f)", hoverSlot, px.x, px.y);
+        }
+        input.clickEdge = fire;
     }
     if (ddOpenSlot >= 0) {
         ddHoverOpt = (inside && hoverSlot >= 400 && hoverSlot < 400 + DD_SLOTS) ? ddScroll + (hoverSlot - 400) : -1;

@@ -126,6 +126,81 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.9.3 "Handheld click stabilisation: locked panel, eye-ray fingertip cursor, single-shot press latch"
+--------------------------------------------------------------------------------------------------------------
+  - Handheld clicking is now stable and precise (v4.9.3, on top of the v4.9.2
+    visible-anchor fix):
+      * Panel pose lock: while the free fingertip is near or pressing the panel
+        (within ~34 cm in front of its plane and around its bounds), the
+        handheld panel's world pose is frozen, so holding-hand tremble cannot
+        slide controls out from under the fingertip mid-tap. Otherwise the
+        follow motion is low-pass filtered in camera-local space (head turns
+        still track instantly). Moving the holding hand more than 14 cm
+        deliberately repositions the panel, with a 0.35 s settle before
+        re-locking.
+      * Eye-ray hit testing: the hover/click point is where the eye ray through
+        the live fingertip hits the panel plane, so the highlight stays under
+        the visible fingertip ball exactly where it covers the panel. At
+        contact (zM ~ 0) this coincides with the physical fingertip position.
+      * Press latch: a press fires once on the control under the fingertip. If
+        the press begins in a gap or slightly off a control, sliding onto a
+        control while still pressed activates it (fewer missed taps), and one
+        press can never activate two controls.
+      * Push-through guard: a press only starts from the front of the panel
+        (~3 cm before the face). Once down it stays latched even if the finger
+        pushes deep through the panel plane, so pulling the finger back out can
+        no longer fire a second click on the same button; release needs pulling
+        back ~6 cm in front of the panel. A fingertip sitting behind the panel
+        is blocked from starting a press until pulled back out in front.
+      * Fingertip resolution: if the Gorilla Tag fingertip transform dies mid-use
+        it is re-resolved on the next frame instead of falling back to the
+        controller grip for up to 0.4 s.
+      * Diagnostics: each touch activation logs
+        "handheld touch click: slot=... px=(...)" or
+        "handheld touch key: idx=... px=(...)" to the UniversalMenu logcat tag.
+  - On-device injector: cold-start launch wait raised from 30 s to 90 s so
+    Gorilla Tag / other large Unity games that take longer than 30 s to map
+    libil2cpp.so still get injected by `me.sh gorilla` without a manual launch.
+  - Bundle/versions updated to v4.9.3:
+      * ME-Injector.apk v4.9.3 (versionCode 493), md5
+        301ffc2480c4d932a0a5dfd73c1c7e60 (40087905 bytes).
+      * ondevice/me-device.zip md5 1b62e81a6e231fa52cfbdf16f0d9472c
+        (40045686 bytes), libIIUniversalMenu.so md5
+        be3bc5e50f8b8125f5f00c6864ed36cf (14154544 bytes).
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Live-verified on Quest 3S in Gorilla Tag (private/offline room): v4.9.3
+    injected into the live process (pid logged "=== ME universal Menu v4.9.3
+    starting ===" and "menu anchor set by injector: mode=3"), left-Y opened and
+    closed the menu on demand, the panel rendered screen-parallel in front of
+    the user with the fingertip ball pinned to f_index.03.R_end, and logged
+    touch clicks hit the intended categories, sub-tabs, page buttons, sliders
+    and action rows with no duplicate or push-through clicks.
+  - Preserved: authenticated dev.vrfrida untouched, two-stage stealth
+    injection, TDiB block, private/offline lobbies only, v4.9 UI redesign,
+    fingertip click point + visible ball, left-Y toggle, search feature.
+
+ME universal v4.9.2 "Handheld panel anchor fix: visible screen-parallel tablet"
+-------------------------------------------------------------------------------
+  - Fixed the live v4.9.1 issue where the handheld menu opened with sound but
+    was invisible: Menu::UpdateUiAnchor in handheld modes 3/4 previously built
+    a radial LookRotation from the panel toward the eyes, which collapsed into
+    a rolled, edge-on horizontal tray under the chin when the holding hand sat
+    low (root 0.23 m below the camera with forward ~ (0,-1,0)).
+  - Handheld modes now keep the panel screen-parallel (rotation = camera
+    rotation) and clamp its position into a comfortable camera-local view box
+    (view distance clamp(baseDist * 0.34, 0.36 m, 0.60 m), z in
+    [viewDist-0.06, viewDist+0.12], y in [-0.12, 0.10], x in [-0.20, 0.20],
+    floor z >= 0.30 m) while still following the holding hand inside the box.
+    Missing-hand fallback and modes 1/2 use the same distance/rotation guards;
+    UpdateUiAnchor now also applies the UI distance multiplier.
+  - Bundle/versions updated to v4.9.2:
+      * ME-Injector.apk v4.9.2 (versionCode 492), md5
+        6db887270e27604c58e40470ecaa7d3f (40087905 bytes).
+      * ondevice/me-device.zip md5 f345bee2517188d989d029dfe39da7de
+        (40044218 bytes), libIIUniversalMenu.so md5
+        10ef3b69d91062a87d885d4e7dadbebe (14152352 bytes).
+
 ME universal v4.9.1 "Left-Y toggle + gorilla fingertip touch ball + finished search"
 ----------------------------------------------------------------------------------
   - Menu toggle is now Y on the LEFT controller only:
@@ -914,7 +989,7 @@ What is in this folder
                            installed on the headset and NOT needed for
                            injection. For the standalone on-device root
                            injector use android-injector\ME-Injector.apk
-                           (v4.9.1, bundles the same payload as me-device.zip).
+                           (v4.9.3, bundles the same payload as me-device.zip).
   android-injector\        Standalone root-wrapper APK project + signed
                            ME-Injector.apk (root/su required, no PC needed).
   ondevice\                On-device arm64 stealth bundle (me-device.zip,

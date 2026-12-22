@@ -1,4 +1,4 @@
-ME Universal Menu v4.9.1 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.9.3 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.9.1
-                         (md5 8d2c82db923d846dc0cca13815c30121,
-                         14151056 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.9.3
+                         (md5 be3bc5e50f8b8125f5f00c6864ed36cf,
+                         14154544 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
@@ -45,7 +45,7 @@ Updating the payload:
   - The app bootstrap and me.sh both stop stale interactive `sh .../me.sh`
     sessions (left behind by an older app install) before swapping the
     payload or injecting, so an old session cannot deploy a stale
-    v4.5.0/v4.9.0 payload.  Injection also re-verifies the staged payload
+    payload.  Injection also re-verifies the staged payload
     library md5 and the deployed library md5 in the game's files
     directory before running the loaders.
   - `sh me.sh status` shows the active menu version.
@@ -62,10 +62,30 @@ Handheld menu toggle (injector + in-game):
     mode (mode 3) and world lock (mode 0) live. Main > "Handheld Menu
     (Left Hand)" and Settings > "Menu Position" expose the same setting
     plus Handheld (Right Hand), On Left/Right Hand and World Lock.
-  - Handheld touch: the panel follows the holding hand at 50% of the
-    floating panel scale and is pressed directly with the free hand's
-    gorilla index fingertip (the live visual fingertip end bone). A small
-    visible ball marks the exact click point and tints on hover/press.
+  - Handheld touch (v4.9.3 click stabilisation, on top of the v4.9.2 anchor
+    fix): the panel floats screen-parallel in front of your face at a
+    comfortable reachable distance, follows the holding hand inside a clamped
+    view box so it never ends up as an edge-on tray under the chin when the
+    holding hand is low, and is pressed directly with the free hand's gorilla
+    index fingertip (the live visual fingertip end bone). A small visible
+    ball marks the exact click point and tints on hover/press.
+      * While the free fingertip is near or pressing the panel its world pose
+        is frozen, so holding-hand tremble cannot slide controls out from
+        under your finger mid-tap. Otherwise the follow motion is low-pass
+        filtered in camera-local space (head turns still track instantly).
+        Moving the holding hand by more than 14 cm repositions the panel.
+      * Hit testing uses the eye ray through the fingertip, so the hover
+        highlight stays under the visible ball exactly where it covers the
+        panel; at contact the two coincide.
+      * A press latches and fires once on the control under the fingertip;
+        if the press starts in a gap or slightly off a control, sliding onto
+        a control while still pressed activates it, and one press can never
+        fire twice.
+      * Press on the front of the panel (~3 cm before the face); once down
+        it stays latched even if the finger pushes deep through the panel,
+        so pulling back out cannot double-click. Release needs pulling back
+        ~6 cm in front (hysteresis), and a fingertip behind the panel is
+        blocked from starting a press until pulled back out in front.
     Touch a row to select; hold and move along a slider to drag. The
     in-panel keyboard accepts the same fingertip touch. If no fingertip
     can be found, the tracked hand transform and then the ray pointer are
@@ -104,7 +124,8 @@ IL2CPP process.  Press:
   h  Toggle handheld menu for the next injection
   0  Exit
 
-Known-game shortcuts (also launch the game if needed):
+Known-game shortcuts (also launch the game if needed; cold starts are
+waited on for up to 90 seconds before giving up):
   fearing   Fearing Gorilla      com.TH3GangGames.FearingGorillaVR
   gorilla   Gorilla Tag          com.AnotherAxiom.GorillaTag
   animal    Animal Company       woosterGames.animalCompany
