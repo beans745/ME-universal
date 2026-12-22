@@ -35,7 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * ME Universal Menu v4.3.2 - on-device root wrapper.
+ * ME Universal Menu v4.4.0 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled
@@ -469,12 +469,12 @@ public class MainActivity extends Activity {
                         + "   not listed, a su-hiding module (e.g. ReBalance SU Hider) is\n"
                         + "   blocking the request - disable it temporarily, grant the app,\n"
                         + "   then press START again.\n"
-                        + "2. The bundled arm64 payload is installed to /data/local/tmp/me\n"
-                        + "   and the interactive injector menu opens here.\n"
+                        + "2. The bundled arm64 stealth payload is installed to /data/local/tmp/me\n"
+                        + "   (root-only) and the interactive injector menu opens here.\n"
                         + "3. Open your Unity IL2CPP game first, then press 'a' (or its number).\n"
                         + "4. In the game, press A on the right controller to open the ME menu.\n\n"
                         + "Works only on rooted arm64 Quest/Android with a 64-bit Unity IL2CPP\n"
-                        + "game. No PC, frida-server or port forward is needed.\n"
+                        + "game. No PC, Frida server, listening port or ADB forward is used.\n"
                         + "WARNING: private/offline lobbies only. Modding online games can get\n"
                         + "your account banned. TDiB is blocked. Pavlov / standalone UE is not\n"
                         + "supported.\n"

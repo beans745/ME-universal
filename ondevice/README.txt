@@ -1,4 +1,4 @@
-ME Universal Menu v4.3.2 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.4.0 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -7,21 +7,35 @@ cannot run natively inside the Quest's arm64 Android shell.
 
 Bundle files (usually installed under /data/local/tmp/me):
   me.sh                  Interactive on-device injector (main program)
-  frida-inject           Official Frida 17.32.1 frida-inject (android-arm64)
-  libIIUniversalMenu.so  ME Universal Menu v4.3.2
-                         (md5 e6f4d8da2bb730dc8e1e42360ed90e26,
-                         14396408 bytes)
+  frida-inject           Patched Frida 17.32.1 frida-inject (android-arm64)
+                         stealth engine: libart-jit-* agent mapping,
+                         generic thread names, media.codec helper alias
+                         (md5 1fac4a9ba8a53a4e3b99a9e867495366,
+                         85804960 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.4.0
+                         (md5 78d918f9647d0ff2b502e425d20cc3d4,
+                         14438048 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
 
+Stealth:
+  - No Frida server is started and no listening port or ADB forward is used.
+    Only two short-lived on-device attaches run, then detach.
+  - The patched engine maps the agent as /memfd:libart-jit-64.so instead of
+    frida-agent-64.so and uses generic thread names (JobWorker, audio,
+    codec, UnityWorker, Work-N).
+  - The helper runs through a hardlink named media.codec inside the
+    root-only payload directory, so its process name is media.codec.
+  - The payload directory is root-only (0700).
+
 The two-stage load matches the desktop injector: stage 1 calls
 dlopen(RTLD_NOW) in a short-lived attach and detaches; after a pause,
 stage 2 attaches again in a fresh session and calls JNI_OnLoad with the
-existing JavaVM.  This avoids the Module.load() gum-js-loop crash on
-Unity IL2CPP games.  Before either stage runs, the scripts patch Frida's
-cached Android API level (read from ro.build.version.sdk) so Android 14+
-does not report API level 0 through the legacy property API.
+existing JavaVM.  This avoids the Module.load() loader-thread crash on
+Unity IL2CPP games.  Before either stage runs, the scripts patch the
+agent's cached Android API level (read from ro.build.version.sdk) so
+Android 14+ does not report API level 0 through the legacy property API.
 
 Run (from a root shell on the Quest, with your Unity game already open):
   sh /data/local/tmp/me/me.sh

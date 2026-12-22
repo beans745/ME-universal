@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-click injector for the ME universal Menu (Windows / ADB / Frida)."""
+"""One-click injector for the ME universal Menu (Windows / ADB / stealth engine)."""
 
 import base64
 import hashlib
@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 import zlib
 
 IS_WINDOWS = os.name == "nt"
@@ -25,9 +26,25 @@ FRIDA_IMPORT_ERROR = ""
 FRIDA_RUNTIME_PATH = ""
 _FRIDA_LOAD_TRIED = False
 
-DEFAULT_FRIDA_PORT = 27043
-HIDDEN_FRIDA_PORT = 45129
-FRIDA_PORT = None          # selected by ensure_frida_server()
+# Stealth on-device engine.  The patched frida-inject binary runs on the
+# headset only for the two short stages; no Frida server, listening port or ADB
+# forward is created.  Its agent uses the libart-jit-* memfd name and generic
+# thread names, and it is executed through a hardlink with a harmless process
+# name.
+ONDEVICE_DIR = os.path.join(ROOT, "ondevice")
+ONDEVICE_BUNDLE = os.path.join(ONDEVICE_DIR, "me-device.zip")
+FRIDA_INJECT_MD5 = "1fac4a9ba8a53a4e3b99a9e867495366"
+FRIDA_INJECT_SIZE = 85804960
+FRIDA_INJECT_SHA256 = "ce02812c6f79c59d7538fcda61317e9cc19af4092c4d6aab11c40dbd5a1ab354"
+STEALTH_REMOTE_DIR = "/data/local/tmp/me"
+STEALTH_REMOTE_BIN = STEALTH_REMOTE_DIR + "/frida-inject"
+STEALTH_REMOTE_ALIAS_DIR = STEALTH_REMOTE_DIR + "/.s"
+STEALTH_REMOTE_ALIAS = STEALTH_REMOTE_ALIAS_DIR + "/media.codec"
+_STEALTH_ENGINE_READY = False
+
+DEFAULT_FRIDA_PORT = 27043   # legacy forward cleaned up by 'stop'
+HIDDEN_FRIDA_PORT = 45129    # RASPSU sensorhub; never managed
+FRIDA_PORT = None
 FRIDA_ADDR = None
 FRIDA_STARTED_BY_US = False
 FRIDA_OWNED_PIDS = set()
@@ -159,7 +176,7 @@ def print_logo(subtitle=""):
     palette = ["51", "45", "39", "33", "99", "141", "213"]
     for i, line in enumerate(lines):
         print(_paint(line, "1;38;5;%s" % palette[i % len(palette)]))
-    tag = "ME UNIVERSAL MENU  v4.3.2  \u00b7  Frida %s" % FRIDA_VERSION
+    tag = "ME UNIVERSAL MENU  v4.4.0  \u00b7  Stealth Frida %s" % FRIDA_VERSION
     if subtitle:
         tag += "  \u00b7  " + subtitle
     if not _UNICODE:
@@ -456,6 +473,48 @@ def materialize_bundled_frida_server():
     _write_marker(marker, expected_sha or _sha256_file(out), os.path.getsize(out))
     return out
 
+
+def materialize_bundled_frida_inject():
+    """Extract the patched stealth frida-inject engine from ondevice/me-device.zip."""
+    if not os.path.isfile(ONDEVICE_BUNDLE):
+        raise RuntimeError(
+            "Bundled stealth inject engine is missing (%s).\n"
+            "Re-extract the full ME universal folder/zip." % ONDEVICE_BUNDLE
+        )
+    base = _ensure_dir(os.path.join(cache_root(), "frida-inject-%s-android-arm64" % FRIDA_VERSION))
+    out = os.path.join(base, "frida-inject")
+    marker = os.path.join(base, ".ready.json")
+    if _cache_is_ready(marker, out, FRIDA_INJECT_SIZE, FRIDA_INJECT_SHA256):
+        return out
+    print("Preparing bundled stealth inject engine (first run only; cached afterwards)...")
+    try:
+        with zipfile.ZipFile(ONDEVICE_BUNDLE) as z:
+            data = z.read("frida-inject")
+    except Exception as e:
+        raise RuntimeError("Could not read stealth inject engine from %s: %s" % (ONDEVICE_BUNDLE, e))
+    actual_md5 = hashlib.md5(data).hexdigest()
+    actual_sha = hashlib.sha256(data).hexdigest()
+    if (len(data) != FRIDA_INJECT_SIZE or actual_md5 != FRIDA_INJECT_MD5
+            or actual_sha != FRIDA_INJECT_SHA256):
+        raise RuntimeError(
+            "Bundled stealth inject engine failed its checksum "
+            "(size=%d md5=%s sha256=%s).\nRe-extract the ME universal folder/zip."
+            % (len(data), actual_md5, actual_sha)
+        )
+    tmp = out + ".tmp.%d" % os.getpid()
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, out)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+    _write_marker(marker, FRIDA_INJECT_SHA256, FRIDA_INJECT_SIZE)
+    return out
+
 # Known headset build with a zymbiote-corrupted zygote64.  At process spawn the
 # injector restores the libmedia.so page and the libandroid_runtime.so GOT slot
 # only when the device's on-disk libraries match these exact hashes.
@@ -484,11 +543,11 @@ ZYMB_MEDIA_PATCH = _zymb_patch_bytes()
 ZYMB_MEDIA_PATCH_HEX = ZYMB_MEDIA_PATCH.hex()
 
 LIB_CANDIDATES = [
+    os.path.join(ROOT, "libIIUniversalMenu.so"),
     os.path.join(ROOT, "app", "build", "intermediates", "stripped_native_libs", "debug",
                  "stripDebugDebugSymbols", "out", "lib", "arm64-v8a", "libIIUniversalMenu.so"),
     os.path.join(ROOT, "app", "build", "intermediates", "merged_native_libs", "debug",
                  "mergeDebugNativeLibs", "out", "lib", "arm64-v8a", "libIIUniversalMenu.so"),
-    os.path.join(ROOT, "libIIUniversalMenu.so"),
 ]
 
 GAMES = {
@@ -527,17 +586,15 @@ ORDER = ["fg", "gt", "ac", "tdib", "dumb"]
 SERIAL = None
 
 # Loading the menu with Module.load() crashes Unity IL2CPP targets because the
-# loader runs on Frida's gum-js-loop thread (/memfd:frida-agent-64.so).  The
+# loader runs on the injected agent's JS thread (/memfd:libart-jit-64.so).  The
 # workaround is a direct dlopen() with RTLD_NOW, followed by a separate attach
 # that calls JNI_OnLoad() from a fresh script/session.
-# Frida's Python binding converts export attribute names to camelCase before
-# calling JS, so the JS rpc.exports keys must be camelCase too.
-# Frida 17.32.1's embedded agent reads ro.build.version.sdk through the legacy
+# The embedded 17.32.1 agent reads ro.build.version.sdk through the legacy
 # __system_property_get(), which on Android 14+ returns the placeholder string
 # "Must use __system_property_read_callback() to read". Parsed as an int that
-# caches API level 0 and breaks module/memory enumeration (crashes in
-# gum-js-loop / bogus pointers). Patch the cached value in the agent before any
-# Frida module or memory API call runs.
+# caches API level 0 and breaks module/memory enumeration (crashes in the agent
+# JS thread / bogus pointers). Patch the cached value in the agent before any
+# agent module or memory API call runs.
 AGENT_API_PATCH_JS = r"""
 var AGENT_API_LEVEL = __AGENT_API_LEVEL__;
 function patchAgentApiLevel() {
@@ -550,7 +607,7 @@ function patchAgentApiLevel() {
     var base = null;
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
-      if (line.indexOf('frida-agent') < 0) continue;
+      if (line.indexOf('libart-jit-') < 0) continue;
       var parts = line.trim().split(/\s+/);
       if (parts.length < 5) continue;
       if (parseInt(parts[2], 16) !== 0) continue;
@@ -560,10 +617,10 @@ function patchAgentApiLevel() {
       break;
     }
     if (base === null) {
-      return {ok:false, err:'frida-agent mapping not found in /proc/self/maps'};
+      return {ok:false, err:'agent mapping not found in /proc/self/maps'};
     }
     if (base.readU32() !== 0x464c457f) {
-      return {ok:false, err:'frida-agent ELF magic mismatch at ' + base};
+      return {ok:false, err:'agent ELF magic mismatch at ' + base};
     }
     function readCString(addr, max) {
       var out = '';
@@ -576,14 +633,14 @@ function patchAgentApiLevel() {
     }
     var prop = readCString(base.add(0x2d7b17), 32);
     if (prop !== 'ro.build.version.sdk') {
-      return {ok:false, err:"frida-agent version mismatch (sdk string '" + prop + "')"};
+      return {ok:false, err:"agent version mismatch (sdk string '" + prop + "')"};
     }
     var want = [0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x06, 0xa9,
                 0xf3, 0x3b, 0x00, 0xf9, 0xfd, 0x83, 0x01, 0x91];
     var got = new Uint8Array(base.add(0xee72ec).readByteArray(want.length));
     for (var j = 0; j < want.length; j++) {
       if (got[j] !== want[j]) {
-        return {ok:false, err:'frida-agent version mismatch (getter bytes changed)'};
+        return {ok:false, err:'agent version mismatch (getter bytes changed)'};
       }
     }
     var slot = base.add(0x2618054);
@@ -600,7 +657,7 @@ function patchAgentApiLevel() {
     }
     var after = slot.readS32();
     if (after !== AGENT_API_LEVEL) {
-      return {ok:false, err:'frida-agent API cache verify failed (' + after + ')'};
+      return {ok:false, err:'agent API cache verify failed (' + after + ')'};
     }
     return {ok:true, base:'' + base, before:before, after:after, patched:true};
   } catch (e) {
@@ -609,67 +666,107 @@ function patchAgentApiLevel() {
 }
 """
 
+# Standalone scripts loaded by frida-inject -s.  They execute immediately on
+# load and print marker lines to stdout; the host wrapper polls the log, reads
+# the marker, then terminates frida-inject to detach.  Module.load() is never
+# used because it crashes Unity IL2CPP targets.
 DLOPEN_JS = AGENT_API_PATCH_JS + r"""
-rpc.exports = {
-  dlopenDirect: function(path) {
-    var prep = patchAgentApiLevel();
-    if (!prep.ok) return JSON.stringify({ok:false, err:'agent API-level patch failed: ' + prep.err, apiPatch:prep});
-    try {
-      const already = Process.findModuleByName('libIIUniversalMenu.so');
-      if (already) {
-        return JSON.stringify({ok:true, already:true, base:'' + already.base, size:already.size, apiPatch:prep});
-      }
-      function findGlobalExport(name) {
-        if (Module.findGlobalExportByName) return Module.findGlobalExportByName(name);
-        if (Module.findExportByName) return Module.findExportByName(null, name);
-        return null;
-      }
-      const dlopenAddr = findGlobalExport('dlopen');
-      if (!dlopenAddr) return JSON.stringify({ok:false, err:'dlopen export not found'});
-      const f = new NativeFunction(dlopenAddr, 'pointer', ['pointer', 'int']);
-      const p = Memory.allocUtf8String(path);
-      const h = f(p, 2); // RTLD_NOW
-      const m = Process.findModuleByName('libIIUniversalMenu.so');
-      if (h.isNull() && !m) return JSON.stringify({ok:false, err:'dlopen returned NULL'});
-      return JSON.stringify({ok:true, handle:'' + h, base:m ? '' + m.base : '', size:m ? m.size : 0, apiPatch:prep});
-    } catch (e) {
-      return JSON.stringify({ok:false, err:'' + e + ' ' + (e.stack || '')});
-    }
+(function () {
+  var LIB_PATH = __LIB_PATH__;
+  function findGlobalExport(name) {
+    if (Module.findGlobalExportByName) return Module.findGlobalExportByName(name);
+    if (Module.findExportByName) return Module.findExportByName(null, name);
+    return null;
   }
-};
+  try {
+    var prep = patchAgentApiLevel();
+    if (!prep.ok) {
+      console.log('ME_DLOPEN_ERR agent API-level patch failed: ' + prep.err);
+      return;
+    }
+    if (prep.patched) {
+      console.log('ME_AGENT_API patched base=' + prep.base + ' ' + prep.before + '->' + prep.after);
+    }
+    var already = Process.findModuleByName('libIIUniversalMenu.so');
+    if (already) {
+      console.log('ME_DLOPEN_OK already base=' + already.base + ' size=' + already.size);
+      return;
+    }
+    var dlopenAddr = findGlobalExport('dlopen');
+    if (!dlopenAddr) {
+      console.log('ME_DLOPEN_ERR dlopen export not found');
+      return;
+    }
+    var f = new NativeFunction(dlopenAddr, 'pointer', ['pointer', 'int']);
+    var p = Memory.allocUtf8String(LIB_PATH);
+    var h = f(p, 2); // RTLD_NOW
+    var m = Process.findModuleByName('libIIUniversalMenu.so');
+    if (h.isNull() && !m) {
+      console.log('ME_DLOPEN_ERR dlopen returned NULL');
+      return;
+    }
+    if (!m) {
+      console.log('ME_DLOPEN_ERR module not found in maps after dlopen');
+      return;
+    }
+    console.log('ME_DLOPEN_OK base=' + m.base + ' size=' + m.size);
+  } catch (e) {
+    console.log('ME_DLOPEN_ERR ' + e + ' ' + (e.stack || ''));
+  }
+})();
 """
 
 ONLOAD_JS = AGENT_API_PATCH_JS + r"""
-rpc.exports = {
-  callOnLoad: function() {
-    var prep = patchAgentApiLevel();
-    if (!prep.ok) return JSON.stringify({ok:false, err:'agent API-level patch failed: ' + prep.err, apiPatch:prep});
-    try {
-      const m = Process.findModuleByName('libIIUniversalMenu.so');
-      if (!m) return JSON.stringify({ok:false, err:'libIIUniversalMenu.so is not loaded'});
-      const onload = m.findExportByName('JNI_OnLoad');
-      if (!onload) return JSON.stringify({ok:false, err:'JNI_OnLoad export not found'});
-      function findGlobalExport(name) {
-        if (Module.findGlobalExportByName) return Module.findGlobalExportByName(name);
-        if (Module.findExportByName) return Module.findExportByName(null, name);
-        return null;
-      }
-      const getVMs = findGlobalExport('JNI_GetCreatedJavaVMs');
-      if (!getVMs) return JSON.stringify({ok:false, err:'JNI_GetCreatedJavaVMs not found'});
-      const buf = Memory.alloc(16); buf.writePointer(ptr(0));
-      const n = Memory.alloc(4); n.writeInt(0);
-      const fGet = new NativeFunction(getVMs, 'int', ['pointer', 'int', 'pointer']);
-      const r = fGet(buf, 1, n);
-      const vm = buf.readPointer();
-      if (r !== 0 || vm.isNull()) return JSON.stringify({ok:false, err:'no JavaVM (r=' + r + ')'});
-      const fOnLoad = new NativeFunction(onload, 'int', ['pointer', 'pointer']);
-      const ret = fOnLoad(vm, ptr(0));
-      return JSON.stringify({ok:true, vm:'' + vm, ret:ret, base:'' + m.base, apiPatch:prep});
-    } catch (e) {
-      return JSON.stringify({ok:false, err:'' + e + ' ' + (e.stack || '')});
-    }
+(function () {
+  function findGlobalExport(name) {
+    if (Module.findGlobalExportByName) return Module.findGlobalExportByName(name);
+    if (Module.findExportByName) return Module.findExportByName(null, name);
+    return null;
   }
-};
+  try {
+    var prep = patchAgentApiLevel();
+    if (!prep.ok) {
+      console.log('ME_ONLOAD_ERR agent API-level patch failed: ' + prep.err);
+      return;
+    }
+    if (prep.patched) {
+      console.log('ME_AGENT_API patched base=' + prep.base + ' ' + prep.before + '->' + prep.after);
+    }
+    var m = Process.findModuleByName('libIIUniversalMenu.so');
+    if (!m) {
+      console.log('ME_ONLOAD_ERR libIIUniversalMenu.so is not mapped');
+      return;
+    }
+    var onload = m.findExportByName('JNI_OnLoad');
+    if (!onload) {
+      console.log('ME_ONLOAD_ERR JNI_OnLoad export not found');
+      return;
+    }
+    var getVMs = findGlobalExport('JNI_GetCreatedJavaVMs');
+    if (!getVMs) {
+      console.log('ME_ONLOAD_ERR JNI_GetCreatedJavaVMs not found');
+      return;
+    }
+    var buf = Memory.alloc(16); buf.writePointer(ptr(0));
+    var n = Memory.alloc(4); n.writeInt(0);
+    var fGet = new NativeFunction(getVMs, 'int', ['pointer', 'int', 'pointer']);
+    var r = fGet(buf, 1, n);
+    var vm = buf.readPointer();
+    if (r !== 0 || vm.isNull()) {
+      console.log('ME_ONLOAD_ERR no JavaVM (r=' + r + ')');
+      return;
+    }
+    var fOnLoad = new NativeFunction(onload, 'int', ['pointer', 'pointer']);
+    var ret = fOnLoad(vm, ptr(0));
+    if (ret <= 0) {
+      console.log('ME_ONLOAD_ERR JNI_OnLoad returned ' + ret);
+      return;
+    }
+    console.log('ME_ONLOAD_OK ret=' + ret + ' vm=' + vm + ' base=' + m.base);
+  } catch (e) {
+    console.log('ME_ONLOAD_ERR ' + e + ' ' + (e.stack || ''));
+  }
+})();
 """
 
 ZYMB_REPAIR_JS = r"""
@@ -1132,15 +1229,6 @@ rm -f "$SRC"
     _ok("Deployed to %s " % target["dst"] + clr("(md5 %s)" % local_md5, "gray"))
 
 
-def frida_port_listening(port=None):
-    port = port or FRIDA_PORT or DEFAULT_FRIDA_PORT
-    rc, out = sh("netstat -ln 2>/dev/null | grep '%d'" % port, timeout=15)
-    for line in out.splitlines():
-        if str(port) in line and "LISTEN" in line:
-            return True
-    return False
-
-
 def adb_forward_list():
     """Return {local_port: remote_port} for existing adb port forwards."""
     rc, out = adb(["forward", "--list"], timeout=15)
@@ -1155,49 +1243,8 @@ def adb_forward_list():
     return fwd
 
 
-def adb_forward_add(port):
-    rc, out = adb(["forward", "tcp:%d" % port, "tcp:%d" % port], timeout=15)
-    return rc == 0
-
-
-def probe_frida_port(port, want_pid=None):
-    """Check whether a Frida server is reachable on 127.0.0.1:port.
-
-    When want_pid is given, also require that the server can see that process;
-    a server started without root (for example from a plain adb shell) answers
-    Frida requests but cannot enumerate or attach to app processes.
-    """
-    if ensure_frida_module() is None:
-        return False
-    result = [False]
-
-    def _probe():
-        try:
-            dev = frida.get_device_manager().add_remote_device("127.0.0.1:%d" % port)
-            pids = {p.pid for p in dev.enumerate_processes()}
-            result[0] = want_pid is None or int(want_pid) in pids
-        except Exception:
-            pass
-
-    t = threading.Thread(target=_probe, daemon=True)
-    t.start()
-    t.join(3.5)
-    return result[0]
-
-
-def find_frida_server_binary():
-    # Prefer our own name first so a stale /data/local/tmp/frida-server from
-    # another tool is never picked over the bundled build.
-    for name in FRIDA_SERVER_NAMES:
-        path = "/data/local/tmp/%s" % name
-        rc, out = sh("test -f %s && echo yes" % path, timeout=10)
-        if "yes" in (out or ""):
-            return path
-    return None
-
-
 def find_frida_procs():
-    """Return [(pid, label)] for Frida servers and hidden servers (sensorhub)."""
+    """Return [(pid, label)] for legacy Frida servers and hidden servers (sensorhub)."""
     rc, out = sh("ps -A", timeout=20)
     procs = []
     for line in out.splitlines():
@@ -1216,176 +1263,18 @@ def find_frida_procs():
     return sorted(set(procs))
 
 
-def _pick_free_frida_port(start=DEFAULT_FRIDA_PORT, span=12):
-    """Pick a headset port with no Frida server, add an ADB forward, and return it."""
-    forwards = adb_forward_list()
-    for port in range(start, start + span):
-        if frida_port_listening(port):
-            continue
-        if port in forwards:
-            if forwards[port] != port:
-                continue
-            if probe_frida_port(port):
-                continue
-            return port
-        if not adb_forward_add(port):
-            continue
-        if probe_frida_port(port):
-            adb(["forward", "--remove", "tcp:%d" % port], timeout=15)
-            continue
-        FORWARDS_ADDED.add(port)
-        return port
-    return None
-
-
-def _start_bundled_frida_server(port):
-    """Start the bundled Frida server on the given headset port via root."""
-    global FRIDA_STARTED_BY_US
-    before = {pid for pid, _ in find_frida_procs()}
-    server = find_frida_server_binary()
-    local_server = materialize_bundled_frida_server()
-    local_md5 = file_md5(local_server)
-    if server:
-        rc_m, out_m = sh("md5sum %s" % server, timeout=30)
-        if local_md5 not in (out_m or "").lower():
-            print("  " + clr("Existing Frida binary %s does not match the bundled %s build; installing a fresh copy."
-                  % (server, FRIDA_VERSION), "yellow"))
-            server = None
-    if not server:
-        tmp_path = "/data/local/tmp/kworker.me_new"
-        final_path = "/data/local/tmp/kworker"
-        _info("Uploading bundled Frida server...")
-        rc, out = adb(["push", local_server, tmp_path], timeout=300)
-        if rc != 0:
-            raise RuntimeError("Could not upload Frida server:\n%s" % out.strip())
-        rc, out = sh("chmod 755 %s" % tmp_path, timeout=15)
-        if rc != 0:
-            raise RuntimeError("Could not make Frida server executable:\n%s" % out.strip())
-        rc_m, out_m = sh("md5sum %s" % tmp_path, timeout=30)
-        if local_md5 not in (out_m or "").lower():
-            raise RuntimeError("Uploaded Frida server checksum mismatch (expected %s)." % local_md5)
-        rc, out = sh("mv -f %s %s" % (tmp_path, final_path), timeout=15)
-        if rc != 0:
-            raise RuntimeError("Could not install Frida server binary:\n%s" % out.strip())
-        server = final_path
-    _info("Starting Frida server on headset (port %d)..." % port)
-    rc, out = sh("su -c '%s -l 127.0.0.1:%d -D'" % (server, port), timeout=30)
-    deadline = time.time() + 10.0
-    while time.time() < deadline:
-        if frida_port_listening(port) or probe_frida_port(port):
-            break
-        time.sleep(0.4)
-    if not (frida_port_listening(port) or probe_frida_port(port)):
-        raise RuntimeError("Frida server did not start:\n%s" % out.strip())
-    FRIDA_STARTED_BY_US = True
-    for pid, label in find_frida_procs():
-        if pid not in before and label not in FRIDA_HIDDEN_NAMES:
-            FRIDA_OWNED_PIDS.add(pid)
-    if not probe_frida_port(port):
-        raise RuntimeError("Frida server is listening on port %d but did not answer Frida requests." % port)
-
-
-def ensure_frida_server(want_pid=None):
-    global FRIDA_PORT, FRIDA_ADDR, FRIDA_STARTED_BY_US
-    if ensure_frida_module() is None:
-        raise RuntimeError(
-            "Python frida runtime could not be loaded (%s).\n"
-            "Re-extract the full ME universal.zip (tools\\vendor and tools\\frida_runtime.json), "
-            "or run: python -m pip install frida==17.32.1 typing_extensions"
-            % (FRIDA_IMPORT_ERROR or "unknown error")
-        )
-    env_port = os.environ.get("ME_FRIDA_PORT", "").strip()
-    explicit_pid = want_pid
-    if want_pid is None and not env_port.isdigit():
-        # A Frida server started without root answers requests but only sees
-        # shell processes.  Prefer a server that can see a real app process.
-        try:
-            tab = _device_process_table()
-            for apid in sorted(tab):
-                if _is_app_user(tab[apid][0]):
-                    want_pid = apid
-                    break
-        except Exception:
-            pass
-    if env_port.isdigit():
-        candidates = [int(env_port)]
-    else:
-        # Prefer an already-running hidden server (RASPSU "sensorhub" on 45129),
-        # then our normal injector port.  Never start/kill sensorhub ourselves.
-        candidates = [HIDDEN_FRIDA_PORT, DEFAULT_FRIDA_PORT]
-    forwards = adb_forward_list()
-    for port in candidates:
-        added = False
-        if port not in forwards:
-            # Forward first, then probe.  Remove the forward again if nothing
-            # usable is listening there or it cannot see the target process.
-            if not adb_forward_add(port):
-                continue
-            added = True
-        elif forwards.get(port) != port:
-            continue
-        reachable = probe_frida_port(port)
-        if reachable:
-            usable = True if want_pid is None else probe_frida_port(port, want_pid=want_pid)
-            if usable:
-                if added:
-                    FORWARDS_ADDED.add(port)
-                FRIDA_PORT = port
-                FRIDA_ADDR = "127.0.0.1:%d" % port
-                if port == HIDDEN_FRIDA_PORT:
-                    _ok("Using existing hidden Frida server on " + clr(FRIDA_ADDR, "green") + clr("  (left running; not managed)", "gray"))
-                else:
-                    _ok("Using existing Frida server on " + clr(FRIDA_ADDR, "green"))
-                return
-            _warn("Frida server on 127.0.0.1:%d is reachable but cannot see PID %s "
-                  "(probably running without root); not using it." % (port, want_pid))
-        if added or port in FORWARDS_ADDED:
-            adb(["forward", "--remove", "tcp:%d" % port], timeout=15)
-            FORWARDS_ADDED.discard(port)
-
-    if env_port.isdigit():
-        port = int(env_port)
-        if frida_port_listening(port) or probe_frida_port(port):
-            raise RuntimeError(
-                "Frida port %d is occupied by a server that cannot attach to the target process.\n"
-                "Stop that server or set ME_FRIDA_PORT to a free port." % port)
-        forwards = adb_forward_list()
-        if port not in forwards:
-            if not adb_forward_add(port):
-                raise RuntimeError("Could not create ADB port forward tcp:%d." % port)
-            FORWARDS_ADDED.add(port)
-    else:
-        port = _pick_free_frida_port(DEFAULT_FRIDA_PORT)
-        if port is None:
-            raise RuntimeError(
-                "Could not find a free Frida port or create an ADB forward (tried %d-%d)." %
-                (DEFAULT_FRIDA_PORT, DEFAULT_FRIDA_PORT + 11))
-    FRIDA_PORT = port
-    FRIDA_ADDR = "127.0.0.1:%d" % port
-    _start_bundled_frida_server(port)
-    if explicit_pid is not None and not probe_frida_port(port, want_pid=explicit_pid):
-        for _ in range(10):
-            time.sleep(0.2)
-            if probe_frida_port(port, want_pid=explicit_pid):
-                return
-        raise RuntimeError(
-            "A root Frida server is running on %s, but PID %d is not visible through it.\n"
-            "Check that the process is still running on this device." % (FRIDA_ADDR, explicit_pid))
-
-
 def stop_frida_server(verbose=True, explicit=False):
+    """Clean up legacy Frida servers/forwards left by older injector versions.
+
+    Stealth injection never starts a server, listening port or ADB forward, so
+    this is only used by the explicit 'stop' command.  Hidden servers such as
+    RASPSU's "sensorhub" and unrelated processes are never touched.
+    """
     global FRIDA_STARTED_BY_US, FRIDA_PORT, FRIDA_ADDR
     procs = find_frida_procs()
-    if FRIDA_OWNED_PIDS:
-        kill_pids = set(FRIDA_OWNED_PIDS)
-    elif explicit and FRIDA_PORT is None:
-        # Standalone `stop`: only stop the injector's own server names.
-        # Hidden servers (sensorhub) and unrelated processes are left alone.
+    if explicit or FRIDA_OWNED_PIDS:
         kill_pids = {pid for pid, label in procs if label in ("kworker", "frida-server")}
     else:
-        # Either we reused an already-running server (hidden sensorhub or an
-        # existing kworker/frida-server), or this run never reached Frida.
-        # Leave existing servers running; only remove forwards we added.
         kill_pids = set()
     killed = []
     for pid in sorted(kill_pids):
@@ -1393,39 +1282,220 @@ def stop_frida_server(verbose=True, explicit=False):
         if rc == 0:
             killed.append(pid)
     ports = set(FORWARDS_ADDED)
-    if not ports and explicit and FRIDA_PORT is None:
+    if explicit and FRIDA_PORT is None:
         env_port = os.environ.get("ME_FRIDA_PORT", "").strip()
         if env_port != str(HIDDEN_FRIDA_PORT):
             fwd = adb_forward_list()
             if fwd.get(DEFAULT_FRIDA_PORT) == DEFAULT_FRIDA_PORT:
                 ports.add(DEFAULT_FRIDA_PORT)
+    removed_ports = []
     for port in sorted(ports):
         if port == HIDDEN_FRIDA_PORT and port not in FORWARDS_ADDED:
             continue
         adb(["forward", "--remove", "tcp:%d" % port], timeout=15)
+        removed_ports.append(port)
     time.sleep(0.3)
     hidden = [label for _, label in procs if label in FRIDA_HIDDEN_NAMES]
-    reused = [label for _, label in procs
-              if FRIDA_PORT is not None and not FRIDA_OWNED_PIDS
-              and label in FRIDA_SERVER_NAMES and label not in FRIDA_HIDDEN_NAMES]
-    listening = frida_port_listening(FRIDA_PORT) if FRIDA_PORT else False
     if verbose:
         if killed:
-            _ok("Frida server stopped " + clr("(PID %s)" % ", ".join(killed), "gray"))
-        elif not listening:
-            _info("Frida server is already stopped.")
+            _ok("Legacy Frida server stopped " + clr("(PID %s)" % ", ".join(killed), "gray"))
+        if removed_ports:
+            _ok("Removed legacy ADB forward " + clr(", ".join("tcp:%d" % p for p in removed_ports), "gray"))
+        if not killed and not removed_ports:
+            _info("No legacy Frida server or port forward to clean up.")
         if hidden:
             _info("Left hidden Frida server running " + clr("(%s)" % ", ".join(sorted(set(hidden))), "gray"))
-        if reused:
-            _info("Left existing Frida server running " + clr("(%s)" % ", ".join(sorted(set(reused))), "gray"))
-        if listening and not hidden and not reused:
-            _warn("Port %d is still used by another Frida server that this injector did not start (left running)."
-                  % (FRIDA_PORT or DEFAULT_FRIDA_PORT))
     FRIDA_OWNED_PIDS.clear()
     FORWARDS_ADDED.clear()
     FRIDA_STARTED_BY_US = False
     FRIDA_PORT = None
     FRIDA_ADDR = None
+    return killed, removed_ports
+
+
+def _parse_remote_engine_state(out):
+    m = re.search(r"ME_SIZE=(\d+)", out or "")
+    d = re.search(r"(?m)^\s*([0-9a-fA-F]{32})\s", out or "")
+    if m and d:
+        return int(m.group(1)), d.group(1).lower()
+    if m:
+        return int(m.group(1)), ""
+    return None
+
+
+def _remote_stealth_engine_state():
+    """Return (size, md5) for the remote stealth engine, or None when absent."""
+    p = STEALTH_REMOTE_BIN
+    cmd = ("if [ -f %s ]; then echo ME_SIZE=$(stat -c %%s %s 2>/dev/null); "
+           "md5sum %s 2>/dev/null; fi" % (p, p, p))
+    rc, out = sh_root(cmd, timeout=30)
+    return _parse_remote_engine_state(out)
+
+
+def _remote_matches_engine(state):
+    return bool(state and state[0] == FRIDA_INJECT_SIZE and state[1] == FRIDA_INJECT_MD5)
+
+
+def ensure_stealth_engine():
+    """Upload/prepare the patched frida-inject engine and its harmless alias.
+
+    No Frida server, listening port or ADB forward is created.  The binary is
+    stored root-only under /data/local/tmp/me and executed through a hardlink
+    named media.codec so the helper process does not advertise Frida.
+    """
+    global _STEALTH_ENGINE_READY
+    if _STEALTH_ENGINE_READY:
+        return
+    rc, root_out = sh("su -c id", timeout=10)
+    if rc != 0 or "uid=0" not in (root_out or ""):
+        raise RuntimeError(
+            "Root (su) is required for stealth injection. "
+            "Grant root access on the headset and try again."
+        )
+    state = _remote_stealth_engine_state()
+    remote_ok = _remote_matches_engine(state)
+    if not remote_ok:
+        local_bin = materialize_bundled_frida_inject()
+        tmp_remote = "/data/local/tmp/.me-inject.new"
+        sh_root("rm -f %s" % tmp_remote, timeout=10)
+        _info("Uploading bundled stealth engine (%d bytes, frida-inject %s)..." %
+              (FRIDA_INJECT_SIZE, FRIDA_VERSION))
+        rc, out = adb(["push", local_bin, tmp_remote], timeout=300)
+        if rc != 0:
+            raise RuntimeError("Could not upload stealth engine:\n%s" % (out or "").strip())
+        check_cmd = ("chmod 755 %s 2>/dev/null; echo ME_SIZE=$(stat -c %%s %s 2>/dev/null); "
+                     "md5sum %s 2>/dev/null" % (tmp_remote, tmp_remote, tmp_remote))
+        rc, out = sh_root(check_cmd, timeout=30)
+        if not _remote_matches_engine(_parse_remote_engine_state(out)):
+            sh_root("rm -f %s" % tmp_remote, timeout=10)
+            raise RuntimeError(
+                "Uploaded stealth engine checksum mismatch (expected md5 %s, got %s)." %
+                (FRIDA_INJECT_MD5, ((_parse_remote_engine_state(out) or (0, "?"))[1]))
+            )
+        install_cmd = (
+            "set -e; mkdir -p %s %s; chown 0:0 %s %s 2>/dev/null || true; "
+            "chmod 700 %s %s; mv -f %s %s; chmod 755 %s"
+            % (STEALTH_REMOTE_DIR, STEALTH_REMOTE_ALIAS_DIR,
+               STEALTH_REMOTE_DIR, STEALTH_REMOTE_ALIAS_DIR,
+               STEALTH_REMOTE_DIR, STEALTH_REMOTE_ALIAS_DIR,
+               tmp_remote, STEALTH_REMOTE_BIN, STEALTH_REMOTE_BIN)
+        )
+        rc, out = sh_root(install_cmd, timeout=30)
+        if rc != 0:
+            sh_root("rm -f %s" % tmp_remote, timeout=10)
+            raise RuntimeError("Could not install stealth engine:\n%s" % (out or "").strip())
+    else:
+        prep_dirs = (
+            "mkdir -p %s %s; chown 0:0 %s %s 2>/dev/null || true; chmod 700 %s %s"
+            % (STEALTH_REMOTE_DIR, STEALTH_REMOTE_ALIAS_DIR,
+               STEALTH_REMOTE_DIR, STEALTH_REMOTE_ALIAS_DIR,
+               STEALTH_REMOTE_DIR, STEALTH_REMOTE_ALIAS_DIR)
+        )
+        rc, out = sh_root(prep_dirs, timeout=30)
+        if rc != 0:
+            raise RuntimeError("Could not prepare stealth engine directory:\n%s" % (out or "").strip())
+    alias_cmd = (
+        "set -e; rm -f %s; ln %s %s 2>/dev/null || cp %s %s; "
+        "chown 0:0 %s 2>/dev/null || true; chmod 755 %s"
+        % (STEALTH_REMOTE_ALIAS, STEALTH_REMOTE_BIN, STEALTH_REMOTE_ALIAS,
+           STEALTH_REMOTE_BIN, STEALTH_REMOTE_ALIAS,
+           STEALTH_REMOTE_ALIAS, STEALTH_REMOTE_ALIAS)
+    )
+    rc, out = sh_root(alias_cmd, timeout=30)
+    if rc != 0:
+        raise RuntimeError("Could not prepare stealth engine alias:\n%s" % (out or "").strip())
+    _STEALTH_ENGINE_READY = True
+    _ok("Stealth engine ready " + clr("(alias media.codec; no Frida server or port)", "gray"))
+
+
+def _proc_alive(pid):
+    rc, out = sh_root("kill -0 %d 2>/dev/null && echo alive || echo dead" % int(pid), timeout=10)
+    return "alive" in (out or "")
+
+
+def _run_stealth_stage(pid, js_text, ok_marker, err_marker, polls, timeout_s, label):
+    """Run one short frida-inject stage over ADB, poll its marker, then detach."""
+    tag = "%s_%d_%d_%d" % ("dl" if ok_marker == "ME_DLOPEN_OK" else "ol",
+                           int(pid), os.getpid(), int(time.time() * 1000) % 100000)
+    remote_script = "/data/local/tmp/.cache_%s.sh" % tag
+    tmpdir = tempfile.mkdtemp(prefix="me_stealth_")
+    local_script = os.path.join(tmpdir, "run.sh")
+    wrapper = r"""#!/system/bin/sh
+set -u
+S="__SDIR__"
+JS_NAME=".cache___TAG__.js"
+JS="$S/$JS_NAME"
+LOG="$S/.cache___TAG__.log"
+FPID=""
+cleanup() {
+  if [ -n "$FPID" ] && kill -0 "$FPID" 2>/dev/null; then
+    kill "$FPID" 2>/dev/null || true
+  fi
+  rm -f "$JS" "$LOG" 2>/dev/null || true
+}
+trap cleanup EXIT HUP INT TERM
+cat > "$JS" <<'MEJS_EOF'
+__JS__
+MEJS_EOF
+chmod 600 "$JS" 2>/dev/null || true
+: > "$LOG" 2>/dev/null || true
+cd "$S" || exit 1
+./media.codec -p __PID__ -s "./$JS_NAME" > "$LOG" 2>&1 &
+FPID=$!
+OK=0
+i=0
+while [ "$i" -lt __POLLS__ ]; do
+  if grep -q "__OK__" "$LOG" 2>/dev/null; then OK=1; break; fi
+  if grep -q "__ERR__" "$LOG" 2>/dev/null; then break; fi
+  if ! kill -0 "$FPID" 2>/dev/null; then break; fi
+  sleep 0.2 2>/dev/null || sleep 1
+  i=$((i + 1))
+done
+if kill -0 "$FPID" 2>/dev/null; then
+  kill "$FPID" 2>/dev/null || true
+  k=0
+  while kill -0 "$FPID" 2>/dev/null && [ "$k" -lt 20 ]; do
+    sleep 0.2 2>/dev/null || sleep 1
+    k=$((k + 1))
+  done
+  if kill -0 "$FPID" 2>/dev/null; then kill -9 "$FPID" 2>/dev/null || true; fi
+fi
+wait "$FPID" 2>/dev/null || true
+cat "$LOG" 2>/dev/null || true
+[ "$OK" = "1" ]
+"""
+    for key, val in (("__SDIR__", STEALTH_REMOTE_ALIAS_DIR), ("__TAG__", tag),
+                     ("__PID__", str(int(pid))), ("__POLLS__", str(int(polls))),
+                     ("__OK__", ok_marker), ("__ERR__", err_marker)):
+        wrapper = wrapper.replace(key, val)
+    wrapper = wrapper.replace("__JS__", js_text.rstrip("\n"))
+    with open(local_script, "w", encoding="utf-8", newline="\n") as f:
+        f.write(wrapper)
+    out = ""
+    try:
+        rc, push_out = adb(["push", local_script, remote_script], timeout=30)
+        if rc != 0:
+            raise RuntimeError("Could not push %s wrapper script:\n%s" % (label, (push_out or "").strip()))
+        run_cmd = "chmod 600 %s; sh %s; RC=$?; rm -f %s; exit $RC" % (
+            remote_script, remote_script, remote_script)
+        rc, out = sh_root(run_cmd, timeout=timeout_s)
+    finally:
+        try:
+            sh_root("rm -f %s %s/.cache_%s.js %s/.cache_%s.log 2>/dev/null"
+                    % (remote_script, STEALTH_REMOTE_ALIAS_DIR, tag,
+                       STEALTH_REMOTE_ALIAS_DIR, tag), timeout=10)
+        except Exception:
+            pass
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    ok = (ok_marker in out) and (err_marker not in out)
+    return ok, out
+
+
+def _last_stage_lines(text, limit=16):
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    if not lines:
+        return "(no output from stealth engine)"
+    return "\n  ".join(lines[-limit:])
 
 
 def is_loaded_in_proc(pid):
@@ -1478,114 +1548,6 @@ def get_device_api_level():
     return api
 
 
-def _frida_alive_pids(dev, attempts=3):
-    """Return the PIDs visible through dev, or None when enumeration failed."""
-    for i in range(max(1, attempts)):
-        try:
-            return {p.pid for p in dev.enumerate_processes()}
-        except Exception:
-            if i + 1 < attempts:
-                time.sleep(0.15)
-    return None
-
-
-def _diagnose_invisible_pid(pid):
-    """Collect a short, user-facing diagnosis for an invisible process."""
-    lines = []
-    try:
-        rc, ps = sh("ps -A -o USER,PID,NAME 2>/dev/null | grep -E '(^| )%d( |$)'" % pid, timeout=10)
-        ps = (ps or "").strip()
-        if ps:
-            lines.append("ps: " + " | ".join(ln.strip() for ln in ps.splitlines() if ln.strip()))
-    except Exception:
-        pass
-    try:
-        rc, st = sh("su -c 'head -n 12 /proc/%d/status 2>/dev/null'" % pid, timeout=10)
-        keep = []
-        for ln in (st or "").splitlines():
-            ln = ln.strip()
-            if ln.startswith(("Name:", "State:", "Pid:", "TracerPid:", "Uid:")):
-                keep.append(ln)
-        if keep:
-            lines.append("proc: " + " | ".join(keep))
-    except Exception:
-        pass
-    if not lines:
-        lines.append("/proc/%d is not readable or the process is gone" % pid)
-    return "\n  ".join(lines)
-
-
-def ensure_frida_sees_pid(pid):
-    """Return a Frida device that can see pid, starting a private root server if needed."""
-    if frida is None or not FRIDA_ADDR:
-        return None
-    dev = frida.get_device_manager().add_remote_device(FRIDA_ADDR)
-    pids = _frida_alive_pids(dev)
-    if pids is not None and pid in pids:
-        return dev
-    if FRIDA_OWNED_PIDS:
-        # We already own a fresh root server; another server will not help.
-        return dev
-    _warn("PID %d is not visible through %s; starting a private Frida server on a free port..." % (pid, FRIDA_ADDR))
-    try:
-        ensure_frida_server(want_pid=pid)
-    except Exception as e:
-        _warn("Private Frida server fallback failed: %s" % e)
-        return dev
-    return frida.get_device_manager().add_remote_device(FRIDA_ADDR)
-
-
-def repair_zymbiote_in_process(dev, pid):
-    """Repair the per-process zygote64 corruption on the known headset build."""
-    if os.environ.get("ME_NO_ZYMB_REPAIR", "").strip().lower() in ("1", "true", "yes"):
-        return False
-    if not ZYMB_MEDIA_PATCH:
-        return False
-    if not _device_matches_known_zymbiote_build():
-        return False
-    js = (ZYMB_REPAIR_JS.replace("__PATCH_HEX__", ZYMB_MEDIA_PATCH_HEX)
-          .replace("__MEDIA_OFF__", str(ZYMB_MEDIA_OFF))
-          .replace("__GOT_OFF__", str(ZYMB_RUNTIME_GOT_OFF)))
-    deadline = time.time() + 5.0
-    while time.time() < deadline:
-        try:
-            session = dev.attach(pid)
-        except Exception:
-            time.sleep(0.15)
-            continue
-        try:
-            script = session.create_script(js)
-            script.load()
-            for _ in range(25):
-                raw = script.exports_sync.repair()
-                try:
-                    obj = json.loads(raw)
-                except Exception:
-                    obj = {"ok": False, "err": str(raw)}
-                if obj.get("ok"):
-                    if obj.get("needed"):
-                        print("  zymbiote repair applied (page=%s got=%s)." %
-                              (obj.get("patchedPage"), obj.get("patchedGot")))
-                    else:
-                        print("  zymbiote repair: process already clean.")
-                    return True
-                if not obj.get("retry"):
-                    print("  zymbiote repair failed: %s" % obj.get("err"))
-                    return False
-                time.sleep(0.15)
-            return False
-        except Exception:
-            pass
-        finally:
-            try:
-                session.detach()
-            except Exception:
-                pass
-        time.sleep(0.15)
-    print("  zymbiote repair skipped (could not attach in time).")
-    return False
-
-
 def launch_and_wait(game, target, wait=None):
     pkg = game["pkg"]
     user = target["user"]
@@ -1599,70 +1561,22 @@ def launch_and_wait(game, target, wait=None):
             comp = line
     if rc != 0 or not comp:
         raise RuntimeError("Could not resolve launcher activity for %s:\n%s" % (game["label"], (comp_out or "").strip()))
-
-    dev = None
-    baseline = None
-    if frida is not None and FRIDA_ADDR:
-        try:
-            dev = frida.get_device_manager().add_remote_device(FRIDA_ADDR)
-            baseline = {p.pid for p in dev.enumerate_processes()}
-        except Exception as e:
-            print("  (Frida pre-launch enumeration failed: %s)" % e)
-            dev = None
-
     cmd = "cmd activity start-activity --user %d -n %s" % (user, shlex.quote(comp))
     t0 = time.time()
     rc, out = sh(cmd, timeout=30)
     if rc != 0 or ("Error:" in out) or ("Exception" in out):
         raise RuntimeError("Could not launch %s:\n%s" % (game["label"], (out or "").strip()))
-
     pid = None
-    if dev is not None and baseline is not None:
-        # Attach early (within ~20ms of spawn) so the zymbiote repair runs before
-        # Unity/libmedia touches the corrupted page.  Fast-path the package
-        # process name, then fall back to /proc/<pid>/cmdline.
-        deadline = time.time() + 10.0
-        while time.time() < deadline and not pid:
-            try:
-                cands = [p for p in dev.enumerate_processes()
-                         if p.pid not in baseline and p.name not in SYSTEM_PROC_NAMES]
-            except Exception:
-                cands = []
-            for p in cands:
-                if p.name == pkg or p.name.startswith(pkg + ":"):
-                    pid = p.pid
-                    break
-                rc2, cl = sh("cat /proc/%d/cmdline 2>/dev/null" % p.pid, timeout=10)
-                if pkg in (cl or ""):
-                    pid = p.pid
-                    break
-            if not pid:
-                time.sleep(0.02)
-        if not pid:
-            # Fallback in case Frida's process labels were truncated/renamed.
-            rc3, pl = sh("ps -A -o PID,NAME", timeout=15)
-            for line in (pl or "").splitlines():
-                parts = line.split()
-                if len(parts) >= 2 and parts[-1] == pkg and parts[0].isdigit():
-                    if int(parts[0]) not in baseline:
-                        pid = int(parts[0])
-                        break
+    deadline = time.time() + 25.0
+    while time.time() < deadline:
+        pid = find_pid(pkg)
+        if pid:
+            break
+        time.sleep(0.3)
     if not pid:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            pid = find_pid(pkg)
-            if pid:
-                break
-            time.sleep(0.3)
-    if not pid:
-        raise RuntimeError("%s did not start within 20 seconds." % game["label"])
+        raise RuntimeError("%s did not start within 25 seconds." % game["label"])
     elapsed = time.time() - t0
     _ok("Game started (PID %d, %.2fs)." % (pid, elapsed))
-    if dev is not None:
-        dev2 = ensure_frida_sees_pid(pid)
-        if dev2 is not None:
-            dev = dev2
-        repair_zymbiote_in_process(dev, pid)
     remain = wait - elapsed
     if remain > 0:
         _info("Waiting %.0fs for Unity to finish loading..." % remain)
@@ -1680,114 +1594,62 @@ def recent_um_logs(max_lines=20):
 
 
 def inject_frida(game, pid, target):
-    if not FRIDA_ADDR:
-        raise RuntimeError("Frida server address was not initialized.")
-    if ensure_frida_module() is None:
-        raise RuntimeError("Python frida runtime could not be loaded (%s)." % (FRIDA_IMPORT_ERROR or "unknown error"))
+    """Deploy two-stage injection through the stealth on-device engine."""
+    ensure_stealth_engine()
+    if not _proc_alive(pid):
+        raise RuntimeError("Target process %d is no longer running." % pid)
     api_level = get_device_api_level()
-    dlopen_js = DLOPEN_JS.replace("__AGENT_API_LEVEL__", str(api_level))
+    dlopen_js = (DLOPEN_JS.replace("__AGENT_API_LEVEL__", str(api_level))
+                 .replace("__LIB_PATH__", json.dumps(target["dst"])))
     onload_js = ONLOAD_JS.replace("__AGENT_API_LEVEL__", str(api_level))
-    _info("Attaching to %s (PID %d)..." % (game["label"], pid))
-    dev = ensure_frida_sees_pid(pid)
-    if dev is None:
-        dev = frida.get_device_manager().add_remote_device(FRIDA_ADDR)
-    pids = _frida_alive_pids(dev)
-    if pids is None:
-        raise RuntimeError("Could not query the Frida server process list (%s)." % FRIDA_ADDR)
-    if pid not in pids:
-        # Enumeration can occasionally miss very young or restricted processes,
-        # so try attaching by PID before giving up.
-        attached = False
-        try:
-            probe_session = dev.attach(pid)
-            attached = True
-            try:
-                probe_session.detach()
-            except Exception:
-                pass
-        except Exception:
-            attached = False
-        if not attached:
-            raise RuntimeError(
-                "Process %d is not visible through Frida (%s).\n  %s\n"
-                "A Frida server that cannot see this process is usually running without root; "
-                "the injector also tried to start its own root server on a free port."
-                % (pid, FRIDA_ADDR, _diagnose_invisible_pid(pid)))
-        _warn("PID %d is missing from Frida's process list but direct attach works." % pid)
+    _info("Attaching to %s (PID %d) with stealth engine..." % (game["label"], pid))
 
-    # Stage 1: direct dlopen(RTLD_NOW) in a short-lived session.  Module.load()
-    # would run on gum-js-loop and crash Unity IL2CPP targets.
+    # Stage 1: direct dlopen(RTLD_NOW) in a short-lived attach.  Module.load()
+    # would run on the Gum JS thread and crash Unity IL2CPP targets.
     print("    " + clr("loading library (direct dlopen)...", "gray"))
-    try:
-        session = dev.attach(pid)
-    except Exception as e:
-        raise RuntimeError("Frida attach failed: %s" % e)
-    try:
-        script = session.create_script(dlopen_js)
-        script.load()
-        raw = script.exports_sync.dlopenDirect(target["dst"])
-    except Exception as e:
-        raise RuntimeError("dlopen stage failed: %s" % e)
-    finally:
-        try:
-            session.detach()
-        except Exception:
-            pass
-    try:
-        res = json.loads(raw)
-    except Exception:
-        res = {"ok": False, "err": str(raw)}
-    if not res.get("ok"):
-        raise RuntimeError("dlopen failed: %s" % res.get("err"))
-    patch = res.get("apiPatch")
-    if isinstance(patch, dict) and patch.get("patched"):
-        _info("Frida agent API-level cache patched %s -> %s (base=%s)." %
-              (patch.get("before"), patch.get("after"), patch.get("base")))
-    if res.get("already"):
+    ok, out = _run_stealth_stage(pid, dlopen_js, "ME_DLOPEN_OK", "ME_DLOPEN_ERR",
+                                 polls=75, timeout_s=40, label="dlopen")
+    m_api = re.search(r"ME_AGENT_API patched base=(\S+) (\S+)", out or "")
+    if m_api:
+        _info("Agent API-level cache patched %s (base=%s)." % (m_api.group(2), m_api.group(1)))
+    if not ok:
+        raise RuntimeError("dlopen stage failed:\n  " + _last_stage_lines(out))
+    if "ME_DLOPEN_OK already" in out:
         _info("Menu is already loaded in this game session.")
         return "already"
-    _ok("dlopen ok " + clr("(base=%s size=%s)" % (res.get("base"), res.get("size")), "gray"))
+    m = re.search(r"ME_DLOPEN_OK\s+base=(\S+)\s+size=(\d+)", out or "")
+    if m:
+        _ok("dlopen ok " + clr("(base=%s size=%s)" % (m.group(1), m.group(2)), "gray"))
+    else:
+        _ok("dlopen ok")
     time.sleep(1.0)
-    pids = _frida_alive_pids(dev)
-    if pids is not None and pid not in pids:
+    if not _proc_alive(pid):
         raise RuntimeError("Target process died after dlopen. JNI_OnLoad was not called.")
+    if not is_loaded_in_proc(pid):
+        raise RuntimeError("Target process is alive but libIIUniversalMenu.so is not mapped after dlopen.")
 
-    # Stage 2: separate attach calls JNI_OnLoad with the existing JavaVM.
+    # Stage 2: separate fresh attach calls JNI_OnLoad with the existing JavaVM.
     print("    " + clr("calling JNI_OnLoad (separate attach)...", "gray"))
-    try:
-        session = dev.attach(pid)
-    except Exception as e:
-        raise RuntimeError("Frida re-attach failed: %s" % e)
-    try:
-        script = session.create_script(onload_js)
-        script.load()
-        raw = script.exports_sync.callOnLoad()
-    except Exception as e:
-        raise RuntimeError("JNI_OnLoad stage failed: %s" % e)
-    finally:
-        try:
-            session.detach()
-        except Exception:
-            pass
-    try:
-        res = json.loads(raw)
-    except Exception:
-        res = {"ok": False, "err": str(raw)}
-    if not res.get("ok"):
+    ok, out = _run_stealth_stage(pid, onload_js, "ME_ONLOAD_OK", "ME_ONLOAD_ERR",
+                                 polls=125, timeout_s=50, label="JNI_OnLoad")
+    if not ok:
         logs = recent_um_logs(8)
         extra = ("\nRecent UniversalMenu logs:\n  " + "\n  ".join(logs)) if logs else ""
-        raise RuntimeError("JNI_OnLoad failed: %s%s" % (res.get("err"), extra))
-    ret = res.get("ret")
-    if not isinstance(ret, int) or ret <= 0:
-        raise RuntimeError("JNI_OnLoad returned invalid value %r." % (ret,))
-    _ok("JNI_OnLoad returned %s " % ret + clr("(base=%s)" % res.get("base"), "gray"))
+        raise RuntimeError("JNI_OnLoad failed:\n  " + _last_stage_lines(out) + extra)
+    m2 = re.search(r"ME_ONLOAD_OK\s+ret=(-?\d+)\s+vm=(\S+)\s+base=(\S+)", out or "")
+    if not m2:
+        raise RuntimeError("JNI_OnLoad stage returned an unexpected result:\n  " + _last_stage_lines(out))
+    ret = int(m2.group(1))
+    if ret <= 0:
+        raise RuntimeError("JNI_OnLoad returned invalid value %r." % ret)
+    _ok("JNI_OnLoad returned %s " % ret + clr("(base=%s)" % m2.group(3), "gray"))
     time.sleep(3.5)
-    pids = _frida_alive_pids(dev)
-    if pids is not None and pid not in pids:
+    if not _proc_alive(pid):
         logs = recent_um_logs(15)
         extra = ("\nRecent UniversalMenu logs:\n  " + "\n  ".join(logs)) if logs else "\nRun the 'logs' command after the crash for details."
         raise RuntimeError("Target process died after JNI_OnLoad.%s" % extra)
     _ok(clr("Menu injected successfully.", "green") + " Press A on the right controller to open it.")
+    _info("Stealth engine detached; no Frida server or listening port is left running.")
     _info("The menu stays loaded until %s is restarted." % game["label"])
     return "injected"
 
@@ -1822,7 +1684,6 @@ def inject_pkg(pkg, label=None, preferred_user=None, allow_launch=True, interact
                 _info("Nothing changed. Close/restart the game manually if you want to reload the menu.")
                 return "already"
             deploy_lib(target)
-            ensure_frida_server()
             sh("su -c 'am force-stop %s'" % pkg, timeout=20)
             time.sleep(1.5)
             pid = launch_and_wait(game, target, wait=wait)
@@ -1832,12 +1693,10 @@ def inject_pkg(pkg, label=None, preferred_user=None, allow_launch=True, interact
     if pid:
         _info("%s is running (PID %d), menu not loaded. Deploying and injecting without restarting..." % (label, pid))
         deploy_lib(target)
-        ensure_frida_server(want_pid=pid)
         return inject_frida(game, pid, target)
     if not allow_launch:
         raise RuntimeError("%s (%s) is not running. Open the app first, then run 'current' again." % (label, pkg))
     deploy_lib(target)
-    ensure_frida_server()
     pid = launch_and_wait(game, target, wait=wait)
     return inject_frida(game, pid, target)
 
@@ -1888,12 +1747,31 @@ def cmd_check():
     if sys.version_info < (3, 7):
         _err("Python 3.7 or newer is required.")
         return 1
+    _ok("Python runtime OK")
+    try:
+        find_adb()
+        _ok("ADB found: %s" % adb_path())
+    except Exception as e:
+        _warn("ADB check failed: %s" % e)
+    try:
+        engine = materialize_bundled_frida_inject()
+        _ok("Stealth engine OK: %s (%d bytes, md5 %s)" %
+            (engine, os.path.getsize(engine), file_md5(engine)))
+    except Exception as e:
+        _err("Stealth engine check failed: %s" % e)
+        return 1
+    try:
+        find_local_lib()
+        _ok("Menu library found: %s" % find_local_lib())
+    except Exception as e:
+        _warn(str(e))
     mod = ensure_frida_module(verbose=True)
     if mod is None:
-        _err("Frida import failed: %s" % (FRIDA_IMPORT_ERROR or "unknown error"))
-        return 1
-    _ok("Python runtime OK")
-    _ok("frida %s loaded from %s" % (getattr(mod, "__version__", "?"), FRIDA_RUNTIME_PATH or "(system)"))
+        _warn("Legacy Frida Python runtime unavailable (%s); stealth injection does not need it." %
+              (FRIDA_IMPORT_ERROR or "unknown error"))
+    else:
+        _ok("Legacy Frida %s runtime available from %s (not needed for stealth injection)" %
+            (getattr(mod, "__version__", "?"), FRIDA_RUNTIME_PATH or "(system)"))
     return 0
 
 
@@ -1946,18 +1824,6 @@ def _is_app_user(user):
     return bool(re.match(r"^u\d+_a\d+$", user or ""))
 
 
-def _query_frida_processes():
-    """Return (device, [(pid, name), ...]) for the active server, or (None, None)."""
-    if frida is None or not FRIDA_ADDR:
-        return None, None
-    try:
-        dev = frida.get_device_manager().add_remote_device(FRIDA_ADDR)
-        procs = dev.enumerate_processes()
-    except Exception:
-        return None, None
-    return dev, sorted(((p.pid, p.name) for p in procs), key=lambda x: x[0])
-
-
 def _proc_rows(rows, fg_pid, supported):
     lines = []
     for pid, name, user, is_app in rows:
@@ -1983,86 +1849,64 @@ def _proc_rows(rows, fg_pid, supported):
 
 def cmd_procs(show_all=False):
     table = _device_process_table()
+    if not table:
+        _err("Could not read the device process list over ADB.")
+        return 1
     fg = parse_foreground()
     fg_pid = find_pid(fg["pkg"]) if fg else None
-    probe_pid = fg_pid
-    if probe_pid is None:
-        for pid in sorted(table):
-            if _is_app_user(table[pid][0]):
-                probe_pid = pid
-                break
-    ensure_frida_module()
-    ensure_frida_server(want_pid=probe_pid)
-    dev, fprocs = _query_frida_processes()
-    if fprocs is None:
-        _err("Could not enumerate processes through %s." % (FRIDA_ADDR or "Frida"))
-        return 1
-    fmap = {pid: name for pid, name in fprocs}
     supported = {g["pkg"]: g["label"] for g in GAMES.values()}
     visible_apps = []
     visible_other = []
-    for pid, fname in fprocs:
-        user, psname = table.get(pid, ("", fname))
-        name = psname or fname
+    for pid, (user, name) in sorted(table.items()):
         is_app = _is_app_user(user) or pid == fg_pid or name.split(":")[0] in supported
         if is_app:
             visible_apps.append((pid, name, user, True))
         else:
             visible_other.append((pid, name, user, False))
-    hidden_apps = [(pid, name) for pid, (user, name) in sorted(table.items())
-                   if _is_app_user(user) and pid not in fmap]
     print()
-    _rule("FRIDA PROCESS VIEW")
-    server_kind = "(hidden, reused)" if FRIDA_PORT == HIDDEN_FRIDA_PORT else (
-        "(started by injector)" if FRIDA_OWNED_PIDS else "(existing)")
-    print("  " + clr("Server     ", "gray") + clr(FRIDA_ADDR or "?", "green") + "  " + clr(server_kind, "darkgray"))
-    print("  " + clr("Visible    ", "gray") + clr("%d processes" % len(fprocs), "white") + clr("  (%d app processes)" % len(visible_apps), "gray"))
+    _rule("DEVICE PROCESS VIEW  (STEALTH / ADB)")
+    print("  " + clr("Engine     ", "gray") + "stealth on-device inject engine " + clr("(no server, no listening port)", "darkgray"))
+    print("  " + clr("Mode       ", "gray") + "ADB ps process inspection")
+    print("  " + clr("Visible    ", "gray") + clr("%d processes" % len(table), "white") + clr("  (%d app processes)" % len(visible_apps), "gray"))
     if fg:
         print("  " + clr("Foreground ", "gray") + clr("%s (user %d)" % (fg["pkg"], fg["user"]), "cyan"))
     print()
-    _box("APPS VISIBLE THROUGH FRIDA (%d)" % len(visible_apps), _proc_rows(visible_apps, fg_pid, supported))
+    _box("APP PROCESSES (%d)" % len(visible_apps), _proc_rows(visible_apps, fg_pid, supported))
     if show_all:
         print()
-        _box("ALL OTHER PROCESSES VISIBLE THROUGH FRIDA (%d)" % len(visible_other),
+        _box("ALL OTHER PROCESSES (%d)" % len(visible_other),
              _proc_rows(visible_other, fg_pid, supported))
     else:
         print()
-        _info(clr("%d non-app process(es) hidden - run 'procs all' to show every process Frida sees." % len(visible_other), "gray"))
+        _info(clr("%d non-app process(es) hidden - run 'procs all' to show every process." % len(visible_other), "gray"))
     print()
-    if hidden_apps:
-        _warn("Frida cannot see %d running app process(es) on the device:" % len(hidden_apps))
-        names = ", ".join("%s (%d)" % (name, pid) for pid, name in hidden_apps[:8])
-        print("    " + clr(names + (" ..." if len(hidden_apps) > 8 else ""), "gray"))
-        _info("Run 'stop', close the game, then inject again: the injector will start its own root server on a free port.")
+    legacy = find_frida_procs()
+    if legacy:
+        desc = ", ".join("%s (PID %s%s)" % (label, pid, ", hidden/not managed" if label in FRIDA_HIDDEN_NAMES else "")
+                         for pid, label in legacy)
+        _info("Legacy server process(es) present: " + clr(desc, "gray"))
+        _info("Stealth injection does not use them; run 'stop' to clean up kworker/frida-server.")
     else:
-        _ok("Every running app process on the device is visible through Frida.")
+        _ok("No Frida server is running; injection attaches briefly and detaches when done.")
     print()
     return 0
+
+
+def _stealth_engine_remote_text():
+    try:
+        state = _remote_stealth_engine_state()
+    except Exception as e:
+        return "unknown (%s)" % e
+    if _remote_matches_engine(state):
+        return "installed (patched frida-inject %s, alias media.codec)" % FRIDA_VERSION
+    if state:
+        return "stale (size %d, md5 %s; replaced on next inject)" % state
+    return "not installed (uploaded on first inject)"
 
 
 def cmd_status():
     print()
     _rule("DEVICE / GAME STATUS")
-    frida_pids = None
-    frida_port_used = None
-    fwd = {}
-    try:
-        fwd = adb_forward_list()
-        if (HIDDEN_FRIDA_PORT in fwd or DEFAULT_FRIDA_PORT in fwd) and ensure_frida_module() is not None:
-            for port in (HIDDEN_FRIDA_PORT, DEFAULT_FRIDA_PORT):
-                if port not in fwd:
-                    continue
-                try:
-                    dev = frida.get_device_manager().add_remote_device("127.0.0.1:%d" % port)
-                    pids = _frida_alive_pids(dev, attempts=1)
-                except Exception:
-                    pids = None
-                if pids is not None:
-                    frida_pids = pids
-                    frida_port_used = port
-                    break
-    except Exception:
-        pass
     fg = parse_foreground()
     if fg:
         proc = find_proc(fg["pkg"])
@@ -2073,9 +1917,6 @@ def cmd_status():
                 extra += " | IL2CPP %s" % ("arm64 OK" if info["arm64"] and info["il2cpp"] else "not supported")
             except Exception:
                 pass
-            pid = proc["pid"]
-            if frida_pids is not None:
-                extra += " | Frida %s" % ("visible" if pid in frida_pids else "NOT visible")
         else:
             extra = "process not found"
         print("  " + clr("Foreground     ", "gray") + clr(fg["pkg"], "cyan") + " (user %d)" % fg["user"] + clr("  | " + extra, "gray"))
@@ -2095,26 +1936,28 @@ def cmd_status():
                 state += " | " + clr("menu LOADED", "magenta")
             else:
                 state += " | menu not loaded"
-            if frida_pids is not None:
-                state += " | Frida " + (clr("visible", "green") if pid in frida_pids else clr("NOT visible", "red"))
         else:
             state = clr("not running", "gray")
         print("  " + clr("%-18s" % game["label"], "white") + " : user=%d uid=%d | %s" %
               (target["user"], target["uid"], state))
     print()
     try:
+        print("  " + clr("Stealth engine ", "gray") + "on-device alias + renamed agent/threads " +
+              clr("(no server, no port)", "gray"))
+        print("  " + clr("Engine file    ", "gray") + _stealth_engine_remote_text())
         procs = find_frida_procs()
         if procs:
             desc = ", ".join("%s (PID %s%s)" % (label, pid, ", hidden/not managed" if label in FRIDA_HIDDEN_NAMES else "")
                              for pid, label in procs)
-            print("  " + clr("Frida server   ", "gray") + "running - " + desc)
+            print("  " + clr("Legacy servers ", "gray") + "running - " + desc +
+                  clr("  (not used by stealth injection)", "darkgray"))
         else:
-            print("  " + clr("Frida server   ", "gray") + clr("stopped", "gray"))
-        if frida_port_used is not None and frida_pids is not None:
-            print("  " + clr("Frida view     ", "gray") + "127.0.0.1:%d sees %d processes" % (frida_port_used, len(frida_pids)))
+            print("  " + clr("Legacy servers ", "gray") + clr("none", "gray"))
+        fwd = adb_forward_list()
         ports = [p for p in (HIDDEN_FRIDA_PORT, DEFAULT_FRIDA_PORT) if p in fwd]
         if ports:
-            print("  " + clr("ADB forwards   ", "gray") + ", ".join("tcp:%d" % p for p in ports))
+            print("  " + clr("Legacy forward ", "gray") + ", ".join("tcp:%d" % p for p in ports) +
+                  clr("  (not used by stealth injection; 'stop' removes tcp:%d)" % DEFAULT_FRIDA_PORT, "darkgray"))
     except Exception:
         pass
     print("")
@@ -2197,17 +2040,16 @@ def print_menu():
         pass
     if fg:
         fg_txt = "%s  (user %d)" % (fg["pkg"], fg["user"])
-    frida_txt = "stopped"
+    stealth_txt = "on-device stealth (no server / no port)"
     try:
-        procs = find_frida_procs()
-        if procs:
-            frida_txt = ", ".join("%s:%s%s" % (label, pid, " (hidden)" if label in FRIDA_HIDDEN_NAMES else "")
-                                  for pid, label in procs)
+        legacy = [label for _pid, label in find_frida_procs() if label not in FRIDA_HIDDEN_NAMES]
+        if legacy:
+            stealth_txt += "  |  legacy server: " + ", ".join(sorted(set(legacy))) + " (use stop)"
     except Exception:
         pass
     print("  " + clr("DEVICE     ", "gray") + clr(dev_txt, "white"))
     print("  " + clr("FOREGROUND ", "gray") + clr(fg_txt, "cyan"))
-    print("  " + clr("FRIDA      ", "gray") + clr(frida_txt, "white"))
+    print("  " + clr("STEALTH    ", "gray") + clr(stealth_txt, "white"))
     print()
     running_names = set()
     try:
@@ -2233,10 +2075,10 @@ def print_menu():
         "%s  %s" % (clr(str(n + 1).rjust(2), "accent"), "Auto-detect & inject the foreground or running game"),
         "%s  %s" % (clr(str(n + 2).rjust(2), "accent"), "Inject the current foreground Unity IL2CPP app"),
         "%s  %s" % (clr(str(n + 3).rjust(2), "accent"), "Inject any package " + clr("(enter a package name)", "darkgray")),
-        "%s  %s" % (clr(str(n + 4).rjust(2), "accent"), "Frida process viewer " + clr("(apps visible through Frida)", "darkgray")),
-        "%s  %s" % (clr(str(n + 5).rjust(2), "accent"), "Device, game & Frida status"),
+        "%s  %s" % (clr(str(n + 4).rjust(2), "accent"), "Device process viewer " + clr("(ADB ps; no Frida server)", "darkgray")),
+        "%s  %s" % (clr(str(n + 5).rjust(2), "accent"), "Device, game & stealth status"),
         "%s  %s" % (clr(str(n + 6).rjust(2), "accent"), "Show recent UniversalMenu logs"),
-        "%s  %s" % (clr(str(n + 7).rjust(2), "accent"), "Stop Frida server & clean up port forwards"),
+        "%s  %s" % (clr(str(n + 7).rjust(2), "accent"), "Clean up legacy Frida server & port forward"),
         "%s  %s" % (clr(" 0", "accent"), "Exit"),
     ]
     _box("TOOLS", tool_rows)
@@ -2263,32 +2105,17 @@ def interactive_loop():
         try:
             if choice.isdigit() and 1 <= int(choice) <= n:
                 key = ORDER[int(choice) - 1]
-                try:
-                    inject_game(key, interactive=True)
-                finally:
-                    stop_frida_server()
+                inject_game(key, interactive=True)
             elif choice == str(n + 1):
-                try:
-                    cmd_auto(interactive=True)
-                finally:
-                    stop_frida_server()
+                cmd_auto(interactive=True)
             elif choice == str(n + 2):
-                try:
-                    cmd_current(interactive=True)
-                finally:
-                    stop_frida_server()
+                cmd_current(interactive=True)
             elif choice == str(n + 3):
-                try:
-                    pkg = input("  Package name: ").strip()
-                    if pkg:
-                        cmd_any(pkg, interactive=True)
-                finally:
-                    stop_frida_server()
+                pkg = input("  Package name: ").strip()
+                if pkg:
+                    cmd_any(pkg, interactive=True)
             elif choice == str(n + 4):
-                try:
-                    cmd_procs()
-                finally:
-                    stop_frida_server()
+                cmd_procs()
             elif choice == str(n + 5):
                 cmd_status()
             elif choice == str(n + 6):
@@ -2320,18 +2147,19 @@ def print_usage():
         ("current", "Inject the app currently in the foreground (no restart)"),
         ("any [package]", "Inject the foreground app, or a specific package"),
         ("auto", "Prefer the foreground Unity IL2CPP app, else a running game"),
-        ("procs [all]", "List processes visible through Frida (all = include system)"),
-        ("status", "Show foreground app, supported games and Frida server state"),
-        ("stop", "Stop Frida server and remove the ADB port forward"),
+        ("procs [all]", "List device processes via ADB (all = include system processes)"),
+        ("status", "Show foreground app, supported games and stealth engine state"),
+        ("stop", "Clean up any legacy Frida server and the old ADB port forward (27043)"),
         ("logs [lines]", "Show recent UniversalMenu logcat lines (default 40)"),
-        ("check", "Check Python and the bundled Frida runtime (no device needed)"),
+        ("check", "Check Python, bundled stealth engine and Frida runtime (no device needed)"),
         ("version", "Show injector and Frida versions"),
     ]
     for cmd, desc in rows:
         print("  " + clr(cmd.ljust(20), "accent") + clr(desc, "white"))
     print()
     _info("Run with no arguments for the interactive menu.")
-    _info("The large Frida runtime/server are unpacked once into the user cache on first use.")
+    _info("The stealth inject engine is unpacked once into the user cache on first use.")
+    _info("Injection uses short-lived on-device attaches only: no Frida server, port or ADB forward.")
 
 
 def main():
@@ -2344,8 +2172,8 @@ def main():
         return 0
     if first in ("version", "--version", "-v"):
         print_logo()
-        print("  ME universal injector " + clr("v4.3.2", "white") + "  " + clr("\u00b7", "gray") +
-              "  bundled Frida " + clr(FRIDA_VERSION, "green"))
+        print("  ME universal injector " + clr("v4.4.0", "white") + "  " + clr("\u00b7", "gray") +
+              "  stealth Frida " + clr(FRIDA_VERSION, "green"))
         return 0
     if first in ("check", "--check", "check-frida"):
         print_logo("runtime check")
@@ -2369,40 +2197,25 @@ def main():
         return cmd_status()
     if first in ("procs", "processes", "process", "--procs"):
         show_all = len(args) > 1 and args[1].lower() in ("all", "-a", "--all")
-        try:
-            return cmd_procs(show_all=show_all)
-        finally:
-            stop_frida_server()
+        return cmd_procs(show_all=show_all)
     if first in ("stop", "stop-frida", "--stop-frida"):
         stop_frida_server(explicit=True)
         return 0
     if first in ("logs", "log", "--logs"):
         return cmd_logs(args[1] if len(args) > 1 else 40)
     if first in ("auto", "--auto"):
-        try:
-            return cmd_auto(interactive=True)
-        finally:
-            stop_frida_server()
+        return cmd_auto(interactive=True)
     if first in ("current", "foreground", "--current"):
-        try:
-            return cmd_current(interactive=True)
-        finally:
-            stop_frida_server()
+        return cmd_current(interactive=True)
     if first in ("any", "inject", "--any"):
         arg = args[1] if len(args) > 1 else None
-        try:
-            return cmd_any(arg, interactive=True)
-        finally:
-            stop_frida_server()
+        return cmd_any(arg, interactive=True)
     key = resolve_key(first if len(args) == 1 else " ".join(args))
     if key is None:
         _err("Unknown option: %s" % " ".join(args))
         print_usage()
         return 2
-    try:
-        return 0 if inject_game(key, interactive=True) in ("injected", "already") else 1
-    finally:
-        stop_frida_server()
+    return 0 if inject_game(key, interactive=True) in ("injected", "already") else 1
 
 
 if __name__ == "__main__":

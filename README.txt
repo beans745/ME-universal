@@ -28,24 +28,26 @@ Quick start (Windows)
   1. Connect the headset with USB debugging enabled (USB or wireless ADB).
      If needed, run ConnectHeadset.bat to auto-connect.
   2. Double-click InjectMenu.bat.
-     - The interactive menu shows a colored logo, live device/foreground/Frida
-       status, the game list (with running indicators) and tools:
+     - The interactive menu shows a colored logo, live device/foreground and
+       stealth status, the game list (with running indicators) and tools:
        Auto-detect, Current foreground app, Inject any package, Process viewer,
-       Device/game status, Logs, Stop Frida server & clean up, Exit.
+       Device/game status, Logs, Clean up legacy Frida server & port forward,
+       Exit.
      - Pick a game number (1-5) or a tool number. The injector deploys
-       libIIUniversalMenu.so and attaches with Frida; it does not restart a
-       game that is already running.
-     - The first run unpacks the bundled Frida runtime/server into a cache
-       folder under %LOCALAPPDATA%\MEUniversal (a few seconds). Later runs
-       reuse the cache and start immediately. The portable folder itself is
-       never modified at runtime.
-     - Frida server selection: a hidden Frida server already listening on
-       127.0.0.1:45129 (for example the "sensorhub" process) is reused only
-       if it can see the target app; an existing 127.0.0.1:27043 server is
-       reused only if it is reachable AND can see the target app. Reachable
-       servers that cannot see the app (usually running without root) are
-       left running untouched, and the injector starts its own root server on
-       a free port (27043-27054). Set ME_FRIDA_PORT=<port> to force a port.
+       libIIUniversalMenu.so and runs the patched stealth engine over ADB for
+       two short attaches (direct dlopen, then a fresh attach calling
+       JNI_OnLoad); it does not restart a game that is already running.
+     - No Frida server, listening port or ADB port forward is started. The
+       first run extracts the bundled patched engine from ondevice\me-device.zip
+       into %LOCALAPPDATA%\MEUniversal\frida-inject-17.32.1-android-arm64\
+       (about 86 MB) and uploads it once to /data/local/tmp/me (root-only).
+       Later runs reuse the cache and start immediately. The portable folder
+       itself is never modified at runtime.
+     - Stealth: the in-target agent maps as /memfd:libart-jit-64.so instead of
+       frida-agent-64.so, its threads use generic names (JobWorker, audio,
+       codec, UnityWorker, Work-N), and the helper runs through a hardlink
+       named media.codec. Both attaches detach when the stage finishes; no
+       Frida server or port remains after injection.
   3. In the game, press A on the right controller to open the menu.
      - Every menu section now has sub-tabs along the top of the mod list to
        group its mods (for example "Net Prefabs" under Server); L-Stick
@@ -54,20 +56,21 @@ Quick start (Windows)
        the status card (see the version sections below).
      - The Net Prefab scanner and spawner now live in Server > Net Prefabs.
        Spawning is for PRIVATE LOBBIES ONLY (account-ban risk).
-  4. Choose "Stop Frida server" in the menu (or run "InjectMenu.bat stop") to
-     stop the Frida server we started and remove the ADB port forwards we
-     added. A hidden "sensorhub" server and its existing port forward are
-     never killed/removed.
+  4. Stealth injection leaves no server or forward to stop. If an older
+     injector version left a legacy Frida server or port forward behind, choose
+     "Clean up legacy Frida server & port forward" in the menu (or run
+     "InjectMenu.bat stop"). It only targets kworker/frida-server and the old
+     tcp:27043 forward; a hidden "sensorhub" server and its existing port
+     forward are never killed/removed.
   5. Process viewer: choose "Process viewer" in the menu, or run
-     "InjectMenu.bat procs" (add "all" to include non-app processes). It asks
-     the server to list every process Frida can see, tags the foreground app,
-     supported games and processes with the menu loaded, and warns when
-     running apps are hidden from Frida (non-root server). If apps are hidden
-     it starts the injector's own root server on a free port and cleans it up
-     afterwards.
+     "InjectMenu.bat procs" (add "all" to include non-app processes). It reads
+     the device process list over ADB ps, tags the foreground app, supported
+     games and processes with the menu loaded, and reports any legacy server
+     process still present.
   6. If something fails, run "InjectMenu.bat logs 40" to print recent
-     UniversalMenu logcat lines, or "InjectMenu.bat check" to test the Python
-     and Frida runtime without a headset.
+     UniversalMenu logcat lines, or "InjectMenu.bat check" to test Python, ADB,
+     the bundled stealth engine and the optional legacy Frida runtime without a
+     headset.
 
 Quick start (Linux)
 -------------------
@@ -78,12 +81,14 @@ Quick start (Linux)
   3. ./connect_headset.sh     (if ADB is not connected yet)
   4. ./injectmenu.sh
      - Same interactive menu and options as Windows (games 1-5, then Auto,
-       Current, Any, Process viewer, Status, Logs, Stop, Exit).
-     - The first run unpacks the bundled Frida runtime/server into
-       ~/.cache/me-universal (override with ME_CACHE_DIR).
+       Current, Any, Process viewer, Status, Logs, Clean up legacy server,
+       Exit).
+     - The first run unpacks the bundled stealth inject engine into
+       ~/.cache/me-universal (override with ME_CACHE_DIR). No Frida server or
+       port is used.
   5. In the game, press A on the right controller to open the menu.
-  6. Choose "Stop Frida server" in the menu (or run "./injectmenu.sh stop")
-     to clean up.
+  6. No server cleanup is needed after stealth injection. If an older version
+     left a legacy server/forward behind, run "./injectmenu.sh stop" once.
 
   CLI examples (both platforms):
      InjectMenu.bat status          ./injectmenu.sh status
@@ -103,11 +108,65 @@ Quick start (Linux)
        set NO_COLOR=1 or ME_PLAIN=1; set ME_NO_CLEAR=1 to keep the scrollback
        when the interactive menu redraws; FORCE_COLOR=1 forces color when
        stdout is redirected.
-     - "status" now also shows whether each running game is visible through
-       Frida (visible / NOT visible) and which server port was probed.
+     - "status" now reports the stealth engine state (installed/stale/not
+       uploaded yet) and any legacy Frida server or port forward left by an
+       older injector version.
 
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
+
+ME universal v4.4.0 "Stealth Frida: hidden agent mapping, threads and process"
+-------------------------------------------------------------------------------
+  - Made Frida hidden on both the PC injector and the on-device APK/bundle:
+      * Patched the bundled arm64 frida-inject 17.32.1 engine in place (same
+        size/offsets) so the in-target agent maps as
+        /memfd:libart-jit-64.so instead of frida-agent-64.so. Resource names,
+        the raw agent SONAME and all exact agent-name strings now use
+        libart-jit-*.
+      * Renamed the in-target agent threads: gum-js-loop -> JobWorker,
+        gmain -> audio, gdbus -> codec, pool-spawner -> UnityWorker,
+        pool-%d -> Work-%d. A dummy-process test showed only generic threads
+        and no Frida/Gum names, and all agent maps/threads disappeared after
+        the injector was stopped.
+      * The engine is executed through a hardlink named media.codec inside a
+        root-only (0700) /data/local/tmp/me directory, so the helper process
+        reports media.codec instead of frida-inject. Temp scripts/logs use
+        generic .cache_* names inside the same root-only directory.
+      * PC injector backend switched from frida-server to the same on-device
+        two-stage frida-inject flow used by me.sh: stage 1 direct
+        dlopen(RTLD_NOW), detach; stage 2 fresh attach calls JNI_OnLoad with
+        the existing JavaVM, detach. No Frida server, listening port, ADB port
+        forward or Python Frida runtime is used for injection.
+      * PC menu/status/process viewer now use ADB process inspection and report
+        the stealth engine state; "stop" remains only to clean up legacy
+        kworker/frida-server processes and the old tcp:27043 forward, never
+        harming sensorhub/45129.
+      * Updated the API-level patch lookup in both PC and on-device loaders to
+        find the libart-jit-* mapping; the embedded agent verification offsets
+        are unchanged because the binary was patched in place.
+      * Added tools/stealth_patch.py to reproduce the in-place binary patch.
+  - Cosmetics tab: auto-detect + give-all-to-self:
+      * Renamed the detection action to "Auto-Detect All Cosmetics" and made
+        it scan every Gorilla Tag catalog source (allCosmetics, allCosmeticsDict,
+        itemLists, PlayFab catalogItems, display-name map) in addition to
+        Photon.VR, Fearing Gorilla Rig and the generic IL2CPP scanner.
+      * Added "Give All Cosmetics to Myself": auto-detects, then for Gorilla Tag
+        appends every catalog id to concatStringCosmeticsAllowed, adds every
+        item to unlockedCosmetics plus unlockedHats/Faces/Badges/Holdable,
+        flips owned/cost flags and refreshes the wardrobe. Generic games use
+        the unlock/owned path; Photon.VR/Fearing Gorilla report that all items
+        are already wearable. Restore Saved Cosmetics undoes the changes.
+      * Added Gorilla Tag unequip/clear through RemoveCosmeticItemFromSet and
+        dictionary-value extraction for generic cosmetic catalogs.
+  - Bundle/versions updated to v4.4.0:
+      * ME-Injector.apk v4.4.0 (versionCode 440), payload bundle
+        bf57b56a1a1733622bb0eb17c6be29bb, libIIUniversalMenu.so md5
+        78d918f9647d0ff2b502e425d20cc3d4 (14438048 bytes).
+      * Patched frida-inject md5 1fac4a9ba8a53a4e3b99a9e867495366
+        (85804960 bytes).
+  - Preserved: UI/styles/web GUI, 64 emotes + hold-Y Emote Wheel, two-stage
+    injection, targeted lag mods, TDiB block, hidden sensorhub/45129 untouched,
+    and dev.vrfrida untouched.
 
 ME universal v4.3.2 "Gorilla Tag aim fix + open-menu lag fix"
 ----------------------------------------------------------------
@@ -508,21 +567,18 @@ What is in this folder
                            successful Wi-Fi connect; safe to delete).
   platform-tools\          Windows ADB (adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll).
   platform-tools-linux\    Linux ADB (x86_64). Both are used automatically.
-  frida-server\            Bundled Frida server for the headset, stored
-                           compressed as frida-server-17.32.1-android-arm64.xz.
-                           The injector unpacks it on first use and uploads it
-                           to /data/local/tmp/kworker.
-  tools\vendor\            Bundled Frida Python runtime for Windows
-                           (17.32.1, win_amd64, abi3 - Python 3.7+). The big
-                           compiled core is stored as frida\_frida.pyd.xz plus
-                           typing_extensions for Python 3.7-3.10.
-  tools\vendor-linux\      Bundled Frida Python runtime for Linux x86_64
-                           (17.32.1, manylinux1_x86_64, abi3 - Python 3.7+),
-                           with frida\_frida.abi3.so.xz.
-  tools\frida_runtime.json Sizes and SHA-256 hashes used to verify/unpack the
-                           compressed Frida runtime and server archives.
-  tools\universal_injector.py   Injector logic (ADB deploy + two-stage Frida
-                           injection: direct dlopen, then JNI_OnLoad).
+  frida-server\            Legacy Frida server archive kept for older builds;
+                           the stealth injector never unpacks or starts it.
+  tools\vendor\            Optional legacy Frida Python runtime for Windows
+                           (17.32.1, win_amd64, abi3 - Python 3.7+). Not needed
+                           for stealth injection; only checked by "check".
+  tools\vendor-linux\      Optional legacy Frida Python runtime for Linux x86_64.
+  tools\frida_runtime.json Sizes and SHA-256 hashes for the optional legacy
+                           runtime/server archives.
+  tools\stealth_patch.py   Reproducible in-place patcher for arm64 frida-inject
+                           (libart-jit-* mapping, generic thread names).
+  tools\universal_injector.py   Injector logic (ADB deploy + stealth two-stage
+                           injection: direct dlopen, then JNI_OnLoad; no server).
   InjectMenu.bat           Windows launcher (prefers "py -3").
   injectmenu.sh            Linux launcher.
   libIIUniversalMenu.so    Built arm64 menu library used for injection.
@@ -530,15 +586,14 @@ What is in this folder
                            installed on the headset and NOT needed for
                            injection. For the standalone on-device root
                            injector use android-injector\ME-Injector.apk
-                           (v4.3.2, bundles the same payload as me-device.zip).
+                           (v4.4.0, bundles the same payload as me-device.zip).
   android-injector\        Standalone root-wrapper APK project + signed
                            ME-Injector.apk (root/su required, no PC needed).
-  ondevice\                On-device arm64 bundle (me-device.zip, me.sh,
-                           COMMAND.txt) for rooted Quest / Android shells.
+  ondevice\                On-device arm64 stealth bundle (me-device.zip,
+                           me.sh, COMMAND.txt) for rooted Quest / Android shells.
   app\src\, gradle\, ...   Source and Gradle project for rebuilding.
 
-  The large Frida binaries are stored compressed in the folder and unpacked
-  once into the user cache:
+  The patched stealth engine is unpacked once into the user cache:
     Windows: %LOCALAPPDATA%\MEUniversal\
     Linux:   ~/.cache/me-universal/ (or $ME_CACHE_DIR)
   Deleting that cache is safe; it is recreated on the next run. The cache is
@@ -550,28 +605,30 @@ What is in this folder
 Injection and compatibility notes
 ---------------------------------
   - The menu library is loaded with a direct dlopen(RTLD_NOW) and JNI_OnLoad is
-    called from a separate Frida attach.  Frida's Module.load() runs on the
-    gum-js-loop thread and crashes Unity IL2CPP games, so it is not used.
-  - On Android 14+ both injectors patch Frida's cached API level before the
+    called from a separate stealth attach.  Module.load() runs on the injected
+    agent's JS thread and crashes Unity IL2CPP games, so it is not used.
+  - Both injectors use the patched frida-inject over a short-lived on-device
+    attach. No Frida server, listening port or ADB port forward is created.
+    The agent maps as libart-jit-64.so, uses generic thread names, and the
+    helper process is media.codec inside the root-only payload directory.
+  - On Android 14+ both injectors patch the agent's cached API level before the
     agent enumerates modules.  The patch is verified against the bundled
-    frida-agent ELF and is aborted cleanly on an unexpected Frida build.
+    libart-jit agent ELF and is aborted cleanly on an unexpected build.
   - Library deployment verifies the remote MD5 and requires root (su).  A
     checksum mismatch stops before injection instead of loading a truncated
     or stale library.
-  - On the known Quest 3S build whose zygote64 (zymbiote) corrupts libmedia.so
-    and a libandroid_runtime.so GOT slot, the injector repairs each freshly
-    launched game process right after spawn, before Unity finishes loading.
-    The repair only runs when the headset's on-disk libmedia.so and
-    libandroid_runtime.so match the known MD5 hashes; otherwise it is skipped
-    automatically.  Set ME_NO_ZYMB_REPAIR=1 to disable it.
+  - Game launch uses "cmd activity start-activity" plus ADB ps polling (the
+    same flow as the on-device injector); no early Frida attach or legacy
+    zygote64 (zymbiote) repair is performed on the stealth path.
   - Animal Company (Unity 6000.3) uses GorillaLocomotion / NetPlayer /
     PlayerController bindings and pointer-sized IL2CPP GC handles.  Local
     player, movement, long arms and speed boost bind in the main menu; ESP and
     other NetPlayer features bind once you are in a lobby.
-  - Cleanup only stops a Frida server this run started.  Reused servers
-    (including the hidden "sensorhub" server and its forward) are left alone;
-    "stop" only targets kworker/frida-server and the injector's own forward.
-    A failed run that never reached Frida leaves existing servers untouched.
+  - Stealth injection needs no cleanup: both stages detach and remove their
+    temp scripts/logs.  "stop" is kept only to clean up legacy servers/forwards
+    from older injector versions; it targets kworker/frida-server and the old
+    tcp:27043 forward only. The hidden "sensorhub" server and its existing
+    tcp:45129 forward are never killed or removed.
   - JNI_OnLoad return values are validated; if the process dies after loading,
     the injector prints recent UniversalMenu logcat lines automatically.
   - The injector never modifies installed APKs/OBBs, never restarts a game
@@ -612,21 +669,16 @@ Requirements
 ------------
   - Windows x64 or Linux x86_64 with 64-bit Python 3.7+ in PATH
     ("py -3" or "python" on Windows, "python3" on Linux).
-  - A standard Python build with the built-in lzma module (included in
-    official Windows/macOS/Linux Python builds) for unpacking the bundled
-    Frida archives.
   - An arm64 Quest/Android headset with USB debugging and root (su).
+  - No Python Frida module, frida-server or port forward is needed for stealth
+    injection. A standard Python build with the built-in lzma module is only
+    needed if "check" unpacks the optional legacy Frida runtime archive.
   - Rebuilding the C++ library requires Android SDK/NDK/Gradle, which are not
     bundled. On Windows run "gradlew.bat assembleDebug"; on Linux run
     "chmod +x gradlew && ./gradlew assembleDebug" after pointing
     local.properties (or ANDROID_HOME) at your SDK. Only arm64-v8a is built.
-  - On Linux ARM (aarch64) hosts, install Frida with:
-    python3 -m pip install frida==17.32.1
-  - If InjectMenu.bat reports "Frida runtime failed to load", it now prints
-    the Python version and the real import error.  Common causes: only the
-    small update zip was copied (it has no tools\vendor), Python is 32-bit,
-    Python is older than 3.7, or Python lacks lzma support.  Reinstall the
-    runtime with:
-    python -m pip install --target tools\vendor frida==17.32.1 typing_extensions
-    or re-extract the full ME universal.zip (which includes
-    tools\frida_runtime.json and the .xz archives).
+  - "InjectMenu.bat check" verifies Python, ADB, the bundled stealth engine and
+    the optional legacy Frida runtime. If the stealth engine check fails,
+    re-extract the full ME universal folder/zip so ondevice\me-device.zip is
+    present. If only the optional legacy runtime check warns, stealth
+    injection still works.

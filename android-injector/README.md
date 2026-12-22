@@ -1,11 +1,23 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.3.2** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.4.0** on-device arm64 injector.
 
-`ME-Injector.apk` bundles the arm64 payload (`frida-inject 17.32.1` +
+`ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
-2D panel. No PC, `frida-server`, ADB port forward, or separate download is
-needed.
+2D panel. No PC, Frida server, listening port, ADB port forward, or separate
+download is needed.
+
+## Stealth
+
+- The patched engine maps its in-target agent as `/memfd:libart-jit-64.so`
+  instead of `frida-agent-64.so`.
+- In-target Frida threads use generic names (`JobWorker`, `audio`, `codec`,
+  `UnityWorker`, `Work-N`).
+- The helper runs through a hardlink named `media.codec` inside a root-only
+  payload directory, so its process name is `media.codec`.
+- Only two short-lived attaches run per injection (`dlopen` then a fresh
+  attach calling `JNI_OnLoad`); both detach when done. No server or port is
+  ever started.
 
 ## Requirements
 
@@ -20,7 +32,7 @@ needed.
 ## Use
 
 1. Install `ME-Injector.apk` on the headset.
-2. Open **ME Injector** and press **START — grant root (su)**.
+2. Open **ME Injector** and press **START** (grant root via `su`).
    - Approve the SukiSU / KernelSU / Magisk superuser prompt on your headset.
    - If no prompt appears, or START reports that `su` could not be started,
      press **Root help** to open the root manager and enable **ME Injector**
@@ -29,14 +41,14 @@ needed.
      request (this is common with the **ReBalance SU Hider** module on Quest).
      Temporarily disable that module or add ME Injector to the manager's
      allowlist, then press **START** again.
-3. The app extracts the bundled v4.3.2 payload to `/data/local/tmp/me` (first
+3. The app extracts the bundled v4.4.0 payload to `/data/local/tmp/me` (first
    run or when the bundle changes, ~40 MB) and opens the interactive injector
    menu in the output panel.
 4. Open your Unity game first, then inject:
-   - **a Auto-inject** — inject the foreground game, or the only running
+   - **a Auto-inject**: inject the foreground game, or the only running
      Unity game.
-   - **p Package** — type any Unity IL2CPP package name and press **Send**.
-   - **1–5** — launch/inject the known games (Fearing Gorilla, Gorilla Tag,
+   - **p Package**: type any Unity IL2CPP package name and press **Send**.
+   - **1-5**: launch/inject the known games (Fearing Gorilla, Gorilla Tag,
      Animal Company, Dumb Fun Sandbox, Kord).
    - Other running Unity IL2CPP apps are listed as numbers; type the number
      in the input box and press **Send**.
@@ -58,10 +70,13 @@ Verified on Quest 3S (Android 14, SukiSU / KernelSU):
 - Root session starts through `su`, installs/extracts the bundled payload
   from the APK to `/data/local/tmp/me`, and the interactive menu runs.
 - Foreground/Unity process detection, known game list, status/logs actions.
-- v4.3.2 adds a **Root help** button and tries `su`, `/system/bin/su`,
-  `/system/xbin/su`, `/sbin/su`, `/debug_ramdisk/su`, and the KernelSU /
-  Magisk paths. If `su` is hidden by a module, the app explains exactly
-  how to grant it instead of silently failing.
+- Root launch tries `su`, `/system/bin/su`, `/system/xbin/su`, `/sbin/su`,
+  `/debug_ramdisk/su`, and the KernelSU / Magisk paths. Root help explains
+  exactly how to grant access if `su` is hidden by a module.
+- v4.4.0 stealth engine verified on a dummy root process: maps show
+  `/memfd:libart-jit-64.so (deleted)`, threads are `UnityWorker`, `audio`,
+  `Work-0`, `codec`, `JobWorker`, helper process is `media.codec`, and all
+  agent mappings/threads disappear after the injector is stopped.
 
 **Not yet live-tested through the APK:** the actual two-stage `dlopen` ->
 fresh-attach `JNI_OnLoad` injection into a running game. The app runs the

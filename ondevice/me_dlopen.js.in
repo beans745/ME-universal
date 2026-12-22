@@ -1,15 +1,15 @@
 (function () {
-  // Stage 1: direct dlopen(RTLD_NOW) from a short-lived Frida attach.
-  // Do NOT use Module.load() on Unity IL2CPP targets (crashes on gum-js-loop).
+  // Stage 1: direct dlopen(RTLD_NOW) from a short-lived injector attach.
+  // Do NOT use Module.load() on Unity IL2CPP targets (crashes on the loader thread).
   var LIB_PATH = "@LIB_PATH@";
   var API_LEVEL = @API_LEVEL@;
 
-  // Frida 17.32.1's embedded agent reads ro.build.version.sdk through the
+  // The embedded 17.32.1 agent reads ro.build.version.sdk through the
   // legacy __system_property_get(), which on Android 14+ returns the placeholder
   // "Must use __system_property_read_callback() to read".  Parsed as an int that
   // caches API level 0 and breaks module/memory enumeration, crashing later in
-  // gum-js-loop or handing Unity bogus pointers.  Patch the cached value before
-  // the first Frida module/memory API call.
+  // the loader thread or handing Unity bogus pointers.  Patch the cached value
+  // before the first agent module/memory API call.
   function patchAgentApiLevel() {
     try {
       if (!(API_LEVEL > 0 && API_LEVEL < 100)) {
@@ -20,7 +20,7 @@
       var base = null;
       for (var i = 0; i < lines.length; i++) {
         var line = lines[i];
-        if (line.indexOf("frida-agent") < 0) continue;
+        if (line.indexOf("libart-jit-") < 0) continue;
         var parts = line.trim().split(/\s+/);
         if (parts.length < 5) continue;
         if (parseInt(parts[2], 16) !== 0) continue;
@@ -30,10 +30,10 @@
         break;
       }
       if (base === null) {
-        return {ok: false, err: "frida-agent mapping not found in /proc/self/maps"};
+        return {ok: false, err: "agent mapping not found in /proc/self/maps"};
       }
       if (base.readU32() !== 0x464c457f) {
-        return {ok: false, err: "frida-agent ELF magic mismatch at " + base};
+        return {ok: false, err: "agent ELF magic mismatch at " + base};
       }
       function readCString(addr, max) {
         var out = "";
@@ -46,14 +46,14 @@
       }
       var prop = readCString(base.add(0x2d7b17), 32);
       if (prop !== "ro.build.version.sdk") {
-        return {ok: false, err: "frida-agent version mismatch (sdk string '" + prop + "')"};
+        return {ok: false, err: "agent version mismatch (sdk string '" + prop + "')"};
       }
       var want = [0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x06, 0xa9,
                   0xf3, 0x3b, 0x00, 0xf9, 0xfd, 0x83, 0x01, 0x91];
       var got = new Uint8Array(base.add(0xee72ec).readByteArray(want.length));
       for (var j = 0; j < want.length; j++) {
         if (got[j] !== want[j]) {
-          return {ok: false, err: "frida-agent version mismatch (getter bytes changed)"};
+          return {ok: false, err: "agent version mismatch (getter bytes changed)"};
         }
       }
       var slot = base.add(0x2618054);
@@ -70,7 +70,7 @@
       }
       var after = slot.readS32();
       if (after !== API_LEVEL) {
-        return {ok: false, err: "frida-agent API cache verify failed (" + after + ")"};
+        return {ok: false, err: "agent API cache verify failed (" + after + ")"};
       }
       return {ok: true, base: "" + base, before: before, after: after, patched: true};
     } catch (e) {
@@ -110,7 +110,6 @@
     var handle = dlopenFn(pathBuf, 2); // RTLD_NOW
 
     var mod = Process.findModuleByName("libIIUniversalMenu.so");
-    if (!mod) mod = Process.findModuleByName("libIIUniversalMenu.so");
     if (handle.isNull() && !mod) {
       console.log("ME_DLOPEN_ERR dlopen returned NULL");
       return;

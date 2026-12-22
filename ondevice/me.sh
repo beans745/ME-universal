@@ -1,13 +1,16 @@
 #!/system/bin/sh
-# ME Universal Menu v4.3.2 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.4.0 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
+# Stealth: runs the bundled engine through an innocuous hardlink alias and the
+# patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
+# server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.3.2"
+VERSION="4.4.0"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="e6f4d8da2bb730dc8e1e42360ed90e26"
-FRIDA_MD5="d48664aa59adc43180f8b47262ec624d"
-LIB_SIZE=14396408
+LIB_MD5="78d918f9647d0ff2b502e425d20cc3d4"
+FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
+LIB_SIZE=14438048
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -152,14 +155,27 @@ fetch_bundle() {
   return 1
 }
 
+harden_payload_dir() {
+  # Root-only payload directory: other apps/processes cannot list it or read
+  # the engine, library, loader scripts or injector logs.
+  chown 0:0 "$DIR" 2>/dev/null || true
+  for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt me-device.zip .payload.ok .bundle.md5 last_inject.log; do
+    [ -e "$DIR/$f" ] && chown 0:0 "$DIR/$f" 2>/dev/null || true
+  done
+  chmod 700 "$DIR" 2>/dev/null || true
+  chmod 700 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
+  chmod 600 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" \
+    "$DIR/README.txt" "$DIR/.payload.ok" "$DIR/.bundle.md5" "$DIR/last_inject.log" 2>/dev/null || true
+  chmod 600 "$DIR/me-device.zip" 2>/dev/null || true
+}
+
 ensure_payload() {
   if payload_verified; then
-    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
+    harden_payload_dir
     return 0
   fi
   if payload_present && verify_payload_deep; then
-    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
-    chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
+    harden_payload_dir
     return 0
   fi
 
@@ -168,8 +184,7 @@ ensure_payload() {
     extract_bundle || true
   fi
   if verify_payload_deep; then
-    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
-    chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
+    harden_payload_dir
     return 0
   fi
 
@@ -178,8 +193,7 @@ ensure_payload() {
     extract_bundle || true
   fi
   if verify_payload_deep; then
-    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
-    chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
+    harden_payload_dir
     return 0
   fi
   die "payload missing or corrupt in $DIR (need frida-inject, libIIUniversalMenu.so, me_dlopen.js.in, me_onload.js.in). Check the Quest's internet connection and re-run the bootstrap command."
@@ -187,8 +201,7 @@ ensure_payload() {
 
 refresh_payload() {
   if fetch_bundle && extract_bundle && verify_payload_deep; then
-    chmod 755 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
-    chmod 644 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" 2>/dev/null || true
+    harden_payload_dir
     say "Payload refreshed."
     return 0
   fi
@@ -311,6 +324,35 @@ nap() {
   sleep 0.2 2>/dev/null || sleep 1
 }
 
+STEALTH_DIR="$DIR/.s"
+STEALTH_BIN="$STEALTH_DIR/media.codec"
+STAGE_PID=""
+STAGE_FILES=""
+
+cleanup_stage_files() {
+  if [ -n "${STAGE_PID:-}" ] && kill -0 "$STAGE_PID" 2>/dev/null; then
+    kill "$STAGE_PID" 2>/dev/null || true
+    sleep 0.2 2>/dev/null || true
+    if kill -0 "$STAGE_PID" 2>/dev/null; then kill -9 "$STAGE_PID" 2>/dev/null || true; fi
+  fi
+  STAGE_PID=""
+  if [ -n "${STAGE_FILES:-}" ]; then
+    rm -f $STAGE_FILES 2>/dev/null || true
+    STAGE_FILES=""
+  fi
+}
+trap cleanup_stage_files EXIT
+
+prepare_stealth_bin() {
+  mkdir -p "$STEALTH_DIR" 2>/dev/null || return 1
+  rm -f "$STEALTH_BIN" 2>/dev/null || true
+  ln "$DIR/frida-inject" "$STEALTH_BIN" 2>/dev/null || cp "$DIR/frida-inject" "$STEALTH_BIN" 2>/dev/null || return 1
+  chown 0:0 "$DIR" "$STEALTH_DIR" "$STEALTH_BIN" 2>/dev/null || true
+  chmod 700 "$DIR" "$STEALTH_DIR" 2>/dev/null || true
+  chmod 700 "$STEALTH_BIN" 2>/dev/null || true
+  return 0
+}
+
 detach_frida() {
   fp="$1"
   if kill -0 "$fp" 2>/dev/null; then
@@ -347,6 +389,7 @@ inject_proc() {
   fi
 
   ensure_payload || return 1
+  prepare_stealth_bin || { warn "could not prepare the stealth injector binary in $STEALTH_DIR"; return 1; }
 
   FILES="/data/user/$user/$pkg/files"
   mkdir -p "$FILES" 2>/dev/null || { warn "could not create $FILES"; return 1; }
@@ -387,13 +430,16 @@ inject_proc() {
     return 1
   fi
 
-  DL_JS="$DIR/.me_dlopen.$$.js"
-  OL_JS="$DIR/.me_onload.$$.js"
-  DL_LOG="$DIR/.me_dlopen.$$.log"
-  OL_LOG="$DIR/.me_onload.$$.log"
+  DL_NAME=".cache_dl.$$.js"
+  OL_NAME=".cache_ol.$$.js"
+  DL_JS="$STEALTH_DIR/$DL_NAME"
+  OL_JS="$STEALTH_DIR/$OL_NAME"
+  DL_LOG="$STEALTH_DIR/.cache_dl.$$.log"
+  OL_LOG="$STEALTH_DIR/.cache_ol.$$.log"
   sed -e "s|@LIB_PATH@|$DST|g" -e "s|@API_LEVEL@|$API_LEVEL|g" "$DIR/me_dlopen.js.in" > "$DL_JS" 2>/dev/null || { warn "could not create dlopen loader script"; return 1; }
   sed -e "s|@API_LEVEL@|$API_LEVEL|g" "$DIR/me_onload.js.in" > "$OL_JS" 2>/dev/null || { warn "could not create onload loader script"; rm -f "$DL_JS" 2>/dev/null || true; return 1; }
   chmod 600 "$DL_JS" "$OL_JS" 2>/dev/null || true
+  STAGE_FILES="$DL_JS $OL_JS $DL_LOG $OL_LOG"
 
   : > "$LOG" 2>/dev/null || true
   say "Deploying to $DST"
@@ -401,49 +447,53 @@ inject_proc() {
 
   # Stage 1: short-lived attach calls dlopen(RTLD_NOW), then detach.
   : > "$DL_LOG" 2>/dev/null || true
-  "$DIR/frida-inject" -p "$pid" -s "$DL_JS" > "$DL_LOG" 2>&1 &
+  ( cd "$STEALTH_DIR" && exec ./media.codec -p "$pid" -s "./$DL_NAME" ) > "$DL_LOG" 2>&1 &
   FPID=$!
+  STAGE_PID="$FPID"
   S1_OK=0
   i=0
-  while [ "$i" -lt 15 ]; do
+  while [ "$i" -lt 75 ]; do
     if grep -q "ME_DLOPEN_OK" "$DL_LOG" 2>/dev/null; then S1_OK=1; break; fi
     if grep -q "ME_DLOPEN_ERR" "$DL_LOG" 2>/dev/null; then break; fi
     if ! kill -0 "$FPID" 2>/dev/null; then break; fi
-    sleep 1
+    nap
     i=$((i + 1))
   done
   detach_frida "$FPID"
+  STAGE_PID=""
   cat "$DL_LOG" >> "$LOG" 2>/dev/null || true
   if [ "$S1_OK" != "1" ]; then
     warn "dlopen stage failed."
     cat "$DL_LOG" 2>/dev/null >&2
-    rm -f "$DL_JS" "$OL_JS" "$DL_LOG" "$OL_LOG" 2>/dev/null || true
+    cleanup_stage_files
     return 1
   fi
   # Let the first session fully detach, then verify the target survived.
   sleep 1
   if ! kill -0 "$pid" 2>/dev/null || ! grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
     warn "Target process died or library was unmapped after dlopen."
-    rm -f "$DL_JS" "$OL_JS" "$DL_LOG" "$OL_LOG" 2>/dev/null || true
+    cleanup_stage_files
     return 1
   fi
 
   # Stage 2: fresh attach calls JNI_OnLoad with the existing JavaVM, then detach.
   : > "$OL_LOG" 2>/dev/null || true
-  "$DIR/frida-inject" -p "$pid" -s "$OL_JS" > "$OL_LOG" 2>&1 &
+  ( cd "$STEALTH_DIR" && exec ./media.codec -p "$pid" -s "./$OL_NAME" ) > "$OL_LOG" 2>&1 &
   FPID=$!
+  STAGE_PID="$FPID"
   S2_OK=0
   i=0
-  while [ "$i" -lt 25 ]; do
+  while [ "$i" -lt 125 ]; do
     if grep -q "ME_ONLOAD_OK" "$OL_LOG" 2>/dev/null; then S2_OK=1; break; fi
     if grep -q "ME_ONLOAD_ERR" "$OL_LOG" 2>/dev/null; then break; fi
     if ! kill -0 "$FPID" 2>/dev/null; then break; fi
-    sleep 1
+    nap
     i=$((i + 1))
   done
   detach_frida "$FPID"
+  STAGE_PID=""
   cat "$OL_LOG" >> "$LOG" 2>/dev/null || true
-  rm -f "$DL_JS" "$OL_JS" "$DL_LOG" "$OL_LOG" 2>/dev/null || true
+  cleanup_stage_files
 
   if [ "$S2_OK" != "1" ]; then
     warn "JNI_OnLoad stage failed."
@@ -559,10 +609,11 @@ show_status() {
   echo "  Injector      : $SELF"
   echo "  Payload dir   : $DIR"
   echo "  Root          : uid $(id -u)"
+  echo "  Stealth       : on-device alias + renamed agent/threads (no server/port)"
   if [ -f "$DIR/frida-inject" ]; then
-    echo "  Frida inject  : $("$DIR/frida-inject" --version 2>/dev/null | head -n 1)"
+    echo "  Inject engine : $(prepare_stealth_bin 2>/dev/null && "$STEALTH_BIN" --version 2>/dev/null | head -n 1 || echo missing)"
   else
-    echo "  Frida inject  : missing"
+    echo "  Inject engine : missing"
   fi
   fg="$(first_fg)"
   if [ -n "$fg" ]; then
@@ -588,7 +639,7 @@ print_menu() {
   parse_fg
   echo "=============================================================="
   echo "  ME UNIVERSAL MENU v$VERSION  |  On-Device Arm64 Injector"
-  echo "  Unity IL2CPP only  |  Frida $FRIDA_VERSION  |  no PC needed"
+  echo "  Unity IL2CPP only  |  Stealth Frida $FRIDA_VERSION  |  no PC, server or port"
   echo "=============================================================="
   fg="$(first_fg)"
   if [ -n "$fg" ]; then

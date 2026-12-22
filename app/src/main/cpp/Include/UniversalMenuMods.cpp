@@ -60,7 +60,7 @@ void Menu::AssignGroups() {
                 break;
             case 3:
                 if (starts(id, "cos_detect") || has(id, {"cos_status", "cos_rescan", "cos_diag"})) g = "Detection";
-                else if (has(id, {"cos_unlock_all", "cos_lock_all", "cos_restore"})) g = "Unlock";
+                else if (has(id, {"cos_give_all", "cos_unlock_all", "cos_lock_all", "cos_restore"})) g = "Unlock";
                 else if (starts(id, "cos_preset") || starts(id, "cos_auto") || starts(id, "cos_random")) g = "Presets";
                 else g = "Wardrobe";
                 break;
@@ -519,7 +519,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.3.2  |  " + std::to_string(n) + " mods  |  Game lag + auto cosmetics  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.4.0  |  " + std::to_string(n) + " mods  |  Stealth + game lag + auto cosmetics  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
