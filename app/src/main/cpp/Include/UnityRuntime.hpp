@@ -225,6 +225,10 @@ using Fn_gchandle_get_target = void* (*)(GcHandle);
 using Fn_gchandle_free = void (*)(GcHandle);
 using Fn_resolve_icall = void* (*)(const char*);
 using Fn_class_init = void (*)(void*);
+using Fn_custom_attrs_from_method = void* (*)(const void*);
+using Fn_custom_attrs_has_attr = bool (*)(void*, const void*);
+using Fn_custom_attrs_get_attr = void* (*)(void*, const void*);
+using Fn_custom_attrs_free = void (*)(void*);
 
 struct Api {
     Fn_domain_get domain_get = nullptr;
@@ -279,6 +283,10 @@ struct Api {
     Fn_gchandle_free gchandle_free = nullptr;
     Fn_resolve_icall resolve_icall = nullptr;
     Fn_class_init runtime_class_init_internal = nullptr;
+    Fn_custom_attrs_from_method custom_attrs_from_method = nullptr;
+    Fn_custom_attrs_has_attr custom_attrs_has_attr = nullptr;
+    Fn_custom_attrs_get_attr custom_attrs_get_attr = nullptr;
+    Fn_custom_attrs_free custom_attrs_free = nullptr;
 };
 
 extern Api api;
@@ -296,6 +304,9 @@ void RefreshImages();
 bool IsReadableAddress(const void* addr, size_t size = 1);
 bool IsExecutableAddress(const void* addr);
 void* SafeResolveIcall(const char* name);
+// Optional custom-attribute probe (returns false if the build lacks the
+// il2cpp_custom_attrs_* exports or the method has no matching attribute).
+bool MethodHasAttribute(const void* method, const void* attrClass);
 
 struct ImageEntry { const void* image; const char* name; };
 const std::vector<ImageEntry>& Images();

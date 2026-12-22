@@ -127,6 +127,7 @@ void Menu::AssignGroups() {
             case 12:
                 if (starts(id, "troll_net_")) g = "Network Pranks";
                 else if (starts(id, "lag_target") || has(id, {"lag_next_target", "lag_prev_target", "lag_status"})) g = "Lag Target";
+                else if (starts(id, "lag_game") || starts(id, "lag_prefab")) g = "Game Lag";
                 else g = "Lag Flood";
                 break;
             default:
@@ -516,7 +517,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.2.0  |  " + std::to_string(n) + " mods  |  Auto cosmetics + network lag  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.3.0  |  " + std::to_string(n) + " mods  |  Game lag + auto cosmetics  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================

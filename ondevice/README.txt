@@ -1,4 +1,4 @@
-ME Universal Menu v4.2.0 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.3.0 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -8,9 +8,9 @@ cannot run natively inside the Quest's arm64 Android shell.
 Bundle files (usually installed under /data/local/tmp/me):
   me.sh                  Interactive on-device injector (main program)
   frida-inject           Official Frida 17.32.1 frida-inject (android-arm64)
-  libIIUniversalMenu.so  ME Universal Menu v4.2.0
-                         (md5 6815c5cda33e40618d509522cb7d079a,
-                         14190912 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.3.0
+                         (md5 02f1d45fe508ab732a94f8787c55801a,
+                         14391288 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file

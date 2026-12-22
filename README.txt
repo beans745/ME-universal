@@ -109,6 +109,53 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.3.0 "Game lag: real RPCs, effects + prefab storm"
+----------------------------------------------------------------
+  - Game-lag rework (cat 12, "Lag"): lag now aims at the target player's
+    own game instead of only sending dummy network traffic:
+      * Game RPC Storm (targeted): discovers real networked RPC methods on
+        every PhotonView (observed components first, then any MonoBehaviour on
+        the same GameObject) and calls PhotonView.RPC with the real method
+        name and valid default arguments for the selected player(s). The
+        target's client executes the game's own effect/sound/gameplay code
+        repeatedly, causing FPS drops, GC churn and stutter. Methods marked
+        [PunRPC] / Photon.RPC are preferred when the IL2CPP build exports
+        il2cpp_custom_attrs_* (symbols added to the suffix whitelist);
+        otherwise a name heuristic (rpc/play/sound/effect/particle/anim...)
+        is used. Engine callbacks and dangerous names (kick, disconnect,
+        destroy, save/load, purchase, teleport, damage, kill, respawn, ...)
+        are filtered out, and parameters are limited to bool/int/float/
+        string/Vector2-4/Quaternion/Color.
+      * Game Effect Spam (targeted): the same real RPC discovery restricted
+        to effect/sound/particle/animation methods, with payload-sized string
+        arguments to maximize per-call load on the target.
+      * Game Prefab Storm (lobby-wide): spawns auto-detected safe networked
+        prefabs (reusing the Net Spawner prefab-key scanner) at the target
+        player's position and recycles them through PhotonNetwork.Destroy to
+        keep the target's game instantiating/rendering/physics-simulating.
+        It keeps its own tracking list and never deletes objects from the
+        normal Net Spawner tab.
+      * Lag Method now lists Auto (game load first), Game RPC Storm, Game
+        Effect Spam, Game Prefab Storm, Photon Targeted Events, Photon Raw
+        RPC Flood, Mirror Message Flood, Netcode RPC Flood and Generic Sync
+        Storm. Auto prefers real game RPCs, then prefab storm, then legacy
+        Photon events; Mirror/Netcode/Generic backends keep their existing
+        floods. Payload Size also pads Effect Spam strings.
+      * New actions: Scan Game RPCs (reports total/effect/confirmed counts and
+        example names), Cleanup Game Prefab Storm, and Stop Lag now also
+        removes storm prefabs. Status shows discovered RPC/prefab counts.
+      * RPC/effect discovery is throttled (10-20 s rescans; the heavier
+        all-MonoBehaviour fallback at most once a minute) so scanning does
+        not itself add local hitches. Targeted RPCs reuse pinned argument
+        arrays and back off failing entries after three rejections.
+  - Version text/header and injector UI updated to v4.3.0. Live in-game
+    validation of the new game-lag methods was not possible in this build
+    environment (no root / private lobby available), so treat them as
+    best-effort until tested in a private lobby.
+  - WARNING: private/offline lobbies only. Game Prefab Storm also loads your
+    own client, and heavy RPC/effect floods can freeze or disconnect other
+    players.
+
 ME universal v4.2.0 "Auto cosmetics + targeted network lag"
 -----------------------------------------------------------
   - Client-side cleanup: the old random-gun / monster-spawner rows and the

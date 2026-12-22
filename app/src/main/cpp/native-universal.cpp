@@ -158,6 +158,8 @@ bool IsKnownIl2CppSuffix(const std::string& suffix) {
         "array_new", "array_length",
         "gchandle_new", "gchandle_get_target", "gchandle_free",
         "resolve_icall",
+        "custom_attrs_from_method", "custom_attrs_has_attr",
+        "custom_attrs_get_attr", "custom_attrs_free",
     };
     for (const char* k : known) {
         if (suffix == k) return true;

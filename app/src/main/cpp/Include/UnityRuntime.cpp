@@ -180,6 +180,10 @@ bool InitApi(SymbolLookup lookup, void* userData) {
     UR_OPT(gchandle_get_target);
     UR_OPT(gchandle_free);
     UR_OPT(resolve_icall);
+    UR_OPT(custom_attrs_from_method);
+    UR_OPT(custom_attrs_has_attr);
+    UR_OPT(custom_attrs_get_attr);
+    UR_OPT(custom_attrs_free);
 
 #undef UR_REQ
 #undef UR_OPT
@@ -192,6 +196,18 @@ bool InitApi(SymbolLookup lookup, void* userData) {
     }
     Log("IL2CPP API resolved");
     return true;
+}
+
+bool MethodHasAttribute(const void* method, const void* attrClass) {
+    if (!method || !attrClass || !api.custom_attrs_from_method ||
+        !api.custom_attrs_has_attr || !IsReadableAddress(method, 8) ||
+        !IsReadableAddress(attrClass, 8))
+        return false;
+    void* attrs = api.custom_attrs_from_method(method);
+    if (!attrs) return false;
+    bool has = api.custom_attrs_has_attr(attrs, attrClass);
+    if (api.custom_attrs_free) api.custom_attrs_free(attrs);
+    return has;
 }
 
 bool AttachThread() {

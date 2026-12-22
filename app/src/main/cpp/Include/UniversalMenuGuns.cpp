@@ -46,6 +46,10 @@ struct NetSpawnedObj {
 static std::vector<std::string> gNetSpawnNames;
 static int gNetSpawnIdx = 0;
 static std::vector<NetSpawnedObj> gNetSpawned;
+// v4.3 game-lag prefab storm keeps its own bookkeeping so Stop Lag / Cleanup
+// never destroys objects spawned from the normal Net Spawner tab.
+static std::vector<NetSpawnedObj> gLagStormSpawned;
+static int gLagStormSeq = 0;
 
 // Prefab pool / catalog keys discovered through PhotonNetwork.PrefabPool and
 // loaded ScriptableObject catalogs (Armory-style item lists). Cached between
@@ -2860,6 +2864,127 @@ void Menu::NetSpawnClear() {
     Notify(b, 2.8f);
     Log("%s (local=%d failed=%d stale=%d)", b, localN, failN, skipped);
     uiDirtyText = true;
+}
+
+// ---------------------------------------------------------------------------
+// v4.3 game-lag prefab storm helpers
+// ---------------------------------------------------------------------------
+static bool NetLagPrefabSafe(const std::string& name) {
+    if (name.empty()) return false;
+    std::string lc = NetLower(name);
+    static const char* kBad[] = {
+            "player", "avatar", "rig", "camera", "canvas", "menu", "spawnpoint",
+            "manager", "network", "controller", "local", "remote", "head", "body",
+            "hand", "settings", "config", "gamemode", "scene", "logic", nullptr
+    };
+    for (int i = 0; kBad[i]; i++)
+        if (lc.find(kBad[i]) != std::string::npos) return false;
+    // UI objects are named "UI..." or contain "/UI"; reject short "ui" tokens.
+    if (lc == "ui" || lc.rfind("ui_", 0) == 0 || lc.rfind("ui/", 0) == 0 ||
+        lc.find("/ui") != std::string::npos || lc.find("_ui") != std::string::npos)
+        return false;
+    return true;
+}
+
+static void NetLagStormEnsureNames(Menu& menu) {
+    NetEnsureKeys(false);
+    if (gNetSpawnNames.empty()) {
+        ScanNetPrefabs(menu, g_menu ? g_menu->realNow : 0.f);
+        NetBuildSpawnNamesFromTargets(menu, false);
+        if (!gNetScanOn) ClearNetPrefabs();
+    }
+}
+
+int Menu::NetSpawnLagCandidates() {
+    NetLagStormEnsureNames(*this);
+    int n = 0;
+    for (const std::string& s : gNetSpawnNames)
+        if (NetLagPrefabSafe(s)) n++;
+    return n;
+}
+
+static int NetLagStormDestroy(std::vector<NetSpawnedObj>& vec, void* pn, MethodRef mDestroy, size_t count) {
+    int destroyed = 0;
+    while (!vec.empty() && count-- > 0) {
+        NetSpawnedObj e = vec.front();
+        vec.erase(vec.begin());
+        void* go = (e.handle && api.gchandle_get_target) ? api.gchandle_get_target(e.handle) : e.go;
+        if (go && IsAlive(go)) {
+            bool ok = false;
+            if (mDestroy.valid() && mDestroy.info && api.runtime_invoke) {
+                void* p[1] = {go};
+                void* exc = nullptr;
+                api.runtime_invoke(mDestroy.info, nullptr, p, &exc);
+                ok = exc == nullptr;
+            }
+            if (!ok) Destroy(go);
+            destroyed++;
+        }
+        if (e.handle) SafeGcHandleFree(e.handle);
+    }
+    (void) pn;
+    return destroyed;
+}
+
+int Menu::NetSpawnLagStorm(const Vector3& pos, int count, int maxActive) {
+    void* pn = NetResolvePhotonNetwork();
+    if (!pn) return 0;
+    bool inRoom = false;
+    if (NetReadBoolProp(pn, "get_InRoom", inRoom) && !inRoom) return 0;
+    NetLagStormEnsureNames(*this);
+    std::vector<std::string> names;
+    names.reserve(gNetSpawnNames.size());
+    for (const std::string& s : gNetSpawnNames)
+        if (NetLagPrefabSafe(s)) names.push_back(s);
+    if (names.empty()) return 0;
+    if (count < 1) count = 1;
+    if (count > 12) count = 12;
+    if (maxActive < 8) maxActive = 8;
+    if (maxActive > 112) maxActive = 112;
+    int argc = 0;
+    MethodRef m = NetFindSpawnMethod(pn, "Instantiate", argc);
+    if (!m.valid() || !m.info || !api.runtime_invoke) return 0;
+    MethodRef mDestroy;
+    if (cGameObject) mDestroy = FindMethod(pn, "Destroy", {TS::Class(cGameObject)}, false);
+    int spawned = 0;
+    Quaternion rot = Identity();
+    uint8_t group = 0;
+    for (int i = 0; i < count; i++) {
+        while ((int) gLagStormSpawned.size() >= maxActive && !gLagStormSpawned.empty()) {
+            NetLagStormDestroy(gLagStormSpawned, pn, mDestroy, 1);
+        }
+        const std::string& prefab = names[(size_t) (gLagStormSeq++) % names.size()];
+        void* str = NewStringRaw(prefab.c_str());
+        if (!str) break;
+        GcHandle sh = api.gchandle_new ? api.gchandle_new(str, true) : 0;
+        int seq = gLagStormSeq;
+        Vector3 p = pos + Vector3(((seq % 5) - 2) * 0.35f, (seq % 3) * 0.25f,
+                                  ((seq % 7) - 3) * 0.35f);
+        uint8_t grp = group;
+        void* data = nullptr;
+        void* a5[5] = {str, &p, &rot, &grp, data};
+        void* a4[4] = {str, &p, &rot, &grp};
+        void* a3[3] = {str, &p, &rot};
+        void* a2[2] = {str, &p};
+        void* a1[1] = {str};
+        void** params = argc == 5 ? a5 : (argc == 4 ? a4 : (argc == 3 ? a3 : (argc == 2 ? a2 : a1)));
+        void* exc = nullptr;
+        void* ret = api.runtime_invoke(m.info, nullptr, params, &exc);
+        if (sh) SafeGcHandleFree(sh);
+        if (exc || !ret) continue;
+        GcHandle h = api.gchandle_new ? api.gchandle_new(ret, true) : 0;
+        gLagStormSpawned.push_back({ret, h});
+        spawned++;
+    }
+    return spawned;
+}
+
+int Menu::NetSpawnLagCleanup() {
+    if (gLagStormSpawned.empty()) return 0;
+    void* pn = NetResolvePhotonNetwork();
+    MethodRef mDestroy;
+    if (pn && cGameObject) mDestroy = FindMethod(pn, "Destroy", {TS::Class(cGameObject)}, false);
+    return NetLagStormDestroy(gLagStormSpawned, pn, mDestroy, gLagStormSpawned.size());
 }
 
 bool Menu::NetPrefabScannerActive() const { return gNetScanOn; }

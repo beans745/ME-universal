@@ -1188,6 +1188,10 @@ public:
     void NetSpawnAt(int where, int kind);
     void NetSpawnClear();
     std::string NetSpawnTargetName() const;
+    // v4.3 game-lag prefab storm (separate tracking from the normal net spawner).
+    int NetSpawnLagCandidates();
+    int NetSpawnLagStorm(const Vector3& pos, int count, int maxActive);
+    int NetSpawnLagCleanup();
     int NetSpawnTargetCount() const;
     void CleanupOverlayPools();
     void* EnsureMarker(int idx);
