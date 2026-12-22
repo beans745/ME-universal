@@ -868,8 +868,9 @@ Injection and compatibility notes
 Pavlov Shack (Unreal Engine 5.1 / OpenXR) - pavlov-menu\
 -------------------------------------------------------
   - Separate arm64 library (libIIPavlovMenu.so) and spawn-time Frida loader
-    for com.vankrupt.pavlov; it does not replace libIIUniversalMenu.so or
-    change the Unity/Quest injector or web GUI. Private/offline lobbies only.
+    for com.vankrupt.pavlov; in-VR menu branded "ME (Pavlov)". It does not
+    replace libIIUniversalMenu.so or change the Unity/Quest injector or web
+    GUI. Private/offline lobbies only.
   - Build from pavlov-menu\ with "powershell -File build.ps1 -Clean" (NDK r27c
     + CMake 3.22.1); output is build\libIIPavlovMenu.stripped.so.
   - Live test harness: "python frida\pavlov_test.py --seconds 20" from
@@ -877,16 +878,30 @@ Pavlov Shack (Unreal Engine 5.1 / OpenXR) - pavlov-menu\
     10.0.0.49:5555, override with --serial). The harness force-stops Pavlov
     and injects at spawn; never inject into an already-running/injected
     process.
-  - UE runtime discovery reads libUnreal.so mappings, GObjects and FNamePool
-    and validates the UStruct layout before any write. If the runtime cannot
-    be resolved, the menu still renders with tracked no-op mods and
-    diagnostics; Engine > Run Engine Probe rescans on demand. Bound at this
-    stage: movement speed/crouch/jump/gravity/air control/friction/ice/high
-    jump/moon jump/low gravity fields and camera FOV. Other mods remain safe
-    no-ops until mapped.
-  - Status: offline-validated (clean build, host OpenXR hook test, synthetic
-    UE memory-model test); live headset testing is still pending. This build
-    does not yet have a live-verified in-game result.
+  - Overlay OpenXR bindings are merged into the game's
+    xrSuggestInteractionProfileBindings call (game bindings preserved), so
+    controllers keep working in-game with the overlay loaded. Verified live.
+  - UE 5.1 FName decoding fixed (128 KB name blocks, high-16-bit block index,
+    offset/2); live discovery resolves GObjects, 35 name blocks, local
+    PlayerController/Pawn/MovementComponent and PlayerCameraManager.
+  - Curated registry: 12 categories / 69 mods. Jump-based mods removed (no
+    jump in Pavlov). Main tab is a dashboard with quick cards (Aimbot, Silent
+    Aim, Player ESP, ESP Boxes, God Mode, One Shot Kill, Infinite Ammo, Fly
+    Mode), quick actions, diagnostics and controls.
+  - Live-validated in a headset lobby: Infinite Cash, Instant Respawn, Fly
+    Mode, Move/Sprint/Crouch speeds, Slow Walk, Full Air Control, Zero
+    Friction, Ice Skating, High Step Height, Instant Stop, Field of View,
+    ESP HUD layer pipeline (head-locked transparent OpenXR layer rendering,
+    counters advancing, no errors) and full baseline restore.
+  - Combat/Weapons (projectile Aimbot/Silent Aim, One Shot Kill, Damage
+    Multiplier, No Recoil, No Spread, Full Penetration, ammo/magazine mods),
+    Player health/armor mods and visible ESP markers are implemented through
+    reflected UE fields and cached bullet scans; pending validation in a
+    private match with real players because the tested lobby only had ghost
+    pawns without health components, held guns or nearby enemies.
+  - If the runtime cannot be resolved, the menu still renders with tracked
+    no-op mods and diagnostics; Engine > Run Engine Probe rescans on demand.
+    Full details and validation status are in pavlov-menu\README.md.
 
 Soundboard web GUI (always on, full menu control)
 ------------------------------------------------

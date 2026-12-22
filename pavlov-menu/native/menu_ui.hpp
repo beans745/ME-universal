@@ -9,6 +9,7 @@ struct Settings {
     float opacity = 0.94f;
     bool animate = true;
     bool handDock = false;
+    bool followHead = false;
     bool large = false;
     bool cursor = true;
     bool descriptions = true;

@@ -172,6 +172,23 @@ float flag_value(const char* id, float fallback) {
     return v ? v->value : fallback;
 }
 
+bool find_mod(const char* id, int& ci, int& mi) {
+    if (!g_cats) return false;
+    auto it = g_modIndex.find(id);
+    if (it == g_modIndex.end()) return false;
+    const int global = it->second;
+    for (size_t c = 0; c < g_cats->size(); ++c) {
+        const int start = g_offsets[c];
+        const int count = int((*g_cats)[c].mods.size());
+        if (global >= start && global < start + count) {
+            ci = int(c);
+            mi = global - start;
+            return true;
+        }
+    }
+    return false;
+}
+
 void sync_settings() {
     Settings s;
     s.theme = std::clamp(flag_cycle("ui_theme", 0), 0, 12);
@@ -179,6 +196,7 @@ void sync_settings() {
     s.opacity = std::clamp(flag_value("ui_opacity", 0.94f), 0.55f, 1.0f);
     s.animate = flag_on("ui_animate", true);
     s.handDock = flag_on("ui_handdock", false);
+    s.followHead = flag_on("ui_followhead", false);
     s.large = flag_on("ui_large", false);
     s.cursor = flag_on("ui_cursor", true);
     s.descriptions = flag_on("ui_descriptions", true);
@@ -233,6 +251,30 @@ void reset_all(bool close) {
     if (close) g_closeRequest = true;
 }
 
+bool quick_toggle(const char* id) {
+    int ci = -1, mi = -1;
+    if (!find_mod(id, ci, mi)) return false;
+    const auto& m = (*g_cats)[ci].mods[mi];
+    if (m.type != ModType::Toggle) return false;
+    auto& v = values()[g_offsets[ci] + mi];
+    if (m.risky && g_settings.confirmRisky && !v.on) {
+        if (g_pendingRisk == m.id && g_time < g_pendingRiskUntil) {
+            v.on = true;
+            g_pendingRisk.clear();
+            apply_change(ci, mi);
+        } else {
+            g_pendingRisk = m.id;
+            g_pendingRiskUntil = g_time + 2.5;
+        }
+    } else {
+        v.on = !v.on;
+        apply_change(ci, mi);
+    }
+    g_activeCat = ci;
+    g_activeMod = mi;
+    return v.on;
+}
+
 void fire_action(int ci, int mi) {
     const auto& cat = (*g_cats)[ci];
     const auto& m = cat.mods[mi];
@@ -270,6 +312,56 @@ bool button(ImDrawList* dl, const char* id, float x, float y, float w, float h, 
     return pressed;
 }
 
+// Compact headline-cheat card used by the Main dashboard. It edits the same
+// ModValue as the full row in its owning category, so both views stay in sync.
+void feature_card(ImDrawList* dl, const char* id, const char* label, const char* hint,
+                  float x, float y, float w, float h) {
+    const Theme& T = theme();
+    const ImVec4 textMain = g_settings.highContrast ? ImVec4(1, 1, 1, 1) : ImVec4(0.94f, 0.96f, 1.f, 1.f);
+    const ImVec4 textDim = g_settings.highContrast ? ImVec4(0.86f, 0.90f, 1.f, 1.f) : ImVec4(0.64f, 0.71f, 0.88f, 1.f);
+    int ci = -1, mi = -1;
+    const bool found = find_mod(id, ci, mi);
+    bool on = false, risky = false;
+    if (found) {
+        on = values()[g_offsets[ci] + mi].on;
+        risky = (*g_cats)[ci].mods[mi].risky;
+    }
+    const bool pending = !g_pendingRisk.empty() && g_pendingRisk == id && g_time < g_pendingRiskUntil;
+
+    ImGui::PushID(id);
+    ImGui::SetCursorPos(ImVec2(x, y));
+    const bool clicked = ImGui::InvisibleButton("##feature", ImVec2(w, h));
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopID();
+
+    ImVec4 bg = on ? with_alpha(mix(T.on, T.a, .18f), .95f) : ImVec4(0.055f, 0.070f, 0.130f, .92f);
+    if (hovered) bg = mix(bg, with_alpha(T.a, .55f), .35f);
+    if (pending) bg = mix(bg, ImVec4(0.55f, 0.25f, 0.08f, .95f), .55f);
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), col(bg), 14.f);
+    const ImVec4 edge = pending ? ImVec4(1.f, 0.52f, 0.25f, 1.f)
+                       : on ? T.b : (risky ? ImVec4(1.f, 0.45f, 0.26f, 1.f) : T.a);
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), col_a(edge, on || pending ? .85f : (hovered ? .65f : .34f)), 14.f, 0, 1.3f);
+    dl->AddRectFilled(ImVec2(x + 12.f, y + 14.f), ImVec2(x + 16.f, y + h - 14.f),
+                      col(with_alpha(on ? T.b : T.a, on ? .95f : .55f)), 2.f);
+
+    text(dl, g_body, ImVec2(x + 26.f, y + 13.f), col(on || hovered ? textMain : mix(textMain, textDim, .20f)), label);
+    text(dl, g_small, ImVec2(x + 26.f, y + 48.f), col(with_alpha(textDim, .92f)), hint);
+
+    const float tw = 52.f, th = 24.f, tx = x + w - 16.f - tw, ty = y + 14.f;
+    dl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tw, ty + th),
+                      col(on ? with_alpha(T.a, .95f) : ImVec4(0.08f, 0.10f, 0.18f, .96f)), th * .5f);
+    dl->AddRect(ImVec2(tx, ty), ImVec2(tx + tw, ty + th),
+                col_a(on ? T.b : ImVec4(.40f, .48f, .68f, 1.f), hovered ? .90f : .55f), th * .5f, 0, 1.4f);
+    const float kx = tx + (on ? tw - 12.f : 12.f);
+    dl->AddCircleFilled(ImVec2(kx, ty + th * .5f), 8.5f,
+                        on ? IM_COL32(255, 255, 255, 255) : col(ImVec4(.72f, .78f, .92f, 1.f)), 20);
+    const char* state = pending ? "CONFIRM" : (on ? "ON" : "OFF");
+    text_right(dl, g_small, tx - 10.f, y + 20.f,
+               col(pending ? ImVec4(1.f, .55f, .28f, 1.f) : (on ? T.b : textDim)), state);
+
+    if (clicked && found) quick_toggle(id);
+}
+
 // ---------------------------------------------------------------------------
 // Sidebar
 // ---------------------------------------------------------------------------
@@ -287,10 +379,10 @@ void draw_sidebar(ImDrawList* dl) {
     const ImVec2 logoC(kSideX + 40.f, kSideY + 46.f);
     dl->AddCircleFilled(logoC, 22.f, col(with_alpha(T.a, .95f)), 32);
     dl->AddCircle(logoC, 22.f, col_a(T.b, .85f), 32, 2.f);
-    const float iw = text_w(g_header, "II");
+    const float iw = text_w(g_header, "ME");
     text(dl, g_header, ImVec2(logoC.x - iw * 0.5f, logoC.y - g_header->FontSize * 0.5f - 1.f),
-         IM_COL32(255, 255, 255, 255), "II");
-    text(dl, g_header, ImVec2(kSideX + 72.f, kSideY + 18.f), col(textMain), "UNIVERSAL");
+         IM_COL32(255, 255, 255, 255), "ME");
+    text(dl, g_header, ImVec2(kSideX + 72.f, kSideY + 18.f), col(textMain), "ME (Pavlov)");
     text(dl, g_small, ImVec2(kSideX + 73.f, kSideY + 58.f), col_a(T.b, .95f), "PAVLOV SHACK // UNREAL");
     dl->AddLine(ImVec2(kSideX + 18.f, kSideY + 88.f), ImVec2(kSideX + kSideW - 18.f, kSideY + 88.f),
                 col_a(T.a, .30f), 1.2f);
@@ -692,7 +784,7 @@ void draw_footer(ImDrawList* dl, const HoveredMod& hovered) {
     if (!valid) {
         text(dl, g_small, ImVec2(fx + 22.f, fy + 24.f), col(with_alpha(T.b, .92f)), "DETAILS");
         const std::string hint = g_category == 0
-            ? "Home shows session diagnostics and quick actions. Use the sidebar to open a mod category."
+            ? "Main shows headline cheats, quick toggles and session diagnostics. Use the sidebar to open the full mod list."
             : "Point at a mod to read its full description. Point at the selected row and pull the trigger to toggle or run it.";
         wrapped(dl, g_small, ImVec2(fx + 22.f, fy + 54.f), col(textDim), hint, fw - 44.f);
         return;
@@ -721,7 +813,7 @@ void draw_footer(ImDrawList* dl, const HoveredMod& hovered) {
 }
 
 // ---------------------------------------------------------------------------
-// Home dashboard
+// Main dashboard
 // ---------------------------------------------------------------------------
 void draw_home(ImDrawList* dl) {
     const Theme& T = theme();
@@ -731,45 +823,41 @@ void draw_home(ImDrawList* dl) {
     const float x = kMainX, w = kMainW;
 
     // Hero
-    dl->AddRectFilled(ImVec2(x, 130.f), ImVec2(x + w, 252.f), col(with_alpha(mix(T.a, ImVec4(0.035f, 0.045f, 0.095f, 1.f), 0.72f), op * 0.94f)), 18.f);
-    dl->AddRect(ImVec2(x, 130.f), ImVec2(x + w, 252.f), col_a(T.a, .45f), 18.f, 0, 1.3f);
-    text(dl, g_title, ImVec2(x + 24.f, 144.f), col(textMain), "II for Pavlov Shack");
+    dl->AddRectFilled(ImVec2(x, 130.f), ImVec2(x + w, 226.f), col(with_alpha(mix(T.a, ImVec4(0.035f, 0.045f, 0.095f, 1.f), 0.72f), op * 0.94f)), 18.f);
+    dl->AddRect(ImVec2(x, 130.f), ImVec2(x + w, 226.f), col_a(T.a, .45f), 18.f, 0, 1.3f);
+    text(dl, g_title, ImVec2(x + 24.f, 140.f), col(textMain), "ME (Pavlov)");
     char sub[160];
     std::snprintf(sub, sizeof(sub), "Native Unreal Engine / OpenXR overlay  |  %d mods registered  |  menu starts closed", total_mod_count());
-    text(dl, g_small, ImVec2(x + 26.f, 204.f), col(with_alpha(T.b, .95f)), sub);
+    text(dl, g_small, ImVec2(x + 26.f, 178.f), col(with_alpha(T.b, .95f)), sub);
+    dl->AddText(g_small, 17.f, ImVec2(x + 26.f, 200.f), col(ImVec4(1.f, 0.55f, 0.30f, .95f)),
+                "PRIVATE LOBBIES / OFFLINE TESTING ONLY - injected OpenXR layers can be detected and may result in a Pavlov ban.");
 
-    // Anti-cheat notice
-    const ImVec4 warn(1.f, 0.46f, 0.24f, 1.f);
-    dl->AddRectFilled(ImVec2(x, 264.f), ImVec2(x + w, 386.f), col(with_alpha(ImVec4(0.15f, 0.055f, 0.025f, 1.f), op * 0.90f)), 16.f);
-    dl->AddRect(ImVec2(x, 264.f), ImVec2(x + w, 386.f), col_a(warn, .58f), 16.f, 0, 1.2f);
-    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 276.f), col(warn), "PRIVATE LOBBIES / OFFLINE TESTING ONLY");
-    wrapped(dl, g_small, ImVec2(x + 22.f, 302.f), col(ImVec4(1.f, 0.86f, 0.78f, .95f)),
-            "Pavlov ships libguard.so, libguard2.so and EOS protections. Injecting an OpenXR layer or modifying game "
-            "memory can be detected and may result in a Pavlov account ban. Only test in private lobbies with consenting "
-            "players or offline; never use gameplay mods in public matches.", w - 44.f);
-
-    // Diagnostics
-    char sdkline[256];
-    std::snprintf(sdkline, sizeof(sdkline), "SDK  %s", pvsdk::status());
-    const std::string dbg = pv_debug() ? pv_debug() : "";
-    const std::string probe = g_probeRan ? g_probeText : pvsdk::probe_report();
-    dl->AddRectFilled(ImVec2(x, 398.f), ImVec2(x + w, 612.f), col(with_alpha(ImVec4(0.020f, 0.027f, 0.058f, 1.f), op * 0.94f)), 16.f);
-    dl->AddRect(ImVec2(x, 398.f), ImVec2(x + w, 612.f), col_a(T.a, .30f), 16.f, 0, 1.1f);
-    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 410.f), col(with_alpha(T.b, .95f)), "SESSION DIAGNOSTICS");
-    dl->PushClipRect(ImVec2(x + 16.f, 434.f), ImVec2(x + w - 16.f, 604.f), true);
-    float dy = 436.f;
-    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, dy), col(textDim), sdkline, nullptr, w - 44.f);
-    dy += 58.f;
-    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, dy), col(textDim), dbg.c_str(), nullptr, w - 44.f);
-    dy += 72.f;
-    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, dy), col(with_alpha(textDim, .88f)), probe.c_str(), nullptr, w - 44.f);
-    dl->PopClipRect();
+    // Headline quick controls
+    dl->AddText(g_small, 18.f, ImVec2(x + 2.f, 238.f), col(with_alpha(T.b, .95f)), "QUICK CONTROLS");
+    text_right(dl, g_small, x + w - 2.f, 240.f, col(with_alpha(textDim, .80f)), "tap a card to toggle");
+    const float gap = 14.f, cw = (w - gap * 3.f) * 0.25f, ch = 86.f;
+    struct QuickCard { const char* id; const char* label; const char* hint; };
+    const QuickCard cards[8] = {
+        {"combat_aimbot",     "Aimbot",        "Curve shots to nearest enemy"},
+        {"combat_silentaim",  "Silent Aim",    "Hidden projectile redirect"},
+        {"visuals_esp",       "Player ESP",    "See players through walls"},
+        {"visuals_espboxes",  "ESP Boxes",     "Box overlay for targets"},
+        {"player_godmode",    "God Mode",      "Pin health and invulnerability"},
+        {"combat_oneshot",    "One Shot Kill", "Lethal bullet damage"},
+        {"combat_infiniteammo", "Infinite Ammo", "Magazine never drops"},
+        {"movement_fly",      "Fly Mode",      "Gravity off, triggers lift"},
+    };
+    for (int i = 0; i < 8; ++i) {
+        const float cx = x + (i % 4) * (cw + gap);
+        const float cy = 262.f + (i / 4) * (ch + 10.f);
+        feature_card(dl, cards[i].id, cards[i].label, cards[i].hint, cx, cy, cw, ch);
+    }
 
     // Quick action buttons
-    const float by = 628.f, bh = 56.f, gap = 14.f;
+    const float by = 460.f, bh = 52.f;
     const float bw = (w - gap * 3.f) * 0.25f;
     const ImVec4 btnFill(0.075f, 0.095f, 0.18f, .95f), btnHover = with_alpha(mix(T.a, ImVec4(0.18f, 0.26f, 0.48f, 1.f), .45f), .98f);
-    if (button(dl, "home_probe", x, by, bw, bh, "Run Engine Probe", btnFill, btnHover, with_alpha(T.a, .65f), textMain, true, 12.f)) {
+    if (button(dl, "main_probe", x, by, bw, bh, "Run Engine Probe", btnFill, btnHover, with_alpha(T.a, .65f), textMain, true, 12.f)) {
         // Fire the same action as Engine -> Run Engine Probe.
         for (size_t ci = 0; ci < g_cats->size(); ++ci) {
             if ((*g_cats)[ci].id != "engine") continue;
@@ -778,17 +866,31 @@ void draw_home(ImDrawList* dl) {
             }
         }
     }
-    if (button(dl, "home_reset", x + (bw + gap), by, bw, bh, "Disable All Mods", btnFill, btnHover, with_alpha(T.a, .65f), textMain, true, 12.f)) reset_all(false);
-    if (button(dl, "home_panic", x + (bw + gap) * 2.f, by, bw, bh, "Panic & Close", btnFill, with_alpha(ImVec4(0.72f, 0.18f, 0.18f, 1.f), .98f), with_alpha(ImVec4(1.f, 0.42f, 0.24f, 1.f), .85f), textMain, true, 12.f)) reset_all(true);
-    if (button(dl, "home_close", x + (bw + gap) * 3.f, by, bw, bh, "Close Menu", btnFill, btnHover, with_alpha(T.a, .65f), textMain, true, 12.f)) g_closeRequest = true;
+    if (button(dl, "main_reset", x + (bw + gap), by, bw, bh, "Disable All Mods", btnFill, btnHover, with_alpha(T.a, .65f), textMain, true, 12.f)) reset_all(false);
+    if (button(dl, "main_panic", x + (bw + gap) * 2.f, by, bw, bh, "Panic & Close", btnFill, with_alpha(ImVec4(0.72f, 0.18f, 0.18f, 1.f), .98f), with_alpha(ImVec4(1.f, 0.42f, 0.24f, 1.f), .85f), textMain, true, 12.f)) reset_all(true);
+    if (button(dl, "main_close", x + (bw + gap) * 3.f, by, bw, bh, "Close Menu", btnFill, btnHover, with_alpha(T.a, .65f), textMain, true, 12.f)) g_closeRequest = true;
+
+    // Diagnostics
+    char sdkline[256];
+    std::snprintf(sdkline, sizeof(sdkline), "SDK  %s", pvsdk::status());
+    const std::string dbg = pv_debug() ? pv_debug() : "";
+    const std::string probe = g_probeRan ? g_probeText : pvsdk::probe_report();
+    dl->AddRectFilled(ImVec2(x, 528.f), ImVec2(x + w, 696.f), col(with_alpha(ImVec4(0.020f, 0.027f, 0.058f, 1.f), op * 0.94f)), 16.f);
+    dl->AddRect(ImVec2(x, 528.f), ImVec2(x + w, 696.f), col_a(T.a, .30f), 16.f, 0, 1.1f);
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 538.f), col(with_alpha(T.b, .95f)), "SESSION DIAGNOSTICS");
+    dl->PushClipRect(ImVec2(x + 16.f, 562.f), ImVec2(x + w - 16.f, 688.f), true);
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 564.f), col(textDim), sdkline, nullptr, w - 44.f);
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 594.f), col(with_alpha(textDim, .92f)), dbg.c_str(), nullptr, w - 44.f);
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 648.f), col(with_alpha(textDim, .88f)), probe.c_str(), nullptr, w - 44.f);
+    dl->PopClipRect();
 
     // Controls card
-    dl->AddRectFilled(ImVec2(x, 702.f), ImVec2(x + w, 786.f), col(with_alpha(ImVec4(0.020f, 0.027f, 0.058f, 1.f), op * 0.94f)), 16.f);
-    dl->AddRect(ImVec2(x, 702.f), ImVec2(x + w, 786.f), col_a(T.a, .28f), 16.f, 0, 1.1f);
-    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 712.f), col(with_alpha(T.b, .95f)), "CONTROLS");
-    dl->AddText(g_small, 19.f, ImVec2(x + 22.f, 740.f), col(textDim),
-                "A (right controller) opens or closes the menu. Point with the right controller and pull the trigger to select, toggle or run a mod.");
-    dl->AddText(g_small, 19.f, ImVec2(x + 22.f, 762.f), col(with_alpha(textDim, .88f)),
+    dl->AddRectFilled(ImVec2(x, 710.f), ImVec2(x + w, 790.f), col(with_alpha(ImVec4(0.020f, 0.027f, 0.058f, 1.f), op * 0.94f)), 16.f);
+    dl->AddRect(ImVec2(x, 710.f), ImVec2(x + w, 790.f), col_a(T.a, .28f), 16.f, 0, 1.1f);
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 718.f), col(with_alpha(T.b, .95f)), "CONTROLS");
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 744.f), col(textDim),
+                "A opens or closes the menu. Point with the right controller and pull the trigger to select, toggle or run a mod.");
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 766.f), col(with_alpha(textDim, .88f)),
                 "Right thumbstick adjusts sliders and scrolls. Use Disable All Mods or Panic & Close before leaving a test session.");
 }
 
@@ -834,7 +936,7 @@ void init() {
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
     io.BackendPlatformName = "pavlov_openxr_controller";
-    io.BackendRendererName = "ii_universal_openxr";
+    io.BackendRendererName = "me_pavlov_openxr";
     io.DisplaySize = ImVec2(kCanvasW, kCanvasH);
     io.DisplayFramebufferScale = ImVec2(1.f, 1.f);
 

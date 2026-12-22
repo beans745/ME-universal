@@ -1,4 +1,4 @@
-// Pavlov Shack OpenXR in-VR overlay backend for the II Universal Menu port.
+// ME (Pavlov) OpenXR in-VR overlay backend.
 //
 // The overlay mirrors the game's own OpenXR action set and action spaces (it
 // does not attach a second action set, which OpenXR forbids after session
@@ -38,6 +38,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #define PV_LOG_TAG "IIPavlovMenu"
@@ -55,12 +56,15 @@ std::string g_error = "Waiting for OpenXR session";
 
 XrInstance g_instance = XR_NULL_HANDLE;
 XrSession g_session = XR_NULL_HANDLE;
+PFN_xrGetInstanceProcAddr g_gipa = nullptr;
 XrSpace g_localSpace = XR_NULL_HANDLE, g_viewSpace = XR_NULL_HANDLE;
 XrSpace g_leftGripSpace = XR_NULL_HANDLE, g_leftAimSpace = XR_NULL_HANDLE;
 XrSpace g_rightGripSpace = XR_NULL_HANDLE, g_rightAimSpace = XR_NULL_HANDLE;
 XrSpace g_ownLeftGripSpace = XR_NULL_HANDLE, g_ownLeftAimSpace = XR_NULL_HANDLE;
 XrSpace g_ownRightGripSpace = XR_NULL_HANDLE, g_ownRightAimSpace = XR_NULL_HANDLE;
 XrSwapchain g_swapchain = XR_NULL_HANDLE;
+XrSwapchain g_espSwapchain = XR_NULL_HANDLE;
+int64_t g_swapchainFormat = 0;
 XrPath g_leftPath = 0, g_rightPath = 0;
 
 struct Binding {
@@ -84,9 +88,22 @@ Binding g_ownLeftX, g_ownLeftY, g_ownRightA, g_ownRightB, g_ownLeftMenu, g_ownRi
 XrActionSet g_ownSet = XR_NULL_HANDLE;
 bool g_ownAttached = false;
 bool g_ownSuggestLogged = false;
+// Own action bindings are merged into the game's xrSuggestInteractionProfileBindings
+// calls. A separate call for the same profile would REPLACE the game's suggested
+// bindings per the OpenXR spec, leaving the game without controller input.
+std::vector<std::pair<XrAction, XrPath>> g_ownBindings;
+XrPath g_touchProfilePath = XR_NULL_PATH, g_touchPlusProfilePath = XR_NULL_PATH;
+bool g_ownBindingsMerged = false;
+bool g_dbgOwnA = false, g_dbgGameA = false;
+float g_dbgOwnRt = 0.f, g_dbgGameRt = 0.f;
 
 bool g_focused = false, g_backend = false, g_failed = false;
 bool g_poseValid = false, g_pointerHit = false, g_clickArmed = false;
+// Local test harness pointer injection (pv_click_point). While active it
+// replaces the controller ray for a few frames so automated clicks reach ImGui.
+float g_simX = 0.f, g_simY = 0.f;
+bool g_simDown = false;
+std::chrono::steady_clock::time_point g_simUntil{};
 
 struct InputSample {
     float lx = 0, ly = 0, rx = 0, ry = 0;
@@ -103,7 +120,7 @@ GraphicsMode g_graphicsMode = GraphicsMode::None;
 EGLDisplay g_eglDisplay = EGL_NO_DISPLAY;
 EGLContext g_eglContext = EGL_NO_CONTEXT;
 struct GLFrame { GLuint texture = 0, framebuffer = 0; };
-std::vector<GLFrame> g_glFrames;
+std::vector<GLFrame> g_glFrames, g_espGlFrames;
 
 VkInstance g_vkInstance = VK_NULL_HANDLE;
 VkPhysicalDevice g_vkPhysical = VK_NULL_HANDLE;
@@ -120,14 +137,24 @@ struct VkFrame {
     VkFence fence = VK_NULL_HANDLE;
     bool submitted = false;
 };
-std::vector<VkFrame> g_vkFrames;
+std::vector<VkFrame> g_vkFrames, g_espVkFrames;
 
 ImGuiContext* g_imgui = nullptr;
+ImGuiContext* g_espImgui = nullptr;
+bool g_espBackend = false;
 constexpr uint32_t kCanvasW = 1600, kCanvasH = 960;
 constexpr float kQuadAspect = float(kCanvasH) / float(kCanvasW);
+constexpr float kEspHudDistance = 1.25f;
+constexpr float kEspHudTanHalfH = 1.0f;  // 90 degree horizontal HUD FOV
 uint32_t g_maxLayers = 16;
-XrTime g_lastTime = 0, g_lastRenderedTime = 0;
+XrTime g_lastTime = 0, g_lastRenderedTime = 0, g_lastEspTime = 0, g_lastEspRenderedTime = 0;
+std::atomic<unsigned> g_espRendered{0}, g_espLayersInjected{0};
+bool g_espFailed = false;
+float g_espRenderMs = 0;
 XrPosef g_panelPose{{0, 0, 0, 1}, {0, 0, 0}};
+XrPosef g_panelAnchorPose{{0, 0, 0, 1}, {0, 0, 0}};
+bool g_panelAnchorValid = false;
+constexpr float kPanelHeadDistance = 1.15f;
 float g_panelWidth = 1.10f, g_renderMs = 0;
 float g_scrollAccum = 0;
 unsigned g_inputClicks = 0, g_toggleCount = 0, g_frames = 0;
@@ -179,6 +206,9 @@ void clear_own_action_fields() {
     g_ownLeftTrigger = g_ownRightTrigger = g_ownLeftSqueeze = g_ownRightSqueeze = {};
     g_ownLeftStick = g_ownRightStick = {};
     g_ownLeftX = g_ownLeftY = g_ownRightA = g_ownRightB = g_ownLeftMenu = g_ownRightMenu = {};
+    g_ownBindings.clear();
+    g_touchProfilePath = g_touchPlusProfilePath = XR_NULL_PATH;
+    g_ownBindingsMerged = false;
 }
 
 void destroy_own_actions_locked() {
@@ -192,12 +222,24 @@ void destroy_own_actions_locked() {
 void cleanup() {
     std::lock_guard<std::recursive_mutex> guard(g_queueMutex);
     if (g_vkDevice) {
-        for (auto& f : g_vkFrames) {
-            if (f.submitted) {
-                VkResult unused = vkWaitForFences(g_vkDevice, 1, &f.fence, VK_TRUE, 1000000000ull);
-                (void) unused;
+        for (auto& list : {&g_vkFrames, &g_espVkFrames}) {
+            for (auto& f : *list) {
+                if (f.submitted) {
+                    VkResult unused = vkWaitForFences(g_vkDevice, 1, &f.fence, VK_TRUE, 1000000000ull);
+                    (void) unused;
+                }
             }
         }
+    }
+    if (g_espImgui) {
+        ImGui::SetCurrentContext(g_espImgui);
+        if (g_espBackend) {
+            if (g_graphicsMode == GraphicsMode::Vulkan) ImGui_ImplVulkan_Shutdown();
+            else if (g_graphicsMode == GraphicsMode::OpenGLES) ImGui_ImplOpenGL3_Shutdown();
+        }
+        ImGui::DestroyContext(g_espImgui);
+        g_espImgui = nullptr;
+        g_espBackend = false;
     }
     if (g_imgui) {
         ImGui::SetCurrentContext(g_imgui);
@@ -206,30 +248,44 @@ void cleanup() {
             else if (g_graphicsMode == GraphicsMode::OpenGLES) ImGui_ImplOpenGL3_Shutdown();
         }
         pvui::shutdown();
+        ImGui::DestroyContext(g_imgui);
         g_imgui = nullptr;
         g_backend = false;
     }
     if (g_vkDevice) {
-        for (auto& f : g_vkFrames) {
-            if (f.fence) vkDestroyFence(g_vkDevice, f.fence, nullptr);
-            if (f.framebuffer) vkDestroyFramebuffer(g_vkDevice, f.framebuffer, nullptr);
-            if (f.view) vkDestroyImageView(g_vkDevice, f.view, nullptr);
+        for (auto& list : {&g_vkFrames, &g_espVkFrames}) {
+            for (auto& f : *list) {
+                if (f.fence) vkDestroyFence(g_vkDevice, f.fence, nullptr);
+                if (f.framebuffer) vkDestroyFramebuffer(g_vkDevice, f.framebuffer, nullptr);
+                if (f.view) vkDestroyImageView(g_vkDevice, f.view, nullptr);
+            }
         }
         if (g_vkCommandPool) vkDestroyCommandPool(g_vkDevice, g_vkCommandPool, nullptr);
         if (g_vkRenderPass) vkDestroyRenderPass(g_vkDevice, g_vkRenderPass, nullptr);
     }
     if (g_graphicsMode == GraphicsMode::OpenGLES && g_eglContext != EGL_NO_CONTEXT &&
         eglGetCurrentContext() == g_eglContext) {
+        for (auto& f : g_espGlFrames) if (f.framebuffer) glDeleteFramebuffers(1, &f.framebuffer);
         for (auto& f : g_glFrames) if (f.framebuffer) glDeleteFramebuffers(1, &f.framebuffer);
     }
     g_vkFrames.clear();
+    g_espVkFrames.clear();
     g_glFrames.clear();
+    g_espGlFrames.clear();
     g_vkCommandPool = VK_NULL_HANDLE;
     g_vkRenderPass = VK_NULL_HANDLE;
     g_vkDevice = VK_NULL_HANDLE;
     g_vkQueue = VK_NULL_HANDLE;
+    if (g_espSwapchain) xrDestroySwapchain(g_espSwapchain);
+    g_espSwapchain = XR_NULL_HANDLE;
     if (g_swapchain) xrDestroySwapchain(g_swapchain);
     g_swapchain = XR_NULL_HANDLE;
+    g_swapchainFormat = 0;
+    g_lastEspTime = g_lastEspRenderedTime = 0;
+    g_espRendered = 0;
+    g_espLayersInjected = 0;
+    g_espRenderMs = 0;
+    g_espFailed = false;
     // Only the overlay owns its own action spaces; game spaces belong to the
     // game/session and are merely forgotten here so we never double-destroy.
     for (XrSpace* space : {&g_ownLeftGripSpace, &g_ownLeftAimSpace, &g_ownRightGripSpace, &g_ownRightAimSpace,
@@ -241,6 +297,7 @@ void cleanup() {
     destroy_own_actions_locked();
     g_lastTime = g_lastRenderedTime = 0;
     g_poseValid = false;
+    g_panelAnchorValid = false;
     g_pointerHit = false;
     g_clickArmed = false;
     g_aOwned = false;
@@ -267,6 +324,7 @@ bool create_renderer_gl() {
         g_error = "No OpenGL ES RGBA swapchain format";
         return false;
     }
+    g_swapchainFormat = format;
     XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
     sci.format = format;
@@ -345,6 +403,7 @@ bool create_renderer_vk() {
         g_error = "No supported RGBA Vulkan swapchain format";
         return false;
     }
+    g_swapchainFormat = int64_t(format);
     XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
     sci.format = format;
@@ -626,51 +685,19 @@ bool ensure_own_actions_locked() {
         // define right menu/click, so keep it optional (and normally unused).
         {g_ownLeftMenu.action, "/user/hand/left/input/menu/click", true},
     };
-    std::vector<XrActionSuggestedBinding> bindings, required;
-    bindings.reserve(sizeof(defs) / sizeof(defs[0]));
-    required.reserve(sizeof(defs) / sizeof(defs[0]));
+    // Intern this action set's binding paths now; they are appended to the
+    // game's own xrSuggestInteractionProfileBindings calls (see below).
+    g_ownBindings.clear();
     for (const auto& def : defs) {
         XrPath path = XR_NULL_PATH;
         if (def.action && XR_SUCCEEDED(xrStringToPath(g_instance, def.path, &path)) && path != XR_NULL_PATH) {
-            bindings.push_back({def.action, path});
-            if (!def.optional) required.push_back({def.action, path});
+            g_ownBindings.push_back({def.action, path});
         }
     }
-    if (!bindings.empty()) {
-        const char* profiles[] = {
-            "/interaction_profiles/oculus/touch_controller",
-            "/interaction_profiles/meta/touch_controller_plus",
-        };
-        for (const char* profileName : profiles) {
-            XrPath profile = XR_NULL_PATH;
-            if (XR_FAILED(xrStringToPath(g_instance, profileName, &profile)) || profile == XR_NULL_PATH) continue;
-            auto suggest = [&](const std::vector<XrActionSuggestedBinding>& list) -> XrResult {
-                if (list.empty()) return XR_ERROR_PATH_UNSUPPORTED;
-                XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-                sb.interactionProfile = profile;
-                sb.countSuggestedBindings = uint32_t(list.size());
-                sb.suggestedBindings = list.data();
-                return xrSuggestInteractionProfileBindings(g_instance, &sb);
-            };
-            // All provided paths must exist in the profile; if an optional menu
-            // path is rejected, retry with only the core controller bindings.
-            XrResult sr = suggest(bindings);
-            size_t suggested = bindings.size();
-            if (XR_FAILED(sr) && bindings.size() > required.size()) {
-                PV_LOG("own bindings %s: %d with optional paths, retrying core set", profileName, int(sr));
-                const XrResult retry = suggest(required);
-                if (XR_SUCCEEDED(retry)) {
-                    sr = retry;
-                    suggested = required.size();
-                }
-            }
-            PV_LOG("own bindings %s: %d (%zu bindings)", profileName, int(sr), suggested);
-        }
-    } else {
-        PV_LOG("own bindings: no paths interned");
-    }
+    xrStringToPath(g_instance, "/interaction_profiles/oculus/touch_controller", &g_touchProfilePath);
+    xrStringToPath(g_instance, "/interaction_profiles/meta/touch_controller_plus", &g_touchPlusProfilePath);
     g_ownSuggestLogged = true;
-    PV_LOG("own action set created");
+    PV_LOG("own action set created (%zu bindings ready to merge)", g_ownBindings.size());
     return true;
 }
 
@@ -876,6 +903,387 @@ bool render_vk(XrTime time) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// ESP HUD renderer (second transparent swapchain, head-locked 90-degree quad)
+// ---------------------------------------------------------------------------
+void draw_esp_hud() {
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    if (!dl) return;
+    pvsdk::EspTarget targets[48];
+    const int n = pvsdk::esp_targets(targets, 48);
+    if (n <= 0) return;
+    const pvsdk::EspStyle st = pvsdk::esp_style();
+    ImFont* font = nullptr;
+    if (!ImGui::GetIO().Fonts->Fonts.empty()) font = ImGui::GetIO().Fonts->Fonts[0];
+    const float W = float(kCanvasW), H = float(kCanvasH);
+    const ImU32 enemyCol = IM_COL32(255, 82, 82, 255);
+    const ImU32 teamCol = IM_COL32(86, 232, 142, 255);
+    const ImU32 dark = IM_COL32(0, 0, 0, 200);
+    for (int i = 0; i < n; ++i) {
+        const auto& t = targets[i];
+        if (!std::isfinite(t.x) || !std::isfinite(t.y)) continue;
+        const float x = std::clamp(t.x, -0.05f, 1.05f) * W;
+        const float y = std::clamp(t.y, -0.05f, 1.05f) * H;
+        const ImU32 col = (st.teamColors && !t.enemy) ? teamCol : enemyCol;
+        const float hpx = std::clamp(1500.f / std::max(t.distance, 1.f), 22.f, 240.f);
+        const float wpx = hpx * 0.52f;
+        const float top = y - hpx * 0.20f;
+        const float bottom = top + hpx;
+        if (st.lines) {
+            const ImU32 lineCol = (col & 0x00FFFFFFu) | (100u << 24);
+            dl->AddLine(ImVec2(W * 0.5f, H - 2.f), ImVec2(x, y), lineCol, 2.0f);
+        }
+        if (st.boxes) {
+            dl->AddRect(ImVec2(x - wpx * 0.5f - 2.f, top - 2.f), ImVec2(x + wpx * 0.5f + 2.f, bottom + 2.f), dark,
+                        0.f, 0, 4.4f);
+            dl->AddRect(ImVec2(x - wpx * 0.5f, top), ImVec2(x + wpx * 0.5f, bottom), col, 0.f, 0, 2.2f);
+        } else {
+            dl->AddCircleFilled(ImVec2(x, y), 8.0f, dark, 16);
+            dl->AddCircleFilled(ImVec2(x, y), 5.0f, col, 16);
+        }
+        if (st.health && t.maxHealth > 0.01f) {
+            const float frac = std::clamp(t.health / t.maxHealth, 0.f, 1.f);
+            const float bx = x - wpx * 0.5f - 13.f, bw = 6.f;
+            dl->AddRectFilled(ImVec2(bx - 1.f, top - 1.f), ImVec2(bx + bw + 1.f, bottom + 1.f), dark, 2.f);
+            const float fillH = hpx * frac;
+            const ImU32 hc = frac > 0.5f ? IM_COL32(92, 236, 122, 255)
+                              : frac > 0.25f ? IM_COL32(255, 200, 70, 255)
+                                             : IM_COL32(255, 80, 80, 255);
+            dl->AddRectFilled(ImVec2(bx, bottom - fillH), ImVec2(bx + bw, bottom), hc, 2.f);
+        }
+        if (font && st.names) {
+            char txt[40];
+            std::snprintf(txt, sizeof(txt), "%s", t.name[0] ? t.name : "Player");
+            const ImVec2 ts = font->CalcTextSizeA(22.f, FLT_MAX, 0.f, txt);
+            dl->AddText(font, 22.f, ImVec2(x - ts.x * 0.5f + 1.5f, top - ts.y - 6.f + 1.5f), dark, txt);
+            dl->AddText(font, 22.f, ImVec2(x - ts.x * 0.5f, top - ts.y - 6.f), col, txt);
+        }
+        if (font && st.distance) {
+            char txt[32];
+            std::snprintf(txt, sizeof(txt), "%.0fm", t.distance);
+            const ImVec2 ts = font->CalcTextSizeA(20.f, FLT_MAX, 0.f, txt);
+            dl->AddText(font, 20.f, ImVec2(x - ts.x * 0.5f + 1.f, bottom + 6.f + 1.f), dark, txt);
+            dl->AddText(font, 20.f, ImVec2(x - ts.x * 0.5f, bottom + 6.f), IM_COL32(238, 243, 255, 238), txt);
+        }
+    }
+}
+
+void init_esp_imgui_common(ImGuiContext*& ctx, const char* platformName, const char* rendererName) {
+    ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.BackendPlatformName = platformName;
+    io.BackendRendererName = rendererName;
+    io.DisplaySize = {float(kCanvasW), float(kCanvasH)};
+    io.DisplayFramebufferScale = {1.f, 1.f};
+    ImFontConfig cfg;
+    cfg.SizePixels = 24.f;
+    io.Fonts->AddFontDefault(&cfg);
+    ImGui::StyleColorsDark();
+}
+
+bool ensure_esp_gl() {
+    if (g_espSwapchain && g_espImgui) return true;
+    if (!g_session || !g_swapchainFormat) return false;
+    XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    sci.format = g_swapchainFormat;
+    sci.sampleCount = 1;
+    sci.width = kCanvasW;
+    sci.height = kCanvasH;
+    sci.faceCount = 1;
+    sci.arraySize = 1;
+    sci.mipCount = 1;
+    if (!xr_ok(xrCreateSwapchain(g_session, &sci, &g_espSwapchain), "create GL ESP swapchain")) {
+        g_espSwapchain = XR_NULL_HANDLE;
+        return false;
+    }
+    uint32_t count = 0;
+    if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain, 0, &count, nullptr), "GL ESP image count") || count < 2 ||
+        count > 16) {
+        g_error = "Unsupported GL ESP swapchain image count";
+        return false;
+    }
+    std::vector<XrSwapchainImageOpenGLESKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+    if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain, count, &count,
+                                          reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())),
+               "GL ESP images"))
+        return false;
+    GLint previousFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
+    g_espGlFrames.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        g_espGlFrames[i].texture = images[i].image;
+        glGenFramebuffers(1, &g_espGlFrames[i].framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_espGlFrames[i].framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_espGlFrames[i].texture, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER, GLuint(previousFbo));
+            g_error = "OpenGL ESP framebuffer incomplete";
+            return false;
+        }
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, GLuint(previousFbo));
+    init_esp_imgui_common(g_espImgui, "pavlov_esp_hud", "me_pavlov_esp_hud");
+    g_espBackend = ImGui_ImplOpenGL3_Init("#version 300 es");
+    if (!g_espBackend) {
+        g_error = "ImGui OpenGL ES ESP initialization failed";
+        ImGui::DestroyContext(g_espImgui);
+        g_espImgui = nullptr;
+        return false;
+    }
+    PV_LOG("ESP OpenGL ES HUD ready (%u images)", count);
+    return true;
+}
+
+bool ensure_esp_vk() {
+    if (g_espSwapchain && g_espImgui) return true;
+    if (!g_session || !g_vkDevice || !g_vkRenderPass || !g_vkCommandPool || !g_swapchainFormat) return false;
+    XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    sci.format = g_swapchainFormat;
+    sci.sampleCount = 1;
+    sci.width = kCanvasW;
+    sci.height = kCanvasH;
+    sci.faceCount = 1;
+    sci.arraySize = 1;
+    sci.mipCount = 1;
+    if (!xr_ok(xrCreateSwapchain(g_session, &sci, &g_espSwapchain), "create ESP VK swapchain")) {
+        g_espSwapchain = XR_NULL_HANDLE;
+        return false;
+    }
+    uint32_t count = 0;
+    if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain, 0, &count, nullptr), "ESP VK image count") || count < 2 ||
+        count > 16) {
+        g_error = "Unsupported ESP VK swapchain image count";
+        return false;
+    }
+    std::vector<XrSwapchainImageVulkanKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
+    if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain, count, &count,
+                                          reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())),
+               "ESP VK images"))
+        return false;
+    const VkFormat format = VkFormat(g_swapchainFormat);
+    g_espVkFrames.assign(count, {});
+    for (uint32_t i = 0; i < count; ++i) {
+        auto& f = g_espVkFrames[i];
+        f.image = images[i].image;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = f.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (!vk_ok(vkCreateImageView(g_vkDevice, &vi, nullptr, &f.view), "ESP image view")) return false;
+        VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fb.renderPass = g_vkRenderPass;
+        fb.attachmentCount = 1;
+        fb.pAttachments = &f.view;
+        fb.width = kCanvasW;
+        fb.height = kCanvasH;
+        fb.layers = 1;
+        if (!vk_ok(vkCreateFramebuffer(g_vkDevice, &fb, nullptr, &f.framebuffer), "ESP framebuffer")) return false;
+        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ca.commandPool = g_vkCommandPool;
+        ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ca.commandBufferCount = 1;
+        if (!vk_ok(vkAllocateCommandBuffers(g_vkDevice, &ca, &f.cmd), "ESP commands")) return false;
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (!vk_ok(vkCreateFence(g_vkDevice, &fi, nullptr, &f.fence), "ESP fence")) return false;
+    }
+    init_esp_imgui_common(g_espImgui, "pavlov_esp_hud", "me_pavlov_esp_hud");
+    ImGui_ImplVulkan_InitInfo ii{};
+    ii.ApiVersion = VK_API_VERSION_1_0;
+    ii.Instance = g_vkInstance;
+    ii.PhysicalDevice = g_vkPhysical;
+    ii.Device = g_vkDevice;
+    ii.QueueFamily = g_vkQueueFamily;
+    ii.Queue = g_vkQueue;
+    ii.DescriptorPoolSize = 32;
+    ii.MinImageCount = 2;
+    ii.ImageCount = count;
+    ii.RenderPass = g_vkRenderPass;
+    ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    if (!ImGui_ImplVulkan_Init(&ii)) {
+        g_error = "ImGui Vulkan ESP initialization failed";
+        ImGui::DestroyContext(g_espImgui);
+        g_espImgui = nullptr;
+        return false;
+    }
+    g_espBackend = true;
+    PV_LOG("ESP Vulkan HUD ready (%u images, format %d)", count, int(format));
+    return true;
+}
+
+bool ensure_esp_renderer() {
+    if (g_espSwapchain && g_espImgui) return true;
+    if (g_graphicsMode == GraphicsMode::Vulkan) return ensure_esp_vk();
+    if (g_graphicsMode == GraphicsMode::OpenGLES) return ensure_esp_gl();
+    return false;
+}
+
+bool render_esp_gl(XrTime time) {
+    if (!g_espImgui || !g_espSwapchain) return false;
+    ImGui::SetCurrentContext(g_espImgui);
+    auto& io = ImGui::GetIO();
+    io.DeltaTime = g_lastEspTime ? std::clamp(float(time - g_lastEspTime) / 1e9f, .001f, .1f) : 1.f / 72;
+    g_lastEspTime = time;
+    io.DisplaySize = {float(kCanvasW), float(kCanvasH)};
+    io.DisplayFramebufferScale = {1.f, 1.f};
+
+    uint32_t index = 0;
+    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    XrResult r = xrAcquireSwapchainImage(g_espSwapchain, &acquire, &index);
+    if (XR_FAILED(r)) {
+        g_error = "ESP GL acquire: " + std::to_string(r);
+        return false;
+    }
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = 100000000;
+    r = xrWaitSwapchainImage(g_espSwapchain, &wait);
+    if (r != XR_SUCCESS) {
+        g_error = "ESP GL swapchain wait: " + std::to_string(r);
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    if (index >= g_espGlFrames.size()) {
+        g_error = "Invalid ESP GL swapchain index";
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    GLint drawFbo = 0, readFbo = 0, viewport[4];
+    GLfloat clear[4];
+    GLboolean mask[4];
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFbo);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_espGlFrames[index].framebuffer);
+    glViewport(0, 0, kCanvasW, kCanvasH);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui::NewFrame();
+    draw_esp_hud();
+    ImGui::Render();
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    glFlush();
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(drawFbo));
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(readFbo));
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    glClearColor(clear[0], clear[1], clear[2], clear[3]);
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    if (!xr_ok(xrReleaseSwapchainImage(g_espSwapchain, &release), "ESP GL release")) return false;
+    ++g_espRendered;
+    return true;
+}
+
+bool render_esp_vk(XrTime time) {
+    if (!g_espImgui || !g_vkDevice || !g_espSwapchain) return false;
+    ImGui::SetCurrentContext(g_espImgui);
+    auto& io = ImGui::GetIO();
+    io.DeltaTime = g_lastEspTime ? std::clamp(float(time - g_lastEspTime) / 1e9f, .001f, .1f) : 1.f / 72;
+    g_lastEspTime = time;
+    io.DisplaySize = {float(kCanvasW), float(kCanvasH)};
+    io.DisplayFramebufferScale = {1.f, 1.f};
+
+    uint32_t index = 0;
+    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    XrResult r = xrAcquireSwapchainImage(g_espSwapchain, &ai, &index);
+    if (XR_FAILED(r)) {
+        g_error = "ESP VK acquire: " + std::to_string(r);
+        return false;
+    }
+    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wi.timeout = 100000000;
+    const XrResult waited = xrWaitSwapchainImage(g_espSwapchain, &wi);
+    if (waited != XR_SUCCESS) {
+        g_error = "ESP VK swapchain wait: " + std::to_string(waited);
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    if (index >= g_espVkFrames.size()) {
+        g_error = "Invalid ESP VK swapchain index";
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    auto& f = g_espVkFrames[index];
+    if (f.submitted && !vk_ok(vkWaitForFences(g_vkDevice, 1, &f.fence, VK_TRUE, 1000000000ull), "ESP fence")) {
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    if (!vk_ok(vkResetCommandBuffer(f.cmd, 0), "ESP reset command")) {
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    ImGui_ImplVulkan_NewFrame();
+    ImGui::NewFrame();
+    draw_esp_hud();
+    ImGui::Render();
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (!vk_ok(vkBeginCommandBuffer(f.cmd, &begin), "ESP begin")) {
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    VkClearValue clear{};
+    VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rp.renderPass = g_vkRenderPass;
+    rp.framebuffer = f.framebuffer;
+    rp.renderArea.extent = {kCanvasW, kCanvasH};
+    rp.clearValueCount = 1;
+    rp.pClearValues = &clear;
+    vkCmdBeginRenderPass(f.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), f.cmd);
+    vkCmdEndRenderPass(f.cmd);
+    if (!vk_ok(vkEndCommandBuffer(f.cmd), "ESP end")) {
+        f.submitted = false;
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &f.cmd;
+    if (!vk_ok(vkResetFences(g_vkDevice, 1, &f.fence), "ESP reset fence")) {
+        f.submitted = false;
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    if (!vk_ok(vkQueueSubmit(g_vkQueue, 1, &submit, f.fence), "ESP queue submit")) {
+        f.submitted = false;
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_espSwapchain, &rel);
+        return false;
+    }
+    f.submitted = true;
+    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    if (!xr_ok(xrReleaseSwapchainImage(g_espSwapchain, &release), "ESP VK release")) return false;
+    ++g_espRendered;
+    return true;
+}
+
+bool render_esp_hud(XrTime time) {
+    if (g_graphicsMode == GraphicsMode::Vulkan) return render_esp_vk(time);
+    if (g_graphicsMode == GraphicsMode::OpenGLES) return render_esp_gl(time);
+    return false;
+}
+
 void input_frame(XrTime time) {
     // Mirror the game's action state. Polling is throttled like GILLA's proven
     // overlay, but the states themselves only change after the game syncs.
@@ -890,6 +1298,12 @@ void input_frame(XrTime time) {
         g_input.rt = preferred_value(g_ownRightTrigger, g_rightTrigger, false);
         g_input.lg = preferred_value(g_ownLeftSqueeze, g_leftGripValue, false);
         g_input.rg = preferred_value(g_ownRightSqueeze, g_rightGripValue, false);
+        // Raw diagnostics: prove the game's own action handles still receive
+        // input alongside the overlay's merged actions.
+        g_dbgOwnRt = g_ownRightTrigger.action ? action_value(g_ownRightTrigger, false) : 0.f;
+        g_dbgGameRt = g_rightTrigger.action ? action_value(g_rightTrigger, false) : 0.f;
+        g_dbgOwnA = g_ownRightA.action && action_value(g_ownRightA, true) > .5f;
+        g_dbgGameA = g_rightA.action && action_value(g_rightA, true) > .5f;
         unsigned bits = 0;
         auto bit = [&](Binding& own, Binding& game, unsigned n) {
             if (preferred_value(own, game, true) > .5f) bits |= 1u << n;
@@ -918,6 +1332,7 @@ void input_frame(XrTime time) {
     g_poseValid = false;
     g_pointerHit = false;
     if (!g_visible.load()) {
+        g_panelAnchorValid = false;  // next open floats in front of where you look
         io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
         io.AddMouseButtonEvent(0, false);
         return;
@@ -927,12 +1342,29 @@ void input_frame(XrTime time) {
     if (!locate(g_viewSpace, time, head)) return;
     const auto& ui = pvui::settings();
     g_panelWidth = ui.large ? 1.32f : 1.10f;
-    g_panelPose = head;
-    const float distance = ui.handDock ? 0.61f : 0.80f;
-    g_panelPose.position = v_add(head.position, v_rot(head.orientation, {0, -0.065f, -distance}));
-    XrSpace handDockSpace = g_ownLeftGripSpace ? g_ownLeftGripSpace : g_leftGripSpace;
-    if (ui.handDock && locate(handDockSpace, time, hand)) {
-        g_panelPose.position = v_add(hand.position, v_rot(head.orientation, {0.0f, 0.12f, -0.10f}));
+    if (ui.handDock) {
+        // Hand dock follows the left controller by design.
+        g_panelAnchorValid = false;
+        g_panelPose = head;
+        XrSpace handDockSpace = g_ownLeftGripSpace ? g_ownLeftGripSpace : g_leftGripSpace;
+        if (locate(handDockSpace, time, hand)) {
+            g_panelPose.position = v_add(hand.position, v_rot(head.orientation, {0.0f, 0.12f, -0.10f}));
+        }
+    } else if (ui.followHead) {
+        // Legacy face-locked mode: re-centres on the head every frame.
+        g_panelAnchorValid = false;
+        g_panelPose = head;
+        g_panelPose.position = v_add(head.position, v_rot(head.orientation, {0, -0.065f, -kPanelHeadDistance}));
+    } else {
+        // Float in place: capture the pose once when the menu opens, then keep
+        // it anchored in the LOCAL world space instead of gluing it to the face.
+        if (!g_panelAnchorValid) {
+            g_panelAnchorPose = head;
+            g_panelAnchorPose.position =
+                v_add(head.position, v_rot(head.orientation, {0, -0.065f, -kPanelHeadDistance}));
+            g_panelAnchorValid = true;
+        }
+        g_panelPose = g_panelAnchorPose;
     }
     g_poseValid = true;
 
@@ -968,8 +1400,13 @@ void input_frame(XrTime time) {
     }
     previousDown = down;
 
-    io.AddMousePosEvent(xPixel, yPixel);
-    io.AddMouseButtonEvent(0, down);
+    if (std::chrono::steady_clock::now() < g_simUntil) {
+        io.AddMousePosEvent(g_simX, g_simY);
+        io.AddMouseButtonEvent(0, g_simDown);
+    } else {
+        io.AddMousePosEvent(xPixel, yPixel);
+        io.AddMouseButtonEvent(0, down);
+    }
 
     // Right thumbstick scrolls the mod list while pointing at the menu.
     if (g_pointerHit && g_visible) {
@@ -1009,7 +1446,29 @@ bool suppress_game_action(const XrActionStateGetInfo* gi) {
 // ---------------------------------------------------------------------------
 // OpenXR interception callbacks
 // ---------------------------------------------------------------------------
+bool reset_game_bindings_locked();
+bool bind_instance_locked(XrInstance inst, PFN_xrGetInstanceProcAddr gipa);
+
 XrResult XRAPI_CALL wrappedCreateSession(XrInstance inst, const XrSessionCreateInfo* ci, XrSession* out) {
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+        if (inst && inst != g_instance) {
+            PV_LOG("create session: adopting OpenXR instance %p -> %p", (void*) g_instance, (void*) inst);
+            if (g_instance) {
+                if (g_session) cleanup();
+                else destroy_own_actions_locked();
+            } else {
+                destroy_own_actions_locked();
+            }
+            g_session = XR_NULL_HANDLE;
+            g_panelAnchorValid = false;
+            g_focused = false;
+            g_failed = false;
+            g_instance = inst;
+            reset_game_bindings_locked();
+            clear_own_action_fields();
+        }
+    }
     XrResult result = xrCreateSession(inst, ci, out);
     if (XR_FAILED(result)) return result;
     std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
@@ -1061,12 +1520,14 @@ XrResult XRAPI_CALL wrappedDestroySession(XrSession s) {
 
 XrResult XRAPI_CALL wrappedDestroyInstance(XrInstance inst) {
     std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    PV_LOG("destroying OpenXR instance %p (bound=%p)", (void*) inst, (void*) g_instance);
     if (inst == g_instance) {
         if (g_session) cleanup();
         destroy_own_actions_locked();
         g_session = XR_NULL_HANDLE;
         g_instance = XR_NULL_HANDLE;
         g_focused = false;
+        g_panelAnchorValid = false;
     }
     return xrDestroyInstance(inst);
 }
@@ -1103,7 +1564,47 @@ Binding binding_for(XrAction action, XrPath hand) {
 XrResult XRAPI_CALL wrappedSuggestInteractionProfileBindings(
         XrInstance inst, const XrInteractionProfileSuggestedBinding* bindings) {
     std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
-    XrResult r = xrSuggestInteractionProfileBindings(inst, bindings);
+    if (!bindings || !bindings->suggestedBindings || !bindings->countSuggestedBindings) {
+        return xrSuggestInteractionProfileBindings(inst, bindings);
+    }
+    XrResult r = XR_SUCCESS;
+    // OpenXR spec: calling xrSuggestInteractionProfileBindings again for the
+    // same interaction profile REPLACES all previous suggestions, even those
+    // belonging to another action set. So never suggest our own actions in a
+    // separate call. Instead append them to the game's suggestion for the
+    // Touch profiles in the very same call, keeping the game's bindings intact.
+    const bool mergeOwn =
+        g_instance == inst && ensure_own_actions_locked() && !g_ownBindings.empty() &&
+        bindings->interactionProfile &&
+        (bindings->interactionProfile == g_touchProfilePath ||
+         bindings->interactionProfile == g_touchPlusProfilePath);
+    if (mergeOwn) {
+        std::vector<XrActionSuggestedBinding> merged;
+        merged.reserve(size_t(bindings->countSuggestedBindings) + g_ownBindings.size());
+        for (uint32_t i = 0; i < bindings->countSuggestedBindings; ++i) {
+            merged.push_back({bindings->suggestedBindings[i].action, bindings->suggestedBindings[i].binding});
+        }
+        for (const auto& ob : g_ownBindings) merged.push_back({ob.first, ob.second});
+        XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        sb.interactionProfile = bindings->interactionProfile;
+        sb.countSuggestedBindings = uint32_t(merged.size());
+        sb.suggestedBindings = merged.data();
+        r = xrSuggestInteractionProfileBindings(inst, &sb);
+        if (XR_SUCCEEDED(r)) {
+            if (!g_ownBindingsMerged) {
+                g_ownBindingsMerged = true;
+                PV_LOG("suggested profile merged: game=%u + own=%zu", bindings->countSuggestedBindings,
+                       g_ownBindings.size());
+            }
+        } else {
+            // Merged call failed: restore the game's exact suggestion so its
+            // controller bindings are never lost.
+            PV_LOG("merged profile suggestion failed: %d; restoring game bindings", int(r));
+            r = xrSuggestInteractionProfileBindings(inst, bindings);
+        }
+    } else {
+        r = xrSuggestInteractionProfileBindings(inst, bindings);
+    }
     for (uint32_t i = 0; i < bindings->countSuggestedBindings; i++) {
         char path[XR_MAX_PATH_LENGTH]{};
         uint32_t len = 0;
@@ -1305,11 +1806,14 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
 
     // Drive SDK features every frame even while the menu is closed.
     pvsdk::tick();
+    const bool menuVisible = g_visible.load();
+    const bool espActive = pvsdk::esp_active();
+    if (!espActive) g_espFailed = false;
 
     if (g_failed || !g_focused || !info->layerCount || info->layerCount >= g_maxLayers || info->layerCount >= 64)
         return xrEndFrame(s, info);
-    if (g_graphicsMode == GraphicsMode::Vulkan && !g_queueSubmits.load()) {
-        g_error = "Waiting for Vulkan queue";
+    if (g_graphicsMode == GraphicsMode::Vulkan && (!g_vkDevice || !g_vkQueue)) {
+        g_error = "Waiting for Vulkan device/queue";
         return xrEndFrame(s, info);
     }
     if (g_graphicsMode == GraphicsMode::OpenGLES && eglGetCurrentContext() != g_eglContext) {
@@ -1328,38 +1832,94 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
 
     ImGui::SetCurrentContext(g_imgui);
     input_frame(info->displayTime);
-    if (!g_visible.load() || !g_poseValid) return xrEndFrame(s, info);
 
-    const bool due = !g_lastRenderedTime || info->displayTime - g_lastRenderedTime >= 25000000;
-    if (due || g_rendered.load() == 0) {
-        const auto begin = std::chrono::steady_clock::now();
-        const bool okay = g_graphicsMode == GraphicsMode::Vulkan ? render_vk(info->displayTime)
-                                                                 : render_gl(info->displayTime);
-        const float elapsed =
-                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - begin).count();
-        g_renderMs = g_renderMs == 0 ? elapsed : g_renderMs * .95f + elapsed * .05f;
-        if (okay) g_lastRenderedTime = info->displayTime;
-        // A transient swapchain timeout is retried on the next frame; rendering
-        // failures keep the UI usable instead of permanently latching "failed".
+    // ESP HUD: rendered to its own transparent swapchain and submitted as a
+    // head-locked 90-degree quad so markers line up with the projection.
+    bool espLayerReady = false;
+    if (espActive && !g_espFailed) {
+        if (!ensure_esp_renderer()) {
+            g_espFailed = true;
+            PV_ERR("ESP HUD init failed: %s", g_error.c_str());
+        } else {
+            const bool espDue = !g_lastEspRenderedTime || info->displayTime - g_lastEspRenderedTime >= 25000000 ||
+                                g_espRendered.load() == 0;
+            if (espDue) {
+                const auto begin = std::chrono::steady_clock::now();
+                const bool okay = render_esp_hud(info->displayTime);
+                const float elapsed =
+                        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - begin).count();
+                g_espRenderMs = g_espRenderMs == 0 ? elapsed : g_espRenderMs * .95f + elapsed * .05f;
+                if (okay) g_lastEspRenderedTime = info->displayTime;
+            }
+            espLayerReady = g_espRendered.load() > 0;
+        }
     }
-    if (!g_rendered.load()) return xrEndFrame(s, info);
+
+    bool menuLayerReady = false;
+    if (menuVisible && g_poseValid) {
+        const bool due = !g_lastRenderedTime || info->displayTime - g_lastRenderedTime >= 25000000;
+        if (due || g_rendered.load() == 0) {
+            const auto begin = std::chrono::steady_clock::now();
+            const bool okay = g_graphicsMode == GraphicsMode::Vulkan ? render_vk(info->displayTime)
+                                                                     : render_gl(info->displayTime);
+            const float elapsed =
+                    std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - begin).count();
+            g_renderMs = g_renderMs == 0 ? elapsed : g_renderMs * .95f + elapsed * .05f;
+            if (okay) g_lastRenderedTime = info->displayTime;
+            // A transient swapchain timeout is retried on the next frame; rendering
+            // failures keep the UI usable instead of permanently latching "failed".
+        }
+        menuLayerReady = g_rendered.load() > 0;
+    }
+    if (!menuLayerReady && !espLayerReady) return xrEndFrame(s, info);
+
+    const size_t maxLayers = std::min<size_t>(size_t(g_maxLayers), 66);
+    const XrCompositionLayerBaseHeader* layers[68];
+    size_t count = info->layerCount;
+    std::copy_n(info->layers, info->layerCount, layers);
+
+    XrCompositionLayerQuad espQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    bool espQueued = false;
+    if (espLayerReady && count < maxLayers) {
+        XrPosef head{};
+        if (locate(g_viewSpace, info->displayTime, head)) {
+            espQuad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            espQuad.space = g_localSpace;
+            espQuad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            espQuad.subImage.swapchain = g_espSwapchain;
+            espQuad.subImage.imageRect = {{0, 0}, {int32_t(kCanvasW), int32_t(kCanvasH)}};
+            espQuad.pose.orientation = head.orientation;
+            espQuad.pose.position = v_add(head.position, v_rot(head.orientation, {0, 0, -kEspHudDistance}));
+            const float hudW = 2.f * kEspHudDistance * kEspHudTanHalfH;
+            espQuad.size = {hudW, hudW * kQuadAspect};
+            layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&espQuad);
+            espQueued = true;
+        }
+    }
 
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-    quad.space = g_localSpace;
-    quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-    quad.subImage.swapchain = g_swapchain;
-    quad.subImage.imageRect = {{0, 0}, {int32_t(kCanvasW), int32_t(kCanvasH)}};
-    quad.pose = g_panelPose;
-    quad.size = {g_panelWidth, g_panelWidth * kQuadAspect};
-    const XrCompositionLayerBaseHeader* layers[65];
-    std::copy_n(info->layers, info->layerCount, layers);
-    layers[info->layerCount] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+    bool menuQueued = false;
+    if (menuLayerReady && count < maxLayers) {
+        quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        quad.space = g_localSpace;
+        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        quad.subImage.swapchain = g_swapchain;
+        quad.subImage.imageRect = {{0, 0}, {int32_t(kCanvasW), int32_t(kCanvasH)}};
+        quad.pose = g_panelPose;
+        quad.size = {g_panelWidth, g_panelWidth * kQuadAspect};
+        layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+        menuQueued = true;
+    }
+    if (count == info->layerCount) return xrEndFrame(s, info);
+
     XrFrameEndInfo copy = *info;
-    copy.layerCount = info->layerCount + 1;
+    copy.layerCount = uint32_t(count);
     copy.layers = layers;
     const XrResult endResult = xrEndFrame(s, &copy);
-    if (XR_SUCCEEDED(endResult)) ++g_layersInjected;
+    if (XR_SUCCEEDED(endResult)) {
+        if (menuQueued) ++g_layersInjected;
+        if (espQueued) ++g_espLayersInjected;
+    }
     return endResult;
 }
 
@@ -1390,6 +1950,48 @@ VkResult VKAPI_CALL wrappedVkPresent(VkQueue q, const VkPresentInfoKHR* info) {
     return g_realQueuePresent(q, info);
 }
 
+bool reset_game_bindings_locked() {
+    g_actionPaths.clear();
+    g_leftGrip = g_leftAim = g_rightGrip = g_rightAim = {};
+    g_leftTrigger = g_rightTrigger = g_leftGripValue = g_rightGripValue = {};
+    g_leftX = g_leftY = g_rightA = g_rightB = g_leftMenu = g_rightMenu = {};
+    g_leftStick = g_rightStick = {};
+    g_leftPath = g_rightPath = 0;
+    return true;
+}
+
+bool bind_instance_locked(XrInstance inst, PFN_xrGetInstanceProcAddr gipa) {
+    if (!inst || !gipa) return false;
+    if (g_instance == inst) {
+        g_gipa = gipa;
+        return xrCreateSession && xrEndFrame;
+    }
+    if (g_instance) {
+        if (g_session) cleanup();
+        else destroy_own_actions_locked();
+        g_session = XR_NULL_HANDLE;
+        g_focused = false;
+        g_failed = false;
+    }
+    g_instance = inst;
+    g_gipa = gipa;
+    g_panelAnchorValid = false;
+    reset_game_bindings_locked();
+    clear_own_action_fields();
+#define PV_LOAD_XR(n) \
+    if (XR_FAILED(gipa(inst, "xr" #n, reinterpret_cast<PFN_xrVoidFunction*>(&xr##n)))) { \
+        g_error = "Missing xr" #n; \
+        PV_ERR("%s for instance %p", g_error.c_str(), (void*) inst); \
+        g_instance = XR_NULL_HANDLE; \
+        return false; \
+    }
+    PV_XR_FUNCTIONS(PV_LOAD_XR)
+#undef PV_LOAD_XR
+    xrStringToPath(inst, "/user/hand/left", &g_leftPath);
+    xrStringToPath(inst, "/user/hand/right", &g_rightPath);
+    return true;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -1397,25 +1999,12 @@ VkResult VKAPI_CALL wrappedVkPresent(VkQueue q, const VkPresentInfoKHR* info) {
 // ---------------------------------------------------------------------------
 PV_API int pv_bind(XrInstance inst, PFN_xrGetInstanceProcAddr gipa) {
     std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
-    if (g_instance == inst && inst != XR_NULL_HANDLE) return 1;
-    g_instance = inst;
-    g_actionPaths.clear();
-    clear_own_action_fields();
-    g_leftGrip = g_leftAim = g_rightGrip = g_rightAim = {};
-    g_leftTrigger = g_rightTrigger = g_leftGripValue = g_rightGripValue = {};
-    g_leftX = g_leftY = g_rightA = g_rightB = g_leftMenu = g_rightMenu = {};
-    g_leftStick = g_rightStick = {};
-#define PV_LOAD_XR(n) \
-    if (XR_FAILED(gipa(inst, "xr" #n, reinterpret_cast<PFN_xrVoidFunction*>(&xr##n)))) { \
-        g_error = "Missing xr" #n; \
-        PV_ERR("%s", g_error.c_str()); \
-        g_instance = XR_NULL_HANDLE; \
-        return 0; \
+    if (!inst || !gipa) return 0;
+    if (g_instance == inst && xrCreateSession && xrEndFrame) {
+        g_gipa = gipa;
+        return 1;
     }
-    PV_XR_FUNCTIONS(PV_LOAD_XR)
-#undef PV_LOAD_XR
-    xrStringToPath(inst, "/user/hand/left", &g_leftPath);
-    xrStringToPath(inst, "/user/hand/right", &g_rightPath);
+    if (!bind_instance_locked(inst, gipa)) return 0;
     pvsdk::init();
     PV_LOG("bound OpenXR instance %p (gipa=%p)", (void*) inst, (void*) gipa);
     return 1;
@@ -1487,25 +2076,29 @@ PV_API int pv_visible() { return g_visible.load() ? 1 : 0; }
 PV_API int pv_click_point(int x, int y, int down) {
     std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
     if (!g_imgui) return 0;
-    ImGui::SetCurrentContext(g_imgui);
-    auto& io = ImGui::GetIO();
-    io.AddMousePosEvent(float(x), float(y));
-    io.AddMouseButtonEvent(0, down != 0);
+    g_simX = float(x);
+    g_simY = float(y);
+    g_simDown = down != 0;
+    // Keep the synthetic pointer pinned at the click point while held and for a
+    // short release tail so ImGui observes the button-up while still hovering.
+    g_simUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(g_simDown ? 5000 : 500);
     return 1;
 }
 
 PV_API const char* pv_debug() {
     static thread_local char text[2048];
     std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
-    const auto& input = g_input;
     std::snprintf(text, sizeof(text),
                   "mode=%s session=%d focus=%d backend=%d visible=%d pose=%d hit=%d rendered=%u clicks=%u "
                   "toggles=%u frames=%u queueSubmits=%u cpu_ms=%.2f layers=%u maxLayers=%u panel=%.2f "
-                  "input=%.2f,%.2f,%.2f,%.2f rt=%.2f buttons=0x%x aOwned=%d glctx=%d error=%s sdk=%s",
+                  "input=%.2f,%.2f,%.2f,%.2f rt=%.2f buttons=0x%x aOwned=%d gameA=%d ownA=%d gameRt=%.2f ownRt=%.2f "
+                  "glctx=%d esp=%d espN=%d espRendered=%u espLayers=%u espMs=%.2f error=%s sdk=%s",
                   g_graphicsMode == GraphicsMode::Vulkan ? "vk" : g_graphicsMode == GraphicsMode::OpenGLES ? "gles" : "pending",
                   g_session != XR_NULL_HANDLE, g_focused, g_backend, g_visible.load(), g_poseValid, g_pointerHit,
                   g_rendered.load(), g_inputClicks, g_toggleCount, g_frames, g_queueSubmits.load(), g_renderMs,
-                  g_layersInjected.load(), g_maxLayers, g_panelWidth, input.lx, input.ly, input.rx, input.ry, input.rt, input.buttons,
-                  g_aOwned, (int) (eglGetCurrentContext() == g_eglContext), g_error.c_str(), pvsdk::status());
+                  g_layersInjected.load(), g_maxLayers, g_panelWidth, g_input.lx, g_input.ly, g_input.rx, g_input.ry, g_input.rt, g_input.buttons,
+                  g_aOwned, g_dbgGameA ? 1 : 0, g_dbgOwnA ? 1 : 0, g_dbgGameRt, g_dbgOwnRt,
+                  (int) (eglGetCurrentContext() == g_eglContext), pvsdk::esp_active() ? 1 : 0, pvsdk::esp_count(),
+                  g_espRendered.load(), g_espLayersInjected.load(), g_espRenderMs, g_error.c_str(), pvsdk::status());
     return text;
 }

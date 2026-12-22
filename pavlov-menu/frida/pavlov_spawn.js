@@ -12,6 +12,7 @@ const LIB_DIR = LIB_PATH.substring(0, LIB_PATH.lastIndexOf('/'));
 let pvBind = null, pvXrWrapper = null, pvVkWrap = null, pvDebug = null;
 let pvStop = null, pvShow = null, pvToggle = null, pvVisible = null, pvClick = null;
 let bound = false, busy = false, libReady = false, xrHooked = false, vkHooked = false;
+let boundInst = null;
 let xrLoaderName = '';
 let xrGipaAddr = null;
 const xrCache = new Map();
@@ -167,14 +168,15 @@ const xrDirectHooked = new Set();
 // the first instance-level lookup, or from the direct xrCreateSession hook if
 // the game never resolves its entry points through gipa.
 function tryBind(inst, gipaAddr, via) {
-  if (bound || busy || !inst || inst.isNull() || !gipaAddr || !pvBind) return;
+  if (busy || !inst || inst.isNull() || !gipaAddr || !pvBind) return;
+  if (bound && boundInst && inst.equals(boundInst)) return;
   busy = true;
   try {
     const r = pvBind(inst, gipaAddr);
     let d = '';
     try { d = pvDebug().readCString(); } catch (e) { }
     log('pv_bind via ' + via + ' -> ' + r + ' (' + d + ')');
-    if (r) bound = true;
+    if (r) { bound = true; boundInst = inst; }
   } catch (e) {
     log('pv_bind threw: ' + e.stack);
   }
@@ -195,8 +197,15 @@ function installDirectXrHooks(mod) {
     const cb = new NativeCallback(function () {
       const args = [];
       for (let i = 0; i < arguments.length; i++) args.push(arguments[i]);
-      if (!bound && !busy && name === 'xrCreateSession' && args.length >= 1 && xrGipaAddr) {
+      if (!busy && name === 'xrCreateSession' && args.length >= 2 && args[0] && !args[0].isNull() &&
+          (!bound || !boundInst || !args[0].equals(boundInst)) && xrGipaAddr) {
         tryBind(args[0], xrGipaAddr, 'direct');
+      }
+      if (!busy && name === 'xrSuggestInteractionProfileBindings' && args.length >= 1 && args[0] && !args[0].isNull() &&
+          (!bound || !boundInst || !args[0].equals(boundInst)) && xrGipaAddr) {
+        // Bind on the game's very first profile suggestion so our action
+        // bindings are merged into its call instead of replacing them.
+        tryBind(args[0], xrGipaAddr, 'direct-suggest');
       }
       if (bound) {
         try {
@@ -239,7 +248,8 @@ function hookXr(mod) {
       this.fn = null;
       this.outPtr = args[2];
       try { this.fn = args[1].isNull() ? null : args[1].readCString(); } catch (e) { }
-      if (!bound && !busy && !args[0].isNull()) tryBind(args[0], gipa, 'gipa');
+      if (!busy && !args[0].isNull() && (!bound || !boundInst || !args[0].equals(boundInst)))
+        tryBind(args[0], gipa, 'gipa');
     },
     onLeave(retval) {
       if (busy || !bound || !this.fn || !this.outPtr || this.outPtr.isNull()) return;

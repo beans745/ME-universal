@@ -28,7 +28,7 @@ def main() -> int:
     dup = sorted({i for i in ids if ids.count(i) > 1})
     bad_ids = [i for i in ids if not re.fullmatch(r"[a-z0-9_]+", i)]
     empty_desc = [r[2] for r in rows if len(r[4].strip()) < 12]
-    print(f"categories: {len(cats)} (including Home)")
+    print(f"categories: {len(cats)} (including Main)")
     for cid, name, tag in cats:
         print(f"  {cid:12s} {name:12s} {tag}")
     print(f"mods: {len(rows)}")

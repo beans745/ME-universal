@@ -1,15 +1,84 @@
-# ME Universal Menu - Pavlov Shack (Unreal Engine 5.1 / OpenXR)
+# ME (Pavlov) - Pavlov Shack (Unreal Engine 5.1 / OpenXR)
 
 Standalone, client-side OpenXR overlay port of **ME Universal Menu** for
 `com.vankrupt.pavlov` (Pavlov Shack, Unreal Engine 5.1). It is a separate
 arm64 library (`libIIPavlovMenu.so`) with its own spawn-time loader; it does
 not replace, bundle or modify `libIIUniversalMenu.so` or the existing Unity
-injector.
+injector. The in-VR menu is branded **ME (Pavlov)**.
 
 > **Private / offline lobbies only.** Modifying online games can get your
-> account banned. This build is **offline-validated and not yet live-tested
-> in a headset**; treat the first in-headset run as a test and use
-> **Disable All Mods** / **Panic & Close** before leaving a session.
+> account banned. Use **Disable All Mods** / **Panic Disable & Close** before
+> leaving a session.
+
+## What's new in v0.2.0
+
+- **Controllers stay functional in-game.** OpenXR
+  `xrSuggestInteractionProfileBindings` replaces *all* prior suggestions for
+  the same interaction profile, so the overlay now merges its own 15 bindings
+  into the game's suggestion call (game 34 + overlay 15), with a fallback that
+  restores the game's original bindings if the merged call fails. The Frida
+  loader also binds on the game's first suggestion call. Verified working
+  in-game with the overlay loaded.
+- **UE 5.1 FName decoding fixed.** `FNameEntryId` stores the block index in the
+  high 16 bits and `byte offset / 2` in the low 16 bits, and name blocks are
+  128 KB (not 64 KB). This fixed object/class/local-player resolution; live
+  status now reports `UE: ~81k objs, 35 name blocks | mapped=10/10 | tracked=49`.
+- **Curated mod registry: 12 categories / 69 mods.** Jump-based rows were
+  removed (Pavlov has no jump) along with unimplemented toggles, so every
+  listed mod maps to an implemented SDK binding or a marked diagnostic/UI
+  action.
+- **ME (Pavlov) Main tab.** Category 0 is a dashboard with 8 quick cards
+  (Aimbot, Silent Aim, Player ESP, ESP Boxes, God Mode, One Shot Kill,
+  Infinite Ammo, Fly Mode), quick actions (Disable All Mods, Panic, Close,
+  Run Engine Probe), session diagnostics and a controls legend.
+- **New gameplay features:**
+  - **Movement/World (live-validated):** Move Speed, Sprint Speed, Crouch
+    Speed, Fly Mode (trigger rise/sink + hover, gravity suspended), Fly Speed,
+    Slow Walk, Full Air Control, Zero Friction, Ice Skating, High Step Height,
+    Instant Stop, Zero Gravity, Low Gravity, Personal Gravity cycle.
+  - **Lobby (live-validated):** Infinite Cash (`PavlovPlayerState.Cash`),
+    Instant Respawn (`RespawnCountdown` / `ExtraRespawnCountdown`), both
+    restored to captured baselines when disabled.
+  - **Combat/Weapons (pending private match):** VR-safe projectile Aimbot and
+    Silent Aim redirect fired `VRBullet` `ProjectileMovement` velocity toward
+    the nearest enemy head inside the Aimbot FOV cone (no view/controller
+    fighting), One Shot Kill, Damage Multiplier, No Recoil, No Spread, Full
+    Penetration, Infinite Ammo, Infinite Reserve Mags, Instant Reload, Auto
+    Reload, Oversized Magazines (8x with restore), Low Recoil, Laser Accuracy.
+    Bullet discovery is cached and rescanned every 4-6 ticks so aim assist
+    does not tank frame rate; held-gun modifiers capture and restore baselines.
+  - **Player (pending private match):** God Mode, Infinite Health (local
+    `VHealthComponent`), Infinite Armor (`Armour`/`HelmetArmour`).
+  - **Visuals ESP HUD (layer live-validated, markers pending real enemies):**
+    a second OpenXR swapchain and ImGui context submit a head-locked
+    transparent quad at 1.25 m (90-degree horizontal HUD FOV, alpha-blended
+    composition layer) that renders even when the menu is closed. Supports
+    dot/box markers, names, distance, health bars, team colors, tracer lines
+    and a max distance slider (5-300 m). Markers are projected from other
+    players' live `HeadCamera` transforms.
+  - **Field of View** slider on `PlayerCameraManager.DefaultFOV` (live-validated).
+- **Synthetic click control API fixed.** `pv_click_point` now uses a
+  wall-clock hold window (5 s while held, 500 ms release tail) so the harness
+  `/click` endpoint reliably toggles UI controls.
+- **Debug string** now reports ESP pipeline counters
+  (`esp`, `espN`, `espRendered`, `espLayers`, `espMs`) alongside the existing
+  overlay and UE SDK status.
+
+## Live validation status
+
+Validated live in a headset against `com.vankrupt.pavlov` (lobby, spawn-time
+load, Quest 3S / Android 14):
+
+| Area | Status |
+|---|---|
+| Overlay render, menu open/close, Main tab quick cards, Disable All Mods | Verified live |
+| OpenXR controller bindings + game controllers after overlay load | Verified live |
+| UE runtime discovery, FName decode, local PlayerController/Pawn/MovementComponent, FOV baseline | Verified live |
+| Lobby: Infinite Cash (99999, restores 900), Instant Respawn (0, restores 1) | Verified live |
+| Movement: Fly Mode (GravityScale 0, restores 1), Move/Sprint/Crouch speeds, Full Air Control, Zero Friction, Ice Skating, High Step Height, Instant Stop | Verified live with value probes and full restore |
+| Visuals: Field of View slider (DefaultFOV baseline 90) | Verified live |
+| ESP HUD layer pipeline (`esp=1`, `espRendered`/`espLayers` advancing, no errors, menu closed still renders) | Verified live |
+| ESP markers, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields; pending a real private match because the tested lobby only had ghost pawns (no `HealthComponent`, no held guns, only a ~999 m ghost outside the FOV/distance clamp) |
 
 ## Safety model
 
@@ -27,24 +96,26 @@ injector.
   the menu still renders, unbound mods remain tracked no-ops, and the
   diagnostics report what failed. `Engine > Run Engine Probe` retries the
   scan on demand.
-- **Held-drive movement mods.** While active, a bound float is kept at the
-  computed value; when switched off, the captured baseline is restored once
-  and the game regains control. Baselines are recaptured after a respawn,
-  level change or pawn swap.
-- **Own OpenXR input.** The overlay creates its own action set, action spaces
-  and suggested bindings, and wraps the game's OpenXR/Vulkan entry points.
-  It does not depend on the game's action handles; trigger clicks are only
-  suppressed from the game while the ray is over the open panel.
+- **Held-drive mods with baseline restore.** While active, a bound field is
+  kept at the computed value; when switched off the captured baseline is
+  restored once and the game regains control. Baselines are recaptured after
+  a respawn, level change or pawn swap. Only validated reflected fields are
+  written.
+- **Own OpenXR input, merged bindings.** The overlay creates its own action
+  set, action spaces and bindings and intercepts `xrSuggestInteractionProfileBindings`
+  to append its bindings to the game's suggestion instead of replacing them.
+  Trigger input is only suppressed from the game while the ray is over the
+  open panel.
 
 ## Layout
 
 ```
 pavlov-menu/
   native/
-    xr_overlay.cpp   OpenXR interception, own action set/spaces, Vulkan/GLES overlay renderer
-    menu_ui.cpp      Dear ImGui menu (12 categories, 300 mods, themes, paged lists)
-    menu_mods.cpp    Mod/category registry (same baseline layout as ME Universal Menu)
-    ue_sdk.cpp       UE 5.1 runtime scanner, reflection bindings and diagnostics
+    xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + ESP HUD renderers
+    menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 12 categories, themes, paged lists)
+    menu_mods.cpp    Curated mod/category registry (12 categories, 69 mods)
+    ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, diagnostics
   frida/
     pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan function hooks
     pavlov_test.py   Live test/control harness (ADB + Frida + optional local HTTP API)
@@ -114,17 +185,21 @@ In the headset:
 - **Right thumbstick** is forwarded as wheel input while the ray is over the
   panel (and suppressed from the game); switch list pages with the `<` / `>`
   arrows in the category header. Sliders are dragged with the pointer while
-  holding the trigger. (The v4.5 Unity search/keyboard is not part of this
-  port yet.)
+  holding the trigger. (The Unity search/keyboard is not part of this port
+  yet.)
+- **RISK mods** need a second click within 2.5 s to enable (`Settings >
+  Confirm Risky Mods`, on by default); switching them off takes one click.
 
 Diagnostics:
 
-- Home status line: `UE: ...` (library loaded, object/name-block counts,
+- Main tab status line: `UE: ...` (library loaded, object/name-block counts,
   mapped movement bindings, tracked/active mods).
 - **Engine > Run Engine Probe** forces a fresh scan and shows the diagnostic
   report (base/span, writable region size, `GObjects`/`NamePool` state,
   layout variant, local PlayerController/Pawn/MovementComponent summary,
   binding counts, FOV status).
+- `pv_debug` reports overlay state plus `esp`, `espN`, `espRendered`,
+  `espLayers`, `espMs`.
 - Logcat tag: `IIPavlovMenu`.
 
 First live-test checklist:
@@ -132,11 +207,11 @@ First live-test checklist:
 1. Overlay renders in the headset; menu starts closed; **A** toggles it.
 2. Right-hand aim hover and trigger click work; trigger does not fire while
    the ray is over the panel and works normally after closing.
-3. `sdk=UE: ...` status and **Run Engine Probe** populate once in the main
-   menu/lobby; record the reported layout variant and bound fields.
-4. Enable one movement slider/toggle at a time, verify the effect, disable
-   it, and confirm normal game movement is restored.
-5. Test FOV slider, then **Disable All Mods** and **Panic & Close**.
+3. Verify movement in-game with controllers while the overlay is loaded.
+4. Enable one movement/lobby/FOV mod at a time, verify the effect, disable it,
+   and confirm normal values are restored.
+5. In a private match with real players, verify ESP markers and combat/weapon
+   mods, then **Disable All Mods** and **Panic Disable & Close**.
 6. Confirm no crash/logcat errors and restore any device state touched for
    testing.
 
@@ -146,41 +221,46 @@ First live-test checklist:
 `/proc/self/maps` (including anonymous `.bss`/writable mappings), scans
 writable regions for `FUObjectArray` (`GObjects`) and the `FNamePool` block
 table, validates candidate tables, and auto-detects the UE 5.1 `UStruct`
-layout variant (plain or `FStructBaseChain`). It resolves the local
-`PlayerController -> Pawn -> MovementComponent` and looks up reflected fields
-by name across the class hierarchy.
+layout variant (plain or `FStructBaseChain`). `FNameEntryId` is decoded with a
+128 KB block size and 2-byte offset scale. It resolves the local
+`PlayerController -> Pawn -> MovementComponent` and `PlayerCameraManager`,
+plus tracked player pawns, and looks up reflected fields by name across the
+class hierarchy.
 
-Bound at this stage (when the fields validate):
+Bound fields (when present and validated):
 
-- `MaxWalkSpeed` (`Move Speed`), `MaxWalkSpeedCrouched` (`Crouch Speed`),
-  `JumpZVelocity` (`Jump Height`, `High Jump`, `Moon Jump`),
-  `GravityScale` (`Personal Gravity`, `Low Gravity`, `Moon Jump`),
-  `AirControl` (`Full Air Control`), `GroundFriction` (`Zero Friction`,
-  `Ice Skating`), `BrakingFrictionFactor` (`Zero Friction`).
-- `PlayerCameraManager.DefaultFOV` (`Visuals > Field of View`).
+- **Movement:** `MaxWalkSpeed`, `SprintSpeedMultiplier`,
+  `MaxWalkSpeedCrouched`, `GravityScale` (and vertical velocity for Fly
+  Mode), `AirControl`, `GroundFriction`, `BrakingFrictionFactor`,
+  `MaxStepHeight`, `BrakingDecelerationWalking`.
+- **Camera:** `PlayerCameraManager.DefaultFOV`.
+- **PlayerState:** `PavlovPlayerState.Cash`, `RespawnCountdown`,
+  `ExtraRespawnCountdown`.
+- **Pawn/Health:** `VHealthComponent` health/max health, `bDead`,
+  `Armour`, `HelmetArmour`, damage multiplier, `TeamId`/`bInvulnerable`
+  where the pawn class exposes them.
+- **Weapons/projectiles:** `VRGun` (`Recoil`, `DynamicPivotRecoil`,
+  `RecoilMul`, `BulletSpraySpread`, `EvenSpread`, magazine/chamber refs),
+  `VRMagazine` (`MaxBullets` and current rounds), and `VRBullet`
+  (`Damage`, `VehicleDamage`, penetration fields, shooter, impacted flag,
+  root/movement components and `ProjectileMovement.Velocity`).
+- **ESP:** other player pawns with `HeadCamera`/root transforms, health and
+  team fields, projected through the local camera.
 
-All other mods in the 12-category / 300-mod registry stay tracked and remain
-safe no-ops until a binding is implemented; unresolved entries are reported
-as such rather than writing guessed offsets.
+Unresolved mods stay tracked and remain safe no-ops; no guessed offsets are
+written.
 
 ## Offline validation
 
 - Clean arm64-v8a build passes with zero warnings/errors; required exports
   verified with `llvm-nm`.
-- `python tools/check_mods.py`: 12 categories, 300 mods, no duplicate/bad ids,
+- `python tools/check_mods.py`: 12 categories, 69 mods, no duplicate/bad ids,
   no short descriptions.
-- `node --check frida/pavlov_spawn.js` passes; a host mock test covers both
-  binding paths (direct `xrCreateSession` hook first, and
-  `xrGetInstanceProcAddr` first), confirming one `pv_bind` call and wrapped
-  pointer dispatch.
-- Python synthetic UE memory model validates name-pool candidate scoring,
-  `GObjects` scan, plain layout detection, local player resolution, all seven
-  movement field bindings and writes.
-- **Not yet validated against a live Pavlov process.**
+- `node --check frida/pavlov_spawn.js` passes.
 
 ## Release artifacts
 
-For the `pavlov-v0.1.0` pre-release:
+For the `pavlov-v0.2.0` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)

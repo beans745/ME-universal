@@ -21,3 +21,4 @@ __pycache__/
 headset_ip.txt
 *.log
 me-share-http.pid
+pavlov-menu/logs/
