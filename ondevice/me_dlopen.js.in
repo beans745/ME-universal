@@ -3,6 +3,7 @@
   // Do NOT use Module.load() on Unity IL2CPP targets (crashes on the loader thread).
   var LIB_PATH = "@LIB_PATH@";
   var API_LEVEL = @API_LEVEL@;
+  var LIB_VERSION_CODE = @LIB_VERSION_CODE@;
 
   // The embedded 17.32.1 agent reads ro.build.version.sdk through the
   // legacy __system_property_get(), which on Android 14+ returns the placeholder
@@ -120,6 +121,25 @@
     return false;
   }
 
+  function checkLoadedVersion(mod) {
+    // v4.9.6+ exports IIUniversalMenuVersion() so the loader can reject a
+    // stale libIIUniversalMenu.so left in an old user/app data directory.
+    try {
+      var addr = mod.findExportByName("IIUniversalMenuVersion");
+      if (!addr) {
+        return {ok: false, err: "IIUniversalMenuVersion export missing (old library)"};
+      }
+      var fn = new NativeFunction(addr, "int", []);
+      var got = fn();
+      if (got !== LIB_VERSION_CODE) {
+        return {ok: false, err: "library version " + got + " != expected " + LIB_VERSION_CODE};
+      }
+      return {ok: true, version: got};
+    } catch (e) {
+      return {ok: false, err: "" + e};
+    }
+  }
+
   function checkLibraryFile() {
     try {
       var f = new File(LIB_PATH, "rb");
@@ -156,7 +176,14 @@
 
     var already = Process.findModuleByName("libIIUniversalMenu.so");
     if (already) {
-      console.log("ME_DLOPEN_OK already base=" + already.base + " size=" + already.size);
+      var alreadyVer = checkLoadedVersion(already);
+      if (!alreadyVer.ok) {
+        console.log("ME_DLOPEN_ERR already-mapped stale libIIUniversalMenu.so: " + alreadyVer.err +
+                    " (close and reopen the game)");
+        return;
+      }
+      console.log("ME_DLOPEN_OK already base=" + already.base + " size=" + already.size +
+                  " version=" + alreadyVer.version);
       return;
     }
 
@@ -178,13 +205,21 @@
     var dlopenFn = new NativeFunction(dlopenAddr, "pointer", ["pointer", "int"]);
     var pathBuf = Memory.allocUtf8String(LIB_PATH);
     var errors = [];
+    var staleLoaded = false;
 
     function attempt(label, fn) {
       getDlError(); // clear any stale linker error
       var h = fn();
       var m = Process.findModuleByName("libIIUniversalMenu.so");
       if (m) {
+        var ver = checkLoadedVersion(m);
+        if (!ver.ok) {
+          errors.push(label + ": loaded stale libIIUniversalMenu.so (" + ver.err + ")");
+          staleLoaded = true;
+          return false;
+        }
         console.log("ME_DLOPEN_OK base=" + m.base + " size=" + m.size + " via=" + label +
+                    " version=" + ver.version +
                     (h.isNull() ? " (null-handle-mapped)" : ""));
         return true;
       }
@@ -200,8 +235,18 @@
 
     // 1. Normal RTLD_NOW load.
     if (attempt("dlopen-now", function () { return dlopenFn(pathBuf, 2); })) return;
+    if (staleLoaded) {
+      console.log("ME_DLOPEN_ERR stale library loaded: " + errors.join(" | ") +
+                  " [path=" + LIB_PATH + "]");
+      return;
+    }
     // 2. Lazy binding fallback: tolerates a weak/missing symbol on older ROMs.
     if (attempt("dlopen-lazy", function () { return dlopenFn(pathBuf, 1); })) return;
+    if (staleLoaded) {
+      console.log("ME_DLOPEN_ERR stale library loaded: " + errors.join(" | ") +
+                  " [path=" + LIB_PATH + "]");
+      return;
+    }
 
     // 3. Last resort: android_dlopen_ext() with an already-open fd.  This
     // bypasses path resolution / namespace lookup quirks and keeps the exact
@@ -223,6 +268,11 @@
           info.add(28).writeS32(fd);        // library_fd @ 28
           info.add(32).writeS64(0);         // library_fd_offset @ 32
           if (attempt("android_dlopen_ext-fd", function () { return extFn(pathBuf, 2, info); })) return;
+          if (staleLoaded) {
+            console.log("ME_DLOPEN_ERR stale library loaded: " + errors.join(" | ") +
+                        " [path=" + LIB_PATH + "]");
+            return;
+          }
         } else {
           var fdErr = getDlError();
           errors.push("open-fd: open returned " + fd + (fdErr ? " (" + fdErr + ")" : ""));

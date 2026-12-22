@@ -1,16 +1,17 @@
 #!/system/bin/sh
-# ME Universal Menu v4.9.5 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.9.6 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.9.5"
+VERSION="4.9.6"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="d4705d2b563a196c25c25024a63be10a"
+LIB_MD5="0378a8502b39c8642bac7a9b8d3d8388"
+LIB_VERSION_CODE=40906
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14154544
+LIB_SIZE=14154752
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -160,10 +161,78 @@ menu_state() {
   _pid="$1"
   if ! grep -q "libIIUniversalMenu.so" "/proc/$_pid/maps" 2>/dev/null; then
     echo "not-loaded"
-  elif menu_initialized "$_pid"; then
-    echo "loaded"
+  elif mapped_lib_current "$_pid"; then
+    if loaded_marker_ok "$_pid" || menu_initialized "$_pid"; then
+      echo "loaded"
+    else
+      echo "mapped-current"
+    fi
   else
-    echo "mapped-uninitialized"
+    echo "mapped-stale"
+  fi
+}
+
+# libIIUniversalMenu.so mappings in /proc/<pid>/maps.  Replacements use
+# rename(2), so a game that still has an old library mapped keeps a different
+# inode than the file currently on disk.  Compare both inode and md5 through
+# the target process root so namespace mismatches cannot fool verification.
+mapped_lib_inode() {
+  awk 'index($0,"libIIUniversalMenu.so"){print $5; exit}' "/proc/$1/maps" 2>/dev/null
+}
+
+mapped_lib_path() {
+  awk 'index($0,"libIIUniversalMenu.so"){print $6; exit}' "/proc/$1/maps" 2>/dev/null
+}
+
+pid_starttime() {
+  awk '{print $22; exit}' "/proc/$1/stat" 2>/dev/null
+}
+
+mapped_lib_current() {
+  _mcp="$1"
+  _mcpath="$(mapped_lib_path "$_mcp")"
+  _mcinode="$(mapped_lib_inode "$_mcp")"
+  [ -n "$_mcpath" ] && [ -n "$_mcinode" ] || return 1
+  case "$_mcpath" in *" (deleted)") return 1 ;; esac
+  _mcreal="/proc/$_mcp/root$_mcpath"
+  [ -f "$_mcreal" ] || return 1
+  _mcdisk="$(stat -c %i "$_mcreal" 2>/dev/null || true)"
+  [ "$_mcdisk" = "$_mcinode" ] || return 1
+  [ "$(md5sum "$_mcreal" 2>/dev/null | awk '{print $1}')" = "$LIB_MD5" ]
+}
+
+loaded_marker_ok() {
+  _lmp="$1"; _lmmark="$DIR/.loaded.$_lmp"
+  [ -f "$_lmmark" ] || return 1
+  _lmst="$(pid_starttime "$_lmp")"
+  _lminode="$(mapped_lib_inode "$_lmp")"
+  [ -n "$_lmst" ] && [ -n "$_lminode" ] || return 1
+  [ "$(cat "$_lmmark" 2>/dev/null)" = "$VERSION:$LIB_MD5:$_lminode:$_lmst" ]
+}
+
+write_loaded_marker() {
+  _wmp="$1"
+  _wmst="$(pid_starttime "$_wmp")"
+  _wminode="$(mapped_lib_inode "$_wmp")"
+  [ -n "$_wmst" ] && [ -n "$_wminode" ] || return 0
+  printf '%s' "$VERSION:$LIB_MD5:$_wminode:$_wmst" > "$DIR/.loaded.$_wmp" 2>/dev/null || true
+  chmod 600 "$DIR/.loaded.$_wmp" 2>/dev/null || true
+}
+
+menu_label() {
+  _mlp="$1"
+  if ! grep -q "libIIUniversalMenu.so" "/proc/$_mlp/maps" 2>/dev/null; then
+    echo "not loaded"
+    return 0
+  fi
+  if mapped_lib_current "$_mlp"; then
+    if loaded_marker_ok "$_mlp" || menu_initialized "$_mlp"; then
+      echo "MENU LOADED v$VERSION"
+    else
+      echo "MAPPED v$VERSION (not verified)"
+    fi
+  else
+    echo "STALE OLD LIB MAPPED - restart game"
   fi
 }
 
@@ -399,13 +468,16 @@ harden_payload_dir() {
   # Root-only payload directory: other apps/processes cannot list it or read
   # the engine, library, loader scripts or injector logs.
   chown 0:0 "$DIR" 2>/dev/null || true
-  for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt me-device.zip .payload.ok .bundle.md5 .menu.version .anchor_mode .update_check last_inject.log; do
+  for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt me-device.zip .payload.ok .bundle.md5 .menu.version .anchor_mode .update_check .libsweep last_inject.log; do
     [ -e "$DIR/$f" ] && chown 0:0 "$DIR/$f" 2>/dev/null || true
+  done
+  for f in "$DIR"/.loaded.*; do
+    [ -e "$f" ] && chown 0:0 "$f" 2>/dev/null || true
   done
   chmod 700 "$DIR" 2>/dev/null || true
   chmod 700 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
   chmod 600 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" \
-    "$DIR/README.txt" "$DIR/.payload.ok" "$DIR/.bundle.md5" "$DIR/.menu.version" "$DIR/.anchor_mode" "$DIR/.update_check" "$DIR/last_inject.log" 2>/dev/null || true
+    "$DIR/README.txt" "$DIR/.payload.ok" "$DIR/.bundle.md5" "$DIR/.menu.version" "$DIR/.anchor_mode" "$DIR/.update_check" "$DIR/.libsweep" "$DIR/last_inject.log" "$DIR"/.loaded.* 2>/dev/null || true
   chmod 600 "$DIR/me-device.zip" 2>/dev/null || true
 }
 
@@ -456,14 +528,126 @@ auto_update_check() {
   return 0
 }
 
+# Replace every stale libIIUniversalMenu.so on the headset with the verified
+# payload library.  Root spawned from ME-Injector runs inside the app's private
+# mount namespace (where other users/apps' data dirs are hidden); /proc/1/root
+# resolves through init's mount namespace so all /data/user/<n>/<pkg>/files
+# copies are visible and replaced, not a shadow copy on tmpfs.
+sweep_replace_one() {
+  _swf="$1"
+  case "$_swf" in *"/com.jittles.thedayitbegan/"*) return 0 ;; esac
+  case "${_swf##*/}" in *[Tt][Dd][Ii][Bb]*) return 0 ;; esac
+  [ -f "$_swf" ] || return 0
+  if [ "$(stat -c %s "$_swf" 2>/dev/null || true)" = "$LIB_SIZE" ] && \
+     [ "$(md5sum "$_swf" 2>/dev/null | awk '{print $1}')" = "$LIB_MD5" ]; then
+    return 0
+  fi
+  _swdir="$(dirname "$_swf")"
+  _swtmp="$_swdir/.libIIUniversalMenu.so.me"
+  _swuid="$(stat -c %u "$_swf" 2>/dev/null || echo 0)"
+  _swgid="$(stat -c %g "$_swf" 2>/dev/null || echo 0)"
+  _swmode="$(stat -c %a "$_swf" 2>/dev/null || echo 755)"
+  _swctx="$(stat -c %C "$_swdir" 2>/dev/null | tr -d '\r\n' || true)"
+  rm -f "$_swtmp" 2>/dev/null || true
+  cp "$DIR/libIIUniversalMenu.so" "$_swtmp" 2>/dev/null || return 1
+  chown "$_swuid:$_swgid" "$_swtmp" 2>/dev/null || true
+  chmod "$_swmode" "$_swtmp" 2>/dev/null || chmod 755 "$_swtmp" 2>/dev/null || true
+  case "$_swctx" in u:object_r:*) chcon "$_swctx" "$_swtmp" 2>/dev/null || true ;; esac
+  if [ "$(md5sum "$_swtmp" 2>/dev/null | awk '{print $1}')" != "$LIB_MD5" ]; then
+    rm -f "$_swtmp" 2>/dev/null || true
+    return 1
+  fi
+  if ! mv -f "$_swtmp" "$_swf" 2>/dev/null; then
+    rm -f "$_swtmp" 2>/dev/null || true
+    return 1
+  fi
+  chown "$_swuid:$_swgid" "$_swf" 2>/dev/null || true
+  chmod "$_swmode" "$_swf" 2>/dev/null || true
+  case "$_swctx" in u:object_r:*) chcon "$_swctx" "$_swf" 2>/dev/null || true ;; esac
+  sweep_changed=$((sweep_changed + 1))
+  say "Replaced stale library: ${_swf#$_G}"
+  return 0
+}
+
+sweep_stale_libs() {
+  [ -f "$DIR/libIIUniversalMenu.so" ] || return 0
+  [ "$(md5sum "$DIR/libIIUniversalMenu.so" 2>/dev/null | awk '{print $1}')" = "$LIB_MD5" ] || return 0
+  _mark="$DIR/.libsweep"
+  _want="$VERSION:$LIB_MD5"
+  if [ "${ME_FORCE_SWEEP:-0}" != 1 ] && [ "$(cat "$_mark" 2>/dev/null)" = "$_want" ]; then
+    return 0
+  fi
+  _G="/proc/1/root"
+  if [ ! -d "$_G/data/user" ]; then _G=""; fi
+  _slist="$DIR/.sweep.$$"
+  _sseen="$DIR/.sweepseen.$$"
+  : > "$_slist" 2>/dev/null || return 0
+  : > "$_sseen" 2>/dev/null || true
+  if command -v find >/dev/null 2>&1; then
+    # Shallow scan covers every /data/user/<n>/<pkg>/files dir (all users);
+    # the explicit globs below also catch older bundled-payload caches and the
+    # current app cache without walking all 200+ app data trees (which is slow).
+    for _sroot in "$_G/data/user" "$_G/data/local/tmp" "$_G/data/media"; do
+      [ -d "$_sroot" ] || continue
+      _sdepth=4
+      [ "$_sroot" = "$_G/data/media" ] && _sdepth=5
+      find "$_sroot" -maxdepth "$_sdepth" -type f -name 'libIIUniversalMenu*.so' 2>/dev/null >> "$_slist" || true
+    done
+  fi
+  for _sf in \
+    "$_G"/data/user/*/*/files/libIIUniversalMenu*.so \
+    "$_G"/data/user/*/*/cache/libIIUniversalMenu*.so \
+    "$_G"/data/user/*/*/cache/bundled-payload/*/libIIUniversalMenu*.so \
+    "$_G"/data/user/*/*/code_cache/libIIUniversalMenu*.so \
+    "$_G"/data/user/*/*/no_backup/libIIUniversalMenu*.so \
+    "$_G"/data/data/*/files/libIIUniversalMenu*.so \
+    "$_G"/data/data/*/cache/libIIUniversalMenu*.so \
+    "$_G"/data/data/*/cache/bundled-payload/*/libIIUniversalMenu*.so \
+    "$_G"/data/local/tmp/libIIUniversalMenu*.so \
+    "$_G"/data/local/tmp/*/libIIUniversalMenu*.so \
+    "$_G"/data/local/tmp/*/*/libIIUniversalMenu*.so \
+    "$_G"/data/media/*/Download/libIIUniversalMenu*.so; do
+    [ -f "$_sf" ] && printf '%s\n' "$_sf" >> "$_slist"
+  done
+  sweep_changed=0
+  _sfailed=0
+  while IFS= read -r _sf; do
+    [ -n "$_sf" ] || continue
+    case "$_sf" in *"/com.jittles.thedayitbegan/"*) continue ;; esac
+    case "${_sf##*/}" in *[Tt][Dd][Ii][Bb]*) continue ;; esac
+    if grep -qxF "$_sf" "$_sseen" 2>/dev/null; then continue; fi
+    printf '%s\n' "$_sf" >> "$_sseen" 2>/dev/null || true
+    case "$_sf" in "$DIR/libIIUniversalMenu.so"|"$_G$DIR/libIIUniversalMenu.so") continue ;; esac
+    if ! sweep_replace_one "$_sf"; then
+      _sfailed=$((_sfailed + 1))
+      warn "Could not replace stale library: ${_sf#$_G}"
+    fi
+  done < "$_slist"
+  rm -f "$_slist" "$_sseen" 2>/dev/null || true
+  if [ "$sweep_changed" -gt 0 ]; then
+    say "Stale library sweep: replaced $sweep_changed old libIIUniversalMenu.so file(s) with v$VERSION."
+  fi
+  if [ "$_sfailed" = 0 ]; then
+    printf '%s' "$_want" > "$_mark" 2>/dev/null || true
+    chmod 600 "$_mark" 2>/dev/null || true
+  fi
+  [ "$_sfailed" = 0 ]
+}
+
+payload_ready() {
+  harden_payload_dir
+  sweep_stale_libs || true
+  return 0
+}
+
 ensure_payload() {
   auto_update_check
   if payload_verified; then
-    harden_payload_dir
+    payload_ready
     return 0
   fi
   if payload_present && verify_payload_deep; then
-    harden_payload_dir
+    payload_ready
     return 0
   fi
 
@@ -473,7 +657,7 @@ ensure_payload() {
     reload_updated_script || true
   fi
   if verify_payload_deep; then
-    harden_payload_dir
+    payload_ready
     return 0
   fi
 
@@ -483,7 +667,7 @@ ensure_payload() {
     reload_updated_script || true
   fi
   if verify_payload_deep; then
-    harden_payload_dir
+    payload_ready
     return 0
   fi
   die "payload missing or corrupt in $DIR (need frida-inject, libIIUniversalMenu.so, me_dlopen.js.in, me_onload.js.in). Check the Quest's internet connection and re-run the bootstrap command."
@@ -497,6 +681,7 @@ refresh_payload() {
     fi
     if verify_payload_deep; then
       harden_payload_dir
+      ME_FORCE_SWEEP=1 sweep_stale_libs || true
       say "Payload refreshed."
       return 0
     fi
@@ -657,24 +842,19 @@ prepare_stealth_bin() {
 # Kill orphaned injector sessions left behind by an earlier app update/reinstall.
 # An old interactive `sh .../me.sh` can otherwise stay alive and deploy a stale
 # in-memory copy of the payload while a new APK is being installed.
+# Uses one ps+awk pass: looping /proc/* with tr/sed forks thousands of
+# processes on a Quest (726 processes) and delayed every injector start ~30s.
 kill_stale_injectors() {
-  _self_pid="$$"
-  for _p in /proc/[0-9]*; do
-    _q="${_p#/proc/}"
-    [ "$_q" = "$_self_pid" ] && continue
-    [ -r "$_p/cmdline" ] || continue
-    _a0="$(tr '\0' '\n' < "$_p/cmdline" 2>/dev/null | sed -n '1p')"
-    _a1="$(tr '\0' '\n' < "$_p/cmdline" 2>/dev/null | sed -n '2p')"
-    case "$_a0" in
-      sh|*/sh|dash|*/dash|bash|*/bash) ;;
-      *) continue ;;
-    esac
-    case "$_a1" in
-      "$DIR/me.sh"|/data/local/tmp/me/me.sh)
-        if kill -9 "$_q" 2>/dev/null; then
-          say "Stopped stale injector session (pid $_q)."
-        fi ;;
-    esac
+  _stale="$(ps -A -o PID,ARGS 2>/dev/null | awk -v self="$$" -v a="$DIR/me.sh" -v b="/data/local/tmp/me/me.sh" '
+    $1 ~ /^[0-9]+$/ && $1 != self {
+      base = $2; sub(/^.*\//, "", base);
+      if ((base == "sh" || base == "dash" || base == "bash") && ($3 == a || $3 == b)) print $1;
+      else if ((base == "sh" || base == "dash" || base == "bash") && $3 == "-c" && index($0, "D=/data/local/tmp/me; S=") > 0) print $1;
+    }')"
+  for _q in $_stale; do
+    if kill -9 "$_q" 2>/dev/null; then
+      say "Stopped stale injector session (pid $_q)."
+    fi
   done
   return 0
 }
@@ -713,19 +893,38 @@ inject_proc() {
     warn "32-bit / armeabi-v7a games are not supported by this arm64-only library."
     return 1
   fi
+
+  ensure_payload || return 1
+  # Root spawned by ME-Injector can run in the app's private mount namespace
+  # where other users' /data/user/<n> directories do not exist.  Replace every
+  # stale libIIUniversalMenu.so through init's namespace (/proc/1/root) first.
+  # .libsweep is version+md5 keyed so this is a one-time cost per app/menu
+  # update; normal injects have all files current and skip the scan.
+  sweep_stale_libs || true
+
   if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
-    if menu_initialized "$pid"; then
-      say "ME Universal Menu is already loaded in $(label_for_pkg "$pkg") (pid $pid)."
-      say "Close and reopen the game if you want to reload it."
-      return 0
+    if mapped_lib_current "$pid"; then
+      if loaded_marker_ok "$pid" || menu_initialized "$pid"; then
+        write_loaded_marker "$pid" 2>/dev/null || true
+        say "ME Universal Menu v$VERSION is already loaded in $(label_for_pkg "$pkg") (pid $pid)."
+        say "Close and reopen the game if you want to reload it."
+        return 0
+      fi
+      warn "libIIUniversalMenu.so (v$VERSION) is mapped in $(label_for_pkg "$pkg") (pid $pid),"
+      warn "but the menu has not been verified as initialized."
+      warn "Close and reopen the game, then inject again."
+      return 1
     fi
-    warn "libIIUniversalMenu.so is mapped in $(label_for_pkg "$pkg") (pid $pid),"
-    warn "but the menu never logged 'initialized:'. This injection failed."
-    warn "Close and reopen the game, then inject again."
+    _oldinode="$(mapped_lib_inode "$pid")"
+    _oldpath="$(mapped_lib_path "$pid")"
+    warn "An old/stale libIIUniversalMenu.so is still mapped in $(label_for_pkg "$pkg") (pid $pid)."
+    warn "  mapped inode: ${_oldinode:-unknown}"
+    warn "  mapped path : ${_oldpath:-unknown}"
+    warn "The on-disk library has been updated to v$VERSION, but a running game keeps"
+    warn "the old library in memory. Close and reopen the game completely, then inject again."
     return 1
   fi
 
-  ensure_payload || return 1
   kill_stale_injectors
   SRC="$DIR/libIIUniversalMenu.so"
   SRC_MD5="$(md5sum "$SRC" 2>/dev/null | awk '{print $1}')"
@@ -740,46 +939,81 @@ inject_proc() {
   fi
   prepare_stealth_bin || { warn "could not prepare the stealth injector binary in $STEALTH_DIR"; return 1; }
 
-  FILES="/data/user/$user/$pkg/files"
-  APP_DATA="/data/user/$user/$pkg"
-  mkdir -p "$FILES" 2>/dev/null || { warn "could not create $FILES"; return 1; }
+  # Deploy through the target process's own root (/proc/<pid>/root).  The
+  # injector shell may be trapped in a private app mount namespace where
+  # /data/user/10 is a shadow directory; writing there is invisible to the
+  # game, which then dlopen()s the old real file and still reports success.
+  TROOT="/proc/$pid/root"
+  [ -d "$TROOT" ] || { warn "cannot access target process root $TROOT"; return 1; }
+  if [ -d "$TROOT/data/user/$user/$pkg" ]; then
+    APP_DATA="/data/user/$user/$pkg"
+  elif [ -d "$TROOT/data/data/$pkg" ]; then
+    APP_DATA="/data/data/$pkg"
+  elif [ -d "$TROOT/data/user/$user" ]; then
+    APP_DATA="/data/user/$user/$pkg"
+  elif [ -d "$TROOT/data/data" ]; then
+    APP_DATA="/data/data/$pkg"
+  else
+    warn "cannot resolve the app data dir for $pkg (user $user) in the target namespace"
+    return 1
+  fi
+  FILES="$APP_DATA/files"
+  RAPP="$TROOT$APP_DATA"
+  RFILES="$TROOT$FILES"
+  RFILES_EXISTED=0
+  [ -d "$RFILES" ] && RFILES_EXISTED=1
+  mkdir -p "$RFILES" 2>/dev/null || { warn "could not create $FILES (via $RFILES)"; return 1; }
   # Prefer the real SELinux label of the existing app data dir (it carries the
-  # per-app categories).  A freshly root-created files/ dir can have a generic
-  # label; using it for chcon would leave the library unreadable to the app.
-  CTX="$(stat -c %C "$APP_DATA" 2>/dev/null | tr -d '\r\n' || true)"
+  # per-app categories).  Use paths through /proc/<pid>/root so the label and
+  # write target come from the game's namespace, not the app's shadow view.
+  CTX="$(stat -c %C "$RAPP" 2>/dev/null | tr -d '\r\n' || true)"
   case "$CTX" in
     u:object_r:app_data_file:*) ;;
-    *) CTX="$(stat -c %C "$FILES" 2>/dev/null | tr -d '\r\n' || true)" ;;
+    *) CTX="$(stat -c %C "$RFILES" 2>/dev/null | tr -d '\r\n' || true)" ;;
   esac
   case "$CTX" in
     u:object_r:*) ;;
     *) CTX="u:object_r:app_data_file:s0:c$(( (uid % 100000) % 10000 )),c256,c$((512 + user)),c768" ;;
   esac
+  if [ "$RFILES_EXISTED" = 0 ]; then
+    chown "$uid:$uid" "$RFILES" 2>/dev/null || true
+    chmod 771 "$RFILES" 2>/dev/null || true
+    chcon "$CTX" "$RFILES" 2>/dev/null || true
+  fi
 
   SRC="$DIR/libIIUniversalMenu.so"
   DST="$FILES/libIIUniversalMenu.so"
-  TMP="$FILES/.libIIUniversalMenu.so.me"
-  rm -f "$TMP" 2>/dev/null || true
-  cp "$SRC" "$TMP" 2>/dev/null || { warn "could not copy library into $FILES"; return 1; }
-  chown "$uid:$uid" "$TMP" 2>/dev/null || true
-  chmod 755 "$TMP" 2>/dev/null || true
-  chcon "$CTX" "$TMP" 2>/dev/null || true
+  RDST="$TROOT$DST"
+  RTMP="$RFILES/.libIIUniversalMenu.so.me"
+  OLD_MD5="$(md5sum "$RDST" 2>/dev/null | awk '{print $1}' || true)"
+  rm -f "$RTMP" 2>/dev/null || true
+  cp "$SRC" "$RTMP" 2>/dev/null || { warn "could not copy library into $FILES via target namespace"; return 1; }
+  chown "$uid:$uid" "$RTMP" 2>/dev/null || true
+  chmod 755 "$RTMP" 2>/dev/null || true
+  chcon "$CTX" "$RTMP" 2>/dev/null || true
 
-  TMP_MD5="$(md5sum "$TMP" 2>/dev/null | awk '{print $1}')"
+  TMP_MD5="$(md5sum "$RTMP" 2>/dev/null | awk '{print $1}')"
   if [ -z "$SRC_MD5" ] || [ "$SRC_MD5" != "$TMP_MD5" ]; then
-    rm -f "$TMP" 2>/dev/null || true
-    warn "library checksum mismatch after copy"
+    rm -f "$RTMP" 2>/dev/null || true
+    warn "library checksum mismatch after copy (via target namespace)"
     return 1
   fi
-  mv -f "$TMP" "$DST" 2>/dev/null || { warn "could not move library into place"; return 1; }
-  chown "$uid:$uid" "$FILES" "$DST" 2>/dev/null || true
-  chmod 771 "$FILES" 2>/dev/null || true
-  chmod 755 "$DST" 2>/dev/null || true
-  chcon "$CTX" "$FILES" "$DST" 2>/dev/null || true
-  DST_MD5="$(md5sum "$DST" 2>/dev/null | awk '{print $1}')"
+  mv -f "$RTMP" "$RDST" 2>/dev/null || { rm -f "$RTMP" 2>/dev/null || true; warn "could not move library into place via target namespace"; return 1; }
+  chown "$uid:$uid" "$RDST" 2>/dev/null || true
+  chmod 755 "$RDST" 2>/dev/null || true
+  chcon "$CTX" "$RDST" 2>/dev/null || true
+  DST_MD5="$(md5sum "$RDST" 2>/dev/null | awk '{print $1}')"
   if [ -z "$DST_MD5" ] || [ "$DST_MD5" != "$LIB_MD5" ]; then
     warn "deployed library checksum mismatch (got ${DST_MD5:-missing}, need $LIB_MD5 for v$VERSION)"
     return 1
+  fi
+  DEPLOYED_INODE="$(stat -c %i "$RDST" 2>/dev/null || true)"
+  if [ -z "$DEPLOYED_INODE" ]; then
+    warn "could not stat the deployed library in the target namespace"
+    return 1
+  fi
+  if [ -n "$OLD_MD5" ] && [ "$OLD_MD5" != "$LIB_MD5" ]; then
+    say "Replaced old library in $(label_for_pkg "$pkg") files dir (old md5 $OLD_MD5)"
   fi
 
   API_LEVEL="$(getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n')"
@@ -798,8 +1032,13 @@ inject_proc() {
   OL_JS="$STEALTH_DIR/$OL_NAME"
   DL_LOG="$STEALTH_DIR/.cache_dl.$$.log"
   OL_LOG="$STEALTH_DIR/.cache_ol.$$.log"
-  sed -e "s|@LIB_PATH@|$DST|g" -e "s|@API_LEVEL@|$API_LEVEL|g" "$DIR/me_dlopen.js.in" > "$DL_JS" 2>/dev/null || { warn "could not create dlopen loader script"; return 1; }
-  sed -e "s|@API_LEVEL@|$API_LEVEL|g" -e "s|@ANCHOR_MODE@|$ANCHOR_MODE|g" "$DIR/me_onload.js.in" > "$OL_JS" 2>/dev/null || { warn "could not create onload loader script"; rm -f "$DL_JS" 2>/dev/null || true; return 1; }
+  sed -e "s|@LIB_PATH@|$DST|g" -e "s|@API_LEVEL@|$API_LEVEL|g" -e "s|@LIB_VERSION_CODE@|$LIB_VERSION_CODE|g" "$DIR/me_dlopen.js.in" > "$DL_JS" 2>/dev/null || { warn "could not create dlopen loader script"; return 1; }
+  sed -e "s|@API_LEVEL@|$API_LEVEL|g" -e "s|@ANCHOR_MODE@|$ANCHOR_MODE|g" -e "s|@LIB_VERSION_CODE@|$LIB_VERSION_CODE|g" "$DIR/me_onload.js.in" > "$OL_JS" 2>/dev/null || { warn "could not create onload loader script"; rm -f "$DL_JS" 2>/dev/null || true; return 1; }
+  if grep -q "@LIB_VERSION_CODE@" "$DL_JS" "$OL_JS" 2>/dev/null; then
+    rm -f "$DL_JS" "$OL_JS" 2>/dev/null || true
+    warn "loader script version placeholder was not substituted"
+    return 1
+  fi
   chmod 600 "$DL_JS" "$OL_JS" 2>/dev/null || true
   STAGE_FILES="$DL_JS $OL_JS $DL_LOG $OL_LOG"
 
@@ -832,6 +1071,9 @@ inject_proc() {
     cat "$DL_LOG" 2>/dev/null >&2
     if grep -q "32-bit" "$DL_LOG" 2>/dev/null; then
       warn "This game is 32-bit; only 64-bit arm64-v8a Unity IL2CPP games are supported."
+    elif grep -q "stale" "$DL_LOG" 2>/dev/null; then
+      warn "The loader rejected a stale/old libIIUniversalMenu.so (expected v$VERSION, build $LIB_VERSION_CODE)."
+      warn "Close and reopen the game completely, then inject again."
     elif grep -q "dlopen returned NULL" "$DL_LOG" 2>/dev/null; then
       warn "The linker error after 'dlopen returned NULL:' above is the exact reason (missing/corrupt file, permissions, namespace or symbol error)."
       warn "Try restarting the game and injecting again; if it persists run 'sh $SELF logs'."
@@ -843,6 +1085,13 @@ inject_proc() {
   sleep 1
   if ! kill -0 "$pid" 2>/dev/null || ! grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
     warn "Target process died or library was unmapped after dlopen."
+    cleanup_stage_files
+    return 1
+  fi
+  MAP_INODES="$(awk 'index($0,"libIIUniversalMenu.so"){print $5}' "/proc/$pid/maps" 2>/dev/null | sort -u | tr '\n' ' ')"
+  if [ "$MAP_INODES" != "$DEPLOYED_INODE " ]; then
+    warn "A stale libIIUniversalMenu.so was loaded (mapped inodes: ${MAP_INODES:-none}; expected $DEPLOYED_INODE for v$VERSION)."
+    warn "Close and reopen the game completely, then inject again."
     cleanup_stage_files
     return 1
   fi
@@ -870,37 +1119,42 @@ inject_proc() {
   if [ "$S2_OK" != "1" ]; then
     warn "JNI_OnLoad stage failed."
     cat "$LOG" 2>/dev/null >&2
+    if grep -q "stale" "$LOG" 2>/dev/null; then
+      warn "The loader rejected a stale/old libIIUniversalMenu.so (expected v$VERSION, build $LIB_VERSION_CODE)."
+      warn "Close and reopen the game completely, then inject again."
+    fi
     return 1
   fi
-  if grep -q "ME_INIT" "$OL_LOG" 2>/dev/null && ! grep -q "ME_INIT 1" "$OL_LOG" 2>/dev/null; then
+  if ! grep -q "ME_LIB_VERSION $LIB_VERSION_CODE" "$LOG" 2>/dev/null; then
+    warn "JNI_OnLoad stage did not report library version $LIB_VERSION_CODE (stale library loaded)."
+    cat "$LOG" 2>/dev/null >&2
+    return 1
+  fi
+  if ! grep -q "ME_INIT 1" "$LOG" 2>/dev/null; then
     warn "JNI_OnLoad returned success, but IIUniversalIsInitialized() did not report ready."
     warn "The library is mapped but the menu did not start. Close and reopen the game."
     return 1
   fi
-  # JNI_OnLoad returns JNI_ERR on init failure, but only claim success once the
-  # menu itself has logged its startup marker for this PID.
-  READY=0
+  # ME_LIB_VERSION + ME_INIT 1 + mapped inode prove the menu initialized even
+  # when logd rotates or drops the UniversalMenu 'initialized:' logcat line.
   j=0
-  while [ "$j" -lt 40 ]; do
-    if menu_initialized "$pid" "$((OL_START - 2))"; then READY=1; break; fi
+  while [ "$j" -lt 15 ]; do
+    if menu_initialized "$pid" "$((OL_START - 2))"; then break; fi
     if ! kill -0 "$pid" 2>/dev/null; then break; fi
     nap
     j=$((j + 1))
   done
-  if [ "$READY" != "1" ]; then
-    if kill -0 "$pid" 2>/dev/null; then
-      warn "JNI_OnLoad returned success, but no UniversalMenu 'initialized:' marker"
-      warn "was logged for pid $pid. The library is mapped but the menu did not start."
-      warn "Close and reopen the game before trying again."
-    else
-      warn "Game process exited after JNI_OnLoad. Check logs: sh $SELF logs"
-    fi
-    return 1
-  fi
   # Match the desktop injector's post-JNI_OnLoad stability check.
   sleep 4
   if kill -0 "$pid" 2>/dev/null; then
-    say "Injected ME Universal Menu into $(label_for_pkg "$pkg") (pid $pid)."
+    MAP_INODES="$(awk 'index($0,"libIIUniversalMenu.so"){print $5}' "/proc/$pid/maps" 2>/dev/null | sort -u | tr '\n' ' ')"
+    if [ "$MAP_INODES" != "$DEPLOYED_INODE " ]; then
+      warn "The mapped libIIUniversalMenu.so changed during verification (inodes: ${MAP_INODES:-none}; expected $DEPLOYED_INODE)."
+      warn "Close and reopen the game, then inject again."
+      return 1
+    fi
+    write_loaded_marker "$pid" 2>/dev/null || true
+    say "Injected ME Universal Menu v$VERSION into $(label_for_pkg "$pkg") (pid $pid, user $user)."
     say "Go back to the game and press Y on the left controller to open the menu."
     return 0
   fi
@@ -1026,14 +1280,7 @@ show_status() {
   if [ -n "$UP_LIST" ]; then
     printf '%s\n' "$UP_LIST" | while IFS='|' read -r pid pkg uid user; do
       [ -n "${pkg:-}" ] || continue
-      loaded="not loaded"
-      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
-        if menu_initialized "$pid"; then
-          loaded="MENU LOADED"
-        else
-          loaded="MAPPED (NOT INIT)"
-        fi
-      fi
+      loaded="$(menu_label "$pid")"
       if [ "$pkg" = "com.jittles.thedayitbegan" ]; then loaded="blocked";
       elif [ "$loaded" = "not loaded" ] && ! pid_is_arm64 "$pid" 2>/dev/null; then loaded="32-bit unsupported"; fi
       printf '    %-24s %-42s pid %-7s user %s  [%s]\n' "$(label_for_pkg "$pkg")" "$pkg" "$pid" "$user" "$loaded"
@@ -1076,8 +1323,9 @@ print_menu() {
 $line
 EOF
       tag="running  pid $pid  user $user"
-      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
-        tag="$tag  [MENU LOADED]"
+      _mlabel="$(menu_label "$pid")"
+      if [ "$_mlabel" != "not loaded" ]; then
+        tag="$tag  [$_mlabel]"
       elif ! pid_is_arm64 "$pid" 2>/dev/null; then
         tag="$tag  [32-bit unsupported]"
       fi
@@ -1098,7 +1346,8 @@ EOF
       extra=$((extra + 1))
       idx=$((5 + extra))
       tag="running  pid $pid  user $user"
-      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then tag="$tag  [MENU LOADED]";
+      _mlabel="$(menu_label "$pid")"
+      if [ "$_mlabel" != "not loaded" ]; then tag="$tag  [$_mlabel]";
       elif ! pid_is_arm64 "$pid" 2>/dev/null; then tag="$tag  [32-bit unsupported]"; fi
       printf '  %2d  %-20s %-42s %s\n' "$idx" "$(label_for_pkg "$pkg")" "$pkg" "$tag"
     done <<EOF

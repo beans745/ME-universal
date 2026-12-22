@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.9.5** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.9.6** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,10 +46,10 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v4.9.5 payload in its own app
+3. The app extracts and verifies the bundled v4.9.6 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
-   when the bundle changes, ~40 MB) and opens the interactive injector menu in
-   the output panel.
+   when the bundle changes, ~40 MB), runs the one-time stale-library sweep and
+   opens the interactive injector menu in the output panel.
 4. Open your Unity game first, then inject:
    - **a Auto-inject**: inject the foreground game, or the only running
      Unity game.
@@ -96,6 +96,39 @@ Payload update reliability (v4.9.0+):
   loaders atomically, and reloads the current command automatically.
   `ME_AUTO_UPDATE=0` disables it, `ME_UPDATE_INTERVAL=<seconds>` changes the
   interval, and `u Update payload` / `sh me.sh refresh` forces it now.
+- Global stale-library sweep (v4.9.6): before injecting (and whenever it
+  prepares the payload at startup/refresh), `me.sh` walks all users' app data
+  through init's mount namespace (`/proc/1/root`) plus `/data/data`,
+  `/data/local/tmp` and `/data/media`, and atomically replaces every stale
+  `libIIUniversalMenu*.so` copy with the verified v4.9.6 library. Owner,
+  group, mode and the directory's SELinux label are preserved, each
+  replacement is MD5-verified, and TDiB paths plus `*tdib*` backups are
+  always skipped. A version+hash-keyed `.libsweep` marker makes this a
+  one-time cost per menu update; a running game keeps its old mapped inode
+  and is rejected instead of being falsely reported as loaded.
+- Multi-user deploy and mapped-inode verification (v4.9.6): the library is
+  written through the target game's own root
+  (`/proc/<pid>/root/data/user/<user>/<package>/files`), so a root shell
+  spawned inside the injector app's private mount namespace can no longer
+  write a shadow `/data/user/<n>` file the game never sees. The deployed MD5
+  must match `LIB_MD5`, and the inode(s) mapped in `/proc/<pid>/maps` must
+  equal the deployed inode after dlopen and after the stability wait.
+- Library version guard (v4.9.6): `libIIUniversalMenu.so` exports
+  `IIUniversalMenuVersion()` returning `40906`. Stage 1 checks it after every
+  dlopen attempt (and rejects an already-mapped older library) and logs
+  `ME_DLOPEN_OK ... version=40906`; stage 2 checks it before `JNI_OnLoad` and
+  logs `ME_LIB_VERSION 40906` (stale libraries log `ME_ONLOAD_ERR stale ...`
+  and never report success). `me.sh` requires `ME_LIB_VERSION 40906` plus
+  `ME_INIT 1`, re-checks the mapped inode, and stores a `.loaded.<pid>`
+  marker (version:md5:inode:starttime) so status survives logcat rotation.
+- Fast startup fix (v4.9.6): stale-session cleanup now uses one
+  `ps -A -o PID,ARGS | awk` pass instead of looping `/proc/[0-9]*` with
+  `tr`/`sed` per process. The old loop forked thousands of processes on the
+  Quest, adding tens of seconds to minutes to every app START and sometimes
+  hanging forever on a racing `/proc/<pid>/cmdline` read. The app also reuses
+  its verified cache marker (`.verified`) and size checks on later opens
+  instead of re-hashing ~100 MB every time; full MD5s are still verified on
+  extraction/install/refresh and the library MD5 before every injection.
 
 `dlopen` reliability and diagnostics (v4.9.5):
 
@@ -187,6 +220,44 @@ verified, versionCode 495 / versionName 4.9.5, embedded
 alignment, `v4.9.5` strings present, `v4.9.4` absent, exports `JNI_OnLoad`,
 `IIUniversalStart`, `IIUniversalSetAnchorMode`, `IIUniversalIsInitialized`).
 
+v4.9.6 keeps the v4.9.5 menu behaviour (left-Y toggle, handheld fingertip
+touch ball and click stabilisation, search, stealth injection, galaxy
+branding) and fixes stale library loading plus injector startup:
+
+- `me.sh` now replaces every stale `libIIUniversalMenu*.so` copy across all
+  users/apps through `/proc/1/root` (preserving owner/mode/SELinux label and
+  skipping TDiB), deploys through the target's `/proc/<pid>/root`, verifies
+  the deployed MD5 and mapped inode, and enforces `IIUniversalMenuVersion()`
+  == 40906 in both loader stages (`ME_LIB_VERSION 40906` + `ME_INIT 1`).
+- Startup no longer scans `/proc/[0-9]*` with `tr`/`sed` per process; a
+  single `ps | awk` pass replaces it, and the one-time sweep is cached by
+  `.libsweep` while the app cache uses a `.verified` marker.
+- Verified on the Quest 3S (Android 14, SukiSU/KernelSU):
+  - End-to-end injection from the injector app's private mount namespace
+    (via `nsenter -t <app pid> -m`) into a running Unity IL2CPP app
+    (`com.villaredux.stripes`, pid 27783, user 10) completed in ~13 s and
+    deployed via `/proc/27783/root/.../files/libIIUniversalMenu.so`
+    (inode 6381838, md5 `0378a8502b39c8642bac7a9b8d3d8388`); log showed
+    `ME_DLOPEN_OK ... version=40906`, `ME_LIB_VERSION 40906`,
+    `ME_ANCHOR req=3 ret=3 state=ok`, `ME_INIT 1`, `ME_ONLOAD_OK ... init=1`;
+    `me.sh status` reported `[MENU LOADED v4.9.6]` in ~1 s and a second
+    inject reported already loaded in ~1 s (previously status/version calls
+    took 24-33 s and could hang).
+  - App START on the Quest installed the v4.9.6 payload from the APK bundle
+    (bundle md5 `8ad985e416a88d2ca681daa7024e49f8`), wrote markers
+    `4.9.6` / `4.9.6:0378...:1fac...` / `.libsweep 4.9.6:0378...`, and the
+    sweep replaced every old copy in user 0/user 10 app files, caches,
+    bundled-payload caches and 19 old `/data/local/tmp` variants with the
+    v4.9.6 library; TDiB's library and `libIIUniversalMenu_tdib.so` were left
+    untouched.
+  - APK rebuilt and re-signed (v3 signature verified, versionCode 496 /
+    versionName 4.9.6, embedded `assets/me-device.zip` md5
+    `8ad985e416a88d2ca681daa7024e49f8` matching local and `LIB_MD5`), installed
+    on both user 0 and user 10; library rebuilt and stripped (ELF64 AArch64,
+    16 KB segment alignment, `v4.9.6` strings present, `v4.9.5` absent,
+    exports `JNI_OnLoad`, `IIUniversalStart`, `IIUniversalSetAnchorMode`,
+    `IIUniversalIsInitialized`, `IIUniversalMenuVersion` returning 40906).
+
 After each action the app automatically sends the menu's
 `Press Enter to return to the menu` keypress and brings back the main menu.
 Closing the app / pressing **0 Exit** ends the root session and stops the
@@ -208,10 +279,11 @@ Verified on Quest 3S (Android 14, SukiSU / KernelSU):
   `Work-0`, `codec`, `JobWorker`, helper process is `media.codec`, and all
   agent mappings/threads disappear after the injector is stopped.
 
-**Not yet live-tested through the APK:** the actual two-stage `dlopen` ->
-fresh-attach `JNI_OnLoad` injection into a running game. The app runs the
-same `me.sh` two-stage flow as the on-device bundle; if an injection fails,
-use **l Logs** / `sh /data/local/tmp/me/me.sh logs`.
+v4.9.6 additionally verified the full two-stage `dlopen` -> fresh-attach
+`JNI_OnLoad` injection into a running Unity IL2CPP app from the app's own
+private mount namespace with the same bundled `me.sh` (see the v4.9.6 notes
+above). If an injection still fails on a specific game, use **l Logs** /
+`sh /data/local/tmp/me/me.sh logs` to see the exact loader message.
 
 ## Rebuild
 

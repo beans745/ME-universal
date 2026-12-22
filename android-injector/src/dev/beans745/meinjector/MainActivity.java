@@ -45,7 +45,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * ME Universal Menu v4.9.5 - on-device root wrapper.
+ * ME Universal Menu v4.9.6 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled
@@ -638,6 +638,11 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private static String payloadVerifiedMarker() {
+        return BuildConfig.BUNDLE_MD5 + ":" + BuildConfig.LIB_SIZE + ":" + BuildConfig.FRIDA_SIZE
+                + ":" + BuildConfig.LIB_MD5 + ":" + BuildConfig.FRIDA_MD5;
+    }
+
     private boolean verifyPreparedDir(File dir) {
         if (dir == null || !dir.isDirectory()) {
             return false;
@@ -655,11 +660,24 @@ public class MainActivity extends Activity {
             if (!lib.isFile() || !frida.isFile()) {
                 return false;
             }
-            if (!BuildConfig.LIB_MD5.equalsIgnoreCase(md5Hex(lib))) {
+            if (lib.length() != BuildConfig.LIB_SIZE || frida.length() != BuildConfig.FRIDA_SIZE) {
                 return false;
             }
-            if (!BuildConfig.FRIDA_MD5.equalsIgnoreCase(md5Hex(frida))) {
-                return false;
+            boolean fastVerified = false;
+            File vmark = new File(dir, ".verified");
+            if (vmark.isFile() && vmark.length() <= 512) {
+                String vm = readSmallText(vmark, 512);
+                if (vm != null && vm.trim().equals(payloadVerifiedMarker())) {
+                    fastVerified = true;
+                }
+            }
+            if (!fastVerified) {
+                if (!BuildConfig.LIB_MD5.equalsIgnoreCase(md5Hex(lib))) {
+                    return false;
+                }
+                if (!BuildConfig.FRIDA_MD5.equalsIgnoreCase(md5Hex(frida))) {
+                    return false;
+                }
             }
             for (String name : new String[]{"me_dlopen.js.in", "me_onload.js.in"}) {
                 File f = new File(dir, name);
@@ -769,6 +787,9 @@ public class MainActivity extends Activity {
                 deleteRecursively(tmp);
                 return null;
             }
+            try (OutputStream vm = new FileOutputStream(new File(tmp, ".verified"))) {
+                vm.write(payloadVerifiedMarker().getBytes(StandardCharsets.UTF_8));
+            }
             deleteRecursively(target);
             if (!tmp.renameTo(target)) {
                 payloadPrepError = "could not finalize extracted payload";
@@ -796,6 +817,8 @@ public class MainActivity extends Activity {
         String libMd5 = BuildConfig.LIB_MD5;
         String fridaMd5 = BuildConfig.FRIDA_MD5;
         String menuVersion = BuildConfig.MENU_VERSION;
+        long libSize = BuildConfig.LIB_SIZE;
+        long fridaSize = BuildConfig.FRIDA_SIZE;
         String anchorMode = handheldMenuOn ? "3" : "0";
         String url = shellSingleQuote(BuildConfig.BUNDLE_URL);
 
@@ -807,6 +830,8 @@ public class MainActivity extends Activity {
                 + "L=" + libMd5 + "; "
                 + "F=" + fridaMd5 + "; "
                 + "V=" + menuVersion + "; "
+                + "LS=" + libSize + "; "
+                + "FS=" + fridaSize + "; "
                 + "A=" + anchorMode + "; "
                 + "U=" + url + "; "
                 + "BB=$(command -v busybox 2>/dev/null); "
@@ -817,15 +842,13 @@ public class MainActivity extends Activity {
                 + "md5of() { if command -v md5sum >/dev/null 2>&1; then md5sum \"$1\" 2>/dev/null | cut -d' ' -f1; "
                 +   "elif [ -n \"$BB\" ] && [ -x \"$BB\" ]; then \"$BB\" md5sum \"$1\" 2>/dev/null | cut -d' ' -f1; fi; }; "
                 + "kill_stale_sessions() { "
-                +   "for P in /proc/[0-9]*; do "
-                +     "Q=\"${P#/proc/}\"; [ \"$Q\" = \"$$\" ] && continue; "
-                +     "[ -r \"$P/cmdline\" ] || continue; "
-                +     "A0=\"$(tr '\\0' '\\n' < \"$P/cmdline\" 2>/dev/null | sed -n '1p')\"; "
-                +     "A1=\"$(tr '\\0' '\\n' < \"$P/cmdline\" 2>/dev/null | sed -n '2p')\"; "
-                +     "case \"$A0\" in sh|*/sh|dash|*/dash|bash|*/bash) ;; *) continue ;; esac; "
-                +     "case \"$A1\" in \"$D/me.sh\"|/data/local/tmp/me/me.sh) "
-                +       "if kill -9 \"$Q\" 2>/dev/null; then echo \"[app] Stopped stale injector session (pid $Q).\"; fi ;; "
-                +     "esac; "
+                +   "for Q in $(ps -A -o PID,ARGS 2>/dev/null | awk -v self=\"$$\" -v a=\"$D/me.sh\" -v b=\"/data/local/tmp/me/me.sh\" '"
+                +     "$1 ~ /^[0-9]+$/ && $1 != self { "
+                +       "base=$2; sub(/^.*\\//, \"\", base); "
+                +       "if ((base==\"sh\" || base==\"dash\" || base==\"bash\") && ($3==a || $3==b)) print $1; "
+                +       "else if ((base==\"sh\" || base==\"dash\" || base==\"bash\") && $3==\"-c\" && index($0, \"D=/data/local/tmp/me; S=\") > 0) print $1; "
+                +     "}'); do "
+                +     "if kill -9 \"$Q\" 2>/dev/null; then echo \"[app] Stopped stale injector session (pid $Q).\"; fi; "
                 +   "done; "
                 +   "return 0; }; "
                 + "installed_ok() { "
@@ -834,8 +857,8 @@ public class MainActivity extends Activity {
                 +   "grep -q \"^VERSION=\\\"$V\\\"\" \"$D/me.sh\" 2>/dev/null && "
                 +   "grep -q \"^LIB_MD5=\\\"$L\\\"\" \"$D/me.sh\" 2>/dev/null && "
                 +   "grep -q \"^FRIDA_MD5=\\\"$F\\\"\" \"$D/me.sh\" 2>/dev/null && "
-                +   "[ \"$(md5of \"$D/libIIUniversalMenu.so\")\" = \"$L\" ] && "
-                +   "[ \"$(md5of \"$D/frida-inject\")\" = \"$F\" ]; }; "
+                +   "[ \"$(stat -c %s \"$D/libIIUniversalMenu.so\" 2>/dev/null)\" = \"$LS\" ] && "
+                +   "[ \"$(stat -c %s \"$D/frida-inject\" 2>/dev/null)\" = \"$FS\" ]; }; "
                 + "write_markers() { "
                 +   "printf '%s\\n' \"$M\" > \"$D/.bundle.md5\" && "
                 +   "printf '%s\\n' \"$V\" > \"$D/.menu.version\" && "
@@ -919,7 +942,6 @@ public class MainActivity extends Activity {
                 + "fi; "
                 + "if [ \"$(cat \"$D/.bundle.md5\" 2>/dev/null)\" = \"$M\" ] && [ \"$(cat \"$D/.menu.version\" 2>/dev/null)\" = \"$V\" ] && installed_ok; then "
                 +   "printf '%s\\n' \"$A\" > \"$D/.anchor_mode\" 2>/dev/null; chmod 600 \"$D/.anchor_mode\" 2>/dev/null; "
-                +   "kill_stale_sessions; "
                 +   "exec sh \"$D/me.sh\"; "
                 + "else "
                 +   "echo \"[app] ERROR: payload v$V is not installed; refusing to run a stale build.\"; "

@@ -3,6 +3,7 @@
   var API_LEVEL = @API_LEVEL@;
   // 0 = normal world lock; 3 = handheld left touch (default); 4 = handheld right.
   var ANCHOR_MODE = @ANCHOR_MODE@;
+  var LIB_VERSION_CODE = @LIB_VERSION_CODE@;
 
   // See me_dlopen.js.in: fix the agent's cached Android API level before any
   // agent module/memory enumeration call runs.
@@ -92,6 +93,21 @@
       console.log("ME_ONLOAD_ERR libIIUniversalMenu.so is not mapped");
       return;
     }
+
+    var verAddr = mod.findExportByName("IIUniversalMenuVersion");
+    if (!verAddr) {
+      console.log("ME_ONLOAD_ERR stale libIIUniversalMenu.so: IIUniversalMenuVersion export missing (expected " +
+                  LIB_VERSION_CODE + ")");
+      return;
+    }
+    var verFn = new NativeFunction(verAddr, "int", []);
+    var verVal = verFn();
+    if (verVal !== LIB_VERSION_CODE) {
+      console.log("ME_ONLOAD_ERR stale libIIUniversalMenu.so: version " + verVal +
+                  " != expected " + LIB_VERSION_CODE);
+      return;
+    }
+    console.log("ME_LIB_VERSION " + verVal);
 
     var onLoadAddr = mod.findExportByName("JNI_OnLoad");
     if (!onLoadAddr) {

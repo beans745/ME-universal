@@ -14,9 +14,9 @@ import subprocess
 import sys
 import zipfile
 
-VERSION_NAME = "4.9.5"
-VERSION_CODE = 495
-MENU_VERSION = "4.9.5"
+VERSION_NAME = "4.9.6"
+VERSION_CODE = 496
+MENU_VERSION = "4.9.6"
 BUNDLE_URL = (
     "https://raw.githubusercontent.com/beans745/ME-universal/"
     "main/ondevice/me-device.zip"
@@ -145,6 +145,10 @@ def main():
         die("could not read LIB_MD5 from ondevice/me.sh")
     if not frida_md5:
         die("could not read FRIDA_MD5 from ondevice/me.sh")
+    lib_size = read_me_sh_var("LIB_SIZE")
+    frida_size = read_me_sh_var("FRIDA_SIZE")
+    if not lib_size.isdigit() or not frida_size.isdigit():
+        die("could not read LIB_SIZE/FRIDA_SIZE from ondevice/me.sh")
     me_sh_path = os.path.join(REPO, "ondevice", "me.sh")
     with open(me_sh_path, "rb") as f:
         me_sh_bytes = f.read()
@@ -206,7 +210,9 @@ def main():
             "    static final String APP_VERSION = \"%s\";\n"
             "    static final String LIB_MD5 = \"%s\";\n"
             "    static final String FRIDA_MD5 = \"%s\";\n"
-            "}\n" % (PACKAGE, bundle_md5, BUNDLE_URL, MENU_VERSION, VERSION_NAME, lib_md5, frida_md5)
+            "    static final long LIB_SIZE = %sL;\n"
+            "    static final long FRIDA_SIZE = %sL;\n"
+            "}\n" % (PACKAGE, bundle_md5, BUNDLE_URL, MENU_VERSION, VERSION_NAME, lib_md5, frida_md5, lib_size, frida_size)
         )
 
     gen = os.path.join(BUILD, "gen")

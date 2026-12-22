@@ -126,6 +126,103 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.9.6 "Global stale-library sweep + version guard + fast injector startup"
+--------------------------------------------------------------------------------------------
+  - Fix for stale libIIUniversalMenu.so loading old menu versions in-game
+    (for example v4.5.0 / v4.9.3 / v3.6 reported after updating):
+      * Root spawned by ME-Injector runs inside the app's private mount
+        namespace where other users' /data/user/<n> trees are hidden or
+        shadowed; the old injector wrote a shadow library the game never saw,
+        while the game still dlopen()ed its real old copy. me.sh now sweeps
+        and replaces every stale libIIUniversalMenu*.so across all users/apps
+        through init's mount namespace (/proc/1/root): /data/user/*/*/files,
+        cache/libIIUniversalMenu*, cache/bundled-payload/*, code_cache,
+        no_backup, /data/data, /data/local/tmp and /data/media. Replacement
+        is atomic (temp + rename), MD5-verified, preserves owner/group/mode
+        and the directory's SELinux label, and always skips TDiB
+        (com.jittles.thedayitbegan) paths and *tdib* backups. A
+        version+hash-keyed .libsweep marker makes the sweep a one-time cost
+        per menu update.
+      * Target deployment writes through the game's own root
+        (/proc/<pid>/root/data/user/<user>/<package>/files), verifies the
+        deployed MD5, and requires the mapped inode(s) in /proc/<pid>/maps to
+        equal the deployed inode after dlopen and after the stability wait.
+      * libIIUniversalMenu.so now exports IIUniversalMenuVersion() returning
+        40906. Stage 1 checks it after every dlopen attempt (and rejects an
+        already-mapped older library) and logs ME_DLOPEN_OK ... version=40906;
+        stage 2 checks it before JNI_OnLoad and logs ME_LIB_VERSION 40906.
+        Stale libraries log "ME_DLOPEN_ERR stale..." / "ME_ONLOAD_ERR stale
+        libIIUniversalMenu.so..." and are never reported as loaded. me.sh
+        requires ME_LIB_VERSION 40906 + ME_INIT 1 + matching mapped inode and
+        writes a per-process .loaded.<pid> marker
+        (version:md5:inode:starttime); status/menus show "MENU LOADED v4.9.6",
+        "MAPPED v4.9.6 (not verified)" or "STALE OLD LIB MAPPED - restart game".
+  - Injector startup speed fix ("takes like 3 minutes to load and sometimes
+    doesn't even work"):
+      * me.sh kill_stale_injectors and the APK root bootstrap previously
+        looped /proc/[0-9]* and forked tr + sed for every process (~726 on
+        the Quest). That took ~24-33 s per call (and me.sh called it several
+        times), and a racing read of an exiting process's /proc/<pid>/cmdline
+        could block forever in pipe_read, hanging START. Both now use one
+        ps -A -o PID,ARGS | awk pass (~0.1-0.2 s) and also clean up orphaned
+        bootstrap shells.
+      * The sweep marker skips rescanning on normal runs; the app writes a
+        .verified cache marker (bundle md5 + sizes + lib/frida md5s) so later
+        opens do not re-hash ~100 MB; the bootstrap installed_ok check uses
+        sizes + version strings + markers instead of repeated MD5s. Full
+        hashes are still verified during extraction/install/refresh and the
+        library MD5 is checked before every injection.
+  - Menu payload behaviour is unchanged from v4.9.5 (left-controller Y
+    toggle, handheld fingertip touch ball and click stabilisation, search
+    flow, stealth injection, galaxy injector branding). Versions bumped to
+    4.9.6 (versionCode 496) across app, me.sh and library.
+  - Bundle/versions updated to v4.9.6:
+      * ME-Injector.apk v4.9.6 (versionCode 496), md5
+        6669b85a2863420569c5b7ee47cda0c0 (40235361 bytes), sha256
+        44b2a2905d0881f507e599dcebeee4a220d9e22606732deb38d1f4f636f5581d.
+      * ondevice/me-device.zip md5 8ad985e416a88d2ca681daa7024e49f8
+        (40053876 bytes), sha256
+        6483c0fc7fd08fe114c82c6b43f172cf65e7975fcf3a06d0a26df5c47c1ed9bc
+        (me.sh inside md5 bd41239e716a416112d28d5c474b4474, 55402 bytes).
+      * libIIUniversalMenu.so v4.9.6 md5
+        0378a8502b39c8642bac7a9b8d3d8388 (14154752 bytes), sha256
+        28a0e1a0701e390057ed1afa781c20725d6cc38917a7d22995feebcb610b3c01.
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Verified on the Quest 3S (Android 14, SukiSU/KernelSU):
+      * End-to-end v4.9.6 injection from the injector app's private mount
+        namespace (busybox nsenter -t <app pid> -m) into a running Unity
+        IL2CPP app (com.villaredux.stripes, pid 27783, user 10) completed in
+        ~13 s. The library deployed via /proc/27783/root/.../files (inode
+        6381838, md5 0378a8502b39c8642bac7a9b8d3d8388); last_inject.log showed
+        ME_DLOPEN_OK ... via=dlopen-now version=40906, ME_LIB_VERSION 40906,
+        ME_ANCHOR req=3 ret=3 state=ok, ME_INIT 1 and ME_ONLOAD_OK ... init=1;
+        .loaded.27783 recorded 4.9.6:0378...:6381838:292564. me.sh status from
+        the app namespace took ~1 s and reported [MENU LOADED v4.9.6]; a
+        second inject also took ~1 s and reported already loaded (old loop
+        took 24-33 s for version/status and could hang).
+      * APK v4.9.6 installed on both user 0 and user 10 (versionCode 496 /
+        versionName 4.9.6); app START installed the bundled payload to
+        /data/local/tmp/me (markers: .bundle.md5 8ad985..., .menu.version
+        4.9.6, .payload.ok 4.9.6:0378...:1fac..., .libsweep
+        4.9.6:0378a8502b39c8642bac7a9b8d3d8388; me.sh md5
+        bd41239e716a416112d28d5c474b4474) and displayed the v4.9.6 interactive
+        menu. The one-time sweep replaced every old copy in user 0/user 10 app
+        files, app caches and bundled-payload caches plus 19 old
+        libIIUniversalMenu*.so variants in /data/local/tmp with the v4.9.6
+        library (owner/group/mode preserved); TDiB's
+        com.jittles.thedayitbegan/files/libIIUniversalMenu.so and
+        libIIUniversalMenu_tdib.so were left untouched.
+      * Library rebuilt and stripped (ELF64 AArch64, 16 KB segment-aligned,
+        v4.9.6 strings present, v4.9.5 absent; exports JNI_OnLoad,
+        IIUniversalStart, IIUniversalSetAnchorMode, IIUniversalIsInitialized
+        and IIUniversalMenuVersion -> 40906, disassembly mov w0,#0x9fca; ret).
+      * APK rebuilt and re-signed (APK Signature Scheme v3 verified,
+        versionCode 496 / versionName 4.9.6, embedded assets/me-device.zip md5
+        8ad985e416a88d2ca681daa7024e49f8 matching local bundle and LIB_MD5,
+        galaxy launcher icon and header unchanged); me.sh passes sh -n on the
+        device.
+
 ME universal v4.9.5 "On-device auto-update + dlopen diagnostics"
 ----------------------------------------------------------------------------
   - On-device injector auto-update: me.sh now probes the small
