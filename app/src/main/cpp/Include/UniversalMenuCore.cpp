@@ -95,7 +95,7 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v4.3.1 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v4.3.2 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     BuildMods();
@@ -158,6 +158,7 @@ void Menu::Tick() {
 
     if (input.toggleEdge) {
         open = !open;
+        uiNextColorRefresh = 0.f;
         if (open) {
             uiDirtyLayout = true;
             uiDirtyText = true;
@@ -184,6 +185,7 @@ void Menu::Tick() {
             uiAnimActive = true;
             uiDirtyLayout = true;
             uiDirtyText = true;
+            uiNextColorRefresh = 0.f;
             lastHoverSlot = -2;
             for (auto& h : uiHoverT) h = 0.f;
             for (auto& p : uiPressT) p = 0.f;
@@ -216,10 +218,10 @@ void Menu::Tick() {
     }
 
     if (open && uiCreated) {
-        if (uiDirtyLayout) RefreshLayout();
+        if (uiDirtyLayout) { RefreshLayout(); uiNextColorRefresh = 0.f; }
         if (uiDirtyText) RefreshTexts();
         AnimateUI(realDt);
-        RefreshColors(false);
+        RefreshColors(false); // internally throttled; interactions force immediate refresh
         if (showFps && realNow >= nextHeaderRefresh) {
             nextHeaderRefresh = realNow + 1.f;
             uiDirtyText = true;
@@ -231,6 +233,7 @@ void Menu::Tick() {
     if (!notif.empty() && realNow >= notifUntil) {
         notif.clear();
         uiDirtyText = true;
+        uiNextColorRefresh = 0.f;
     }
     inTick = false;
 }
@@ -871,7 +874,11 @@ void Menu::UpdateInput() {
             in.hasRay = false;
             if (aimHandT && IsAlive(aimHandT)) {
                 Vector3 o = GetPosition(aimHandT);
-                Vector3 d = Normalized(GetForward(aimHandT));
+                // Gorilla Tag's right-hand controller transform is the OpenXR grip pose:
+                // +Z runs along the handle (straight up when held normally), +X points out
+                // the back of the gorilla hand and -X out the palm/front. Using forward shot
+                // the pointer upward; using +X shot it out the back of the hand.
+                Vector3 d = Normalized(isGt ? -GetRight(aimHandT) : GetForward(aimHandT));
                 if (Length(d) > 0.5f) {
                     in.ray.origin = o;
                     in.ray.direction = d;
@@ -880,14 +887,19 @@ void Menu::UpdateInput() {
             }
             if (!in.hasRay && CIP_DevicePosition.valid() && CIP_DeviceRotation.valid()) {
                 // Reconstruct the right-hand world pose from the poller poses around the camera.
+                // Both poses are in tracking space, so map them through camQ * inverse(headRot)
+                // first; the old camQ-only mapping was wrong whenever the head was turned.
                 Vector3 rp = XRNodeVec3(CIP_DevicePosition, 5);
                 Vector3 hp = XRNodeVec3(CIP_DevicePosition, 3);
                 Quaternion rq = XRNodeQuat(CIP_DeviceRotation, 5);
-                if (Length(rp) > 0.01f && Length(rp) < 5.f && Length(hp) < 5.f) {
+                Quaternion hq = XRNodeQuat(CIP_DeviceRotation, 3);
+                if (Length(rp) > 0.01f && Length(rp) < 5.f && Length(hp) < 5.f &&
+                    (hq.x * hq.x + hq.y * hq.y + hq.z * hq.z + hq.w * hq.w) > 0.25f) {
                     Quaternion camQ = GetRotation(camT);
-                    Vector3 origin = GetPosition(camT) + Rotate(camQ, rp - hp);
-                    Quaternion wq = Mul(camQ, rq);
-                    Vector3 d = Normalized(Rotate(wq, Vector3(0, 0, 1)));
+                    Quaternion trackToWorld = Mul(camQ, Inv(hq));
+                    Vector3 origin = GetPosition(camT) + Rotate(trackToWorld, rp - hp);
+                    Quaternion wq = Mul(trackToWorld, rq);
+                    Vector3 d = Normalized(Rotate(wq, isGt ? Vector3(-1, 0, 0) : Vector3(0, 0, 1)));
                     if (Length(d) > 0.5f) {
                         in.ray.origin = origin;
                         in.ray.direction = d;
@@ -930,7 +942,7 @@ void Menu::UpdateInput() {
                 in.hasRay = false;
                 if (aimHandT && IsAlive(aimHandT)) {
                     Vector3 o = GetPosition(aimHandT);
-                    Vector3 d = Normalized(GetForward(aimHandT));
+                    Vector3 d = Normalized(isGt ? -GetRight(aimHandT) : GetForward(aimHandT));
                     if (Length(d) > 0.5f) {
                         in.ray.origin = o;
                         in.ray.direction = d;
@@ -1002,6 +1014,7 @@ void Menu::Notify(const std::string& s, float seconds) {
     notifUntil = realNow + seconds;
     uiToastT = 0.f;
     uiDirtyText = true;
+    uiNextColorRefresh = 0.f;
     PlayUiSound(SFX_NOTIFY, 0.55f);
     Log("notify: %s", s.c_str());
 }

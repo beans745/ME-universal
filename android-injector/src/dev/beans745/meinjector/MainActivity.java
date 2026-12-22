@@ -2,6 +2,7 @@ package dev.beans745.meinjector;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
@@ -24,6 +25,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
@@ -33,13 +35,18 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * ME Universal Menu v4.1.5 - on-device root wrapper.
+ * ME Universal Menu v4.3.2 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled
  * arm64 payload into /data/local/tmp/me and runs me.sh on a pipe. The
  * interactive menu reads/writes over that pipe, so the user can press
  * actions, type a package name or pick a running game from the panel.
+ *
+ * Root managers that hide su from apps without a grant (for example the
+ * ReBalance SU Hider module on some Quest setups) cannot show their
+ * prompt until the app is granted manually. The Root help button opens
+ * the installed root manager and the error text explains the fix.
  */
 public class MainActivity extends Activity {
 
@@ -66,6 +73,16 @@ public class MainActivity extends Activity {
             "Type a menu number (e.g. 6), package name, or response, then press Send";
     private static final String PACKAGE_HINT = "Enter package name (e.g. com.AnotherAxiom.GorillaTag), then press Send";
     private static final String NUMBER_HINT = "Enter the number from the list above, then press Send";
+
+    private static final String[] SU_CANDIDATES = new String[]{
+            "su", "/system/bin/su", "/system/xbin/su", "/sbin/su",
+            "/debug_ramdisk/su", "/data/adb/ksu/bin/su", "/data/adb/magisk/su"
+    };
+
+    private static final String[] ROOT_MANAGER_PACKAGES = new String[]{
+            "com.sukisu.nova", "me.weishu.kernelsu", "com.rifsxd.ksunext",
+            "com.topjohnwu.magisk", "io.github.vvb2060.magisk"
+    };
 
     private enum UiState {
         NOT_STARTED,
@@ -229,10 +246,24 @@ public class MainActivity extends Activity {
         });
         startRow.addView(startButton);
 
+        Button rootHelpButton = makeButton("Root help", COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 13);
+        LinearLayout.LayoutParams helpLp = new LinearLayout.LayoutParams(
+                dp(145), dp(58));
+        helpLp.leftMargin = dp(6);
+        rootHelpButton.setLayoutParams(helpLp);
+        rootHelpButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openRootManager();
+            }
+        });
+        startRow.addView(rootHelpButton);
+
         Button clearButton = makeButton("Clear output", COLOR_PANEL_2,
                 COLOR_BORDER, COLOR_TEXT, 13);
         LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(
-                dp(170), dp(58));
+                dp(150), dp(58));
         clearLp.leftMargin = dp(6);
         clearButton.setLayoutParams(clearLp);
         clearButton.setOnClickListener(new View.OnClickListener() {
@@ -433,6 +464,11 @@ public class MainActivity extends Activity {
                         + "Payload bundle: " + BuildConfig.BUNDLE_MD5 + "\n"
                         + "----------------------------------------------------------------------\n"
                         + "1. Press START. Approve the superuser (su) prompt on your headset.\n"
+                        + "   If no prompt appears or su is not found: press Root help and\n"
+                        + "   grant ME Injector in SukiSU / KernelSU / Magisk. If the app is\n"
+                        + "   not listed, a su-hiding module (e.g. ReBalance SU Hider) is\n"
+                        + "   blocking the request - disable it temporarily, grant the app,\n"
+                        + "   then press START again.\n"
                         + "2. The bundled arm64 payload is installed to /data/local/tmp/me\n"
                         + "   and the interactive injector menu opens here.\n"
                         + "3. Open your Unity IL2CPP game first, then press 'a' (or its number).\n"
@@ -513,6 +549,49 @@ public class MainActivity extends Activity {
                 + "fi";
     }
 
+    private static String findVisibleSu() {
+        for (String su : SU_CANDIDATES) {
+            if (su.indexOf('/') >= 0) {
+                File f = new File(su);
+                if (f.isFile() && f.canExecute()) {
+                    return su;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void appendRootHelp() {
+        String visibleSu = findVisibleSu();
+        if (visibleSu == null) {
+            appendTerminal("[app] su is hidden from this app (no visible su binary).\n");
+            appendTerminal("[app] This usually means a su-hiding module (for example ReBalance SU Hider)\n"
+                    + "is blocking requests until ME Injector is already granted root.\n");
+        }
+        appendTerminal("[app] To grant root:\n"
+                + "  1. Press Root help (or open SukiSU / KernelSU / Magisk manually).\n"
+                + "  2. Open Superuser and enable ME Injector (dev.beans745.meinjector).\n"
+                + "  3. If ME Injector is not listed, temporarily disable the su-hiding\n"
+                + "     module or add ME Injector to the manager's allowlist.\n"
+                + "  4. Come back and press START again.\n");
+    }
+
+    private void openRootManager() {
+        for (String pkg : ROOT_MANAGER_PACKAGES) {
+            Intent intent = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    startActivity(intent);
+                    appendTerminal("[app] Opened root manager (" + pkg + "). Grant ME Injector superuser access, then press START.\n");
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        appendTerminal("[app] Could not open a root manager automatically. Open SukiSU / KernelSU / Magisk manually and grant ME Injector.\n");
+    }
+
     private void startRootSession() {
         if (rootProc != null) {
             return;
@@ -523,8 +602,7 @@ public class MainActivity extends Activity {
         String command = buildBootstrapCommand();
         Process process = null;
         IOException lastError = null;
-        String[] candidates = new String[]{"su", "/system/bin/su"};
-        for (String su : candidates) {
+        for (String su : SU_CANDIDATES) {
             try {
                 ProcessBuilder pb = new ProcessBuilder(su, "-c", command);
                 pb.redirectErrorStream(true);
@@ -537,10 +615,8 @@ public class MainActivity extends Activity {
         if (process == null) {
             rootReady = false;
             String detail = lastError == null ? "su not found" : lastError.getMessage();
-            appendTerminal("[app] ERROR: could not start su (" + detail + ").\n"
-                    + "[app] Make sure ME Injector is granted superuser access in "
-                    + "KernelSU / Magisk (or disable any su-hiding module), then "
-                    + "press START again.\n");
+            appendTerminal("[app] ERROR: could not start su (" + detail + ").\n");
+            appendRootHelp();
             setUiState(UiState.ENDED);
             return;
         }
@@ -687,8 +763,8 @@ public class MainActivity extends Activity {
         rootWriter = null;
         if (!destroyed) {
             if (!hadRoot) {
-                appendTerminal("\n[app] Root was not granted or su failed (exit code " + exitCode
-                        + "). Approve the superuser prompt on your headset and press START again.\n");
+                appendTerminal("\n[app] Root was not granted or su failed (exit code " + exitCode + ").\n");
+                appendRootHelp();
             } else if (exitCode == 0) {
                 appendTerminal("\n[app] Root session ended. Press START to launch it again.\n");
             } else {

@@ -1,4 +1,4 @@
-ME Universal Menu v4.3.1 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.3.2 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -8,9 +8,9 @@ cannot run natively inside the Quest's arm64 Android shell.
 Bundle files (usually installed under /data/local/tmp/me):
   me.sh                  Interactive on-device injector (main program)
   frida-inject           Official Frida 17.32.1 frida-inject (android-arm64)
-  libIIUniversalMenu.so  ME Universal Menu v4.3.1
-                         (md5 f5529930c48f808a419f7f4a96a6d04b,
-                         14391432 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.3.2
+                         (md5 e6f4d8da2bb730dc8e1e42360ed90e26,
+                         14396408 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
@@ -25,6 +25,12 @@ does not report API level 0 through the legacy property API.
 
 Run (from a root shell on the Quest, with your Unity game already open):
   sh /data/local/tmp/me/me.sh
+
+If you are not root yet, me.sh tries su and the common KernelSU / Magisk
+su paths.  Grant your terminal/shell app superuser access in SukiSU,
+KernelSU, or Magisk.  If su is hidden from apps until they are granted
+(for example by the ReBalance SU Hider module), disable that module
+temporarily or add the app to the root manager's allowlist first.
 
 The menu auto-detects the foreground app and every running 64-bit Unity
 IL2CPP process.  Press:

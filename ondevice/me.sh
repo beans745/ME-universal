@@ -1,13 +1,13 @@
 #!/system/bin/sh
-# ME Universal Menu v4.3.1 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.3.2 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 set -u
 
-VERSION="4.3.1"
+VERSION="4.3.2"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="f5529930c48f808a419f7f4a96a6d04b"
+LIB_MD5="e6f4d8da2bb730dc8e1e42360ed90e26"
 FRIDA_MD5="d48664aa59adc43180f8b47262ec624d"
-LIB_SIZE=14391432
+LIB_SIZE=14396408
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -18,12 +18,19 @@ SELF="$SCRIPT_DIR/$(basename -- "$0")"
 ZIP="$DIR/me-device.zip"
 LOG="$DIR/last_inject.log"
 
-# Re-exec as root when needed.
+# Re-exec as root when needed. Try every common su location so a hidden
+# /system/bin/su (for example the ReBalance SU Hider module) does not stop
+# the script before the root manager can grant access.
 if [ "$(id -u 2>/dev/null)" != "0" ]; then
-  if command -v su >/dev/null 2>&1; then
-    exec su -c "sh '$SELF' $*"
-  fi
+  for s in su /system/bin/su /system/xbin/su /sbin/su /debug_ramdisk/su /data/adb/ksu/bin/su /data/adb/magisk/su; do
+    if command -v "$s" >/dev/null 2>&1 || [ -x "$s" ]; then
+      exec "$s" -c "sh '$SELF' $*"
+    fi
+  done
   echo "ERROR: root is required. Run 'su' first, then run this script again." >&2
+  echo "Grant this terminal/shell app superuser access in SukiSU, KernelSU, or Magisk." >&2
+  echo "If su is hidden by a module (for example ReBalance SU Hider), disable that" >&2
+  echo "module temporarily or add the app to the root manager's allowlist." >&2
   exit 1
 fi
 

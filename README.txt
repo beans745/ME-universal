@@ -109,6 +109,50 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.3.2 "Gorilla Tag aim fix + open-menu lag fix"
+----------------------------------------------------------------
+  - Fixed the Gorilla Tag pointer aiming out the back of the hand:
+      * Gorilla Tag's right-hand controller transform is the OpenXR grip
+        pose: +Z runs up the handle, +X points out the back of the gorilla
+        hand, and -X points out the palm/front of the hand. v4.3.1 aimed
+        with +Z (straight up); the first v4.3.2 build aimed with +X (out the
+        back of the hand). The menu now aims with -X on Gorilla Tag, so the
+        pointer comes out the front of the hand; other games keep +Z.
+      * The ControllerInputPoller fallback now maps right-hand poses through
+        camQ * inverse(headRot) instead of camQ alone (the old formula was
+        wrong whenever the head was turned) and uses the same -X aim axis on
+        Gorilla Tag.
+      * The -X axis was confirmed live in Gorilla Tag from the controller
+        and hand-bone hierarchy (palm/front = controller -X). This build
+        uses that axis; restart Gorilla Tag and re-inject to pick it up.
+  - Fixed menu-open lag / FPS drops while the menu is open:
+      * Cached per-category sub-tab group names and visible-mod lists (were
+        rebuilt as heap vectors dozens of times per frame).
+      * Cached UI RectTransform positions/sizes, transform scales and
+        per-widget colors so unchanged writes are skipped.
+      * Split structural animation from the always-on ambient layer: once
+        the open animation settles, the layout pass snaps once and stops
+        repositioning every widget each frame; ambient breathing and the
+        pointer pulse stay in a lightweight cached layer.
+      * Throttled non-forced color refreshes (~12.5 Hz, ~9 Hz with Reduce
+        Motion); clicks, hovers, layout changes, notifications and themes
+        still refresh immediately.
+      * Throttled the galaxy ASCII background texture upload (~9.5 Hz
+        instead of ~18 Hz), cached pointer dot/line updates, and snapped
+        keyboard hover states so settled keys stop changing.
+      * Live-verified in Gorilla Tag: menu open ~87 FPS vs ~84 FPS closed
+        (within noise, Quest 90 Hz target) with no per-frame slowdown.
+  - Standalone on-device injector updated for v4.3.2:
+      * ME-Injector.apk now bundles the v4.3.2 payload and reports version
+        4.3.2 (versionCode 432), so the old v4.1.5 payload is replaced on
+        the next START.
+      * Root launch tries su plus the common KernelSU / Magisk paths and
+        adds a Root help button. If a su-hiding module such as ReBalance SU
+        Hider blocks the request, the app explains how to grant ME Injector
+        in SukiSU / KernelSU / Magisk and retry.
+      * me.sh tries the same su paths and prints the same grant guidance.
+  - Version text/header updated to v4.3.2.
+
 ME universal v4.3.1 "Unity 6 menu scale fix + Frida 17 JS fix"
 ----------------------------------------------------------------
   - Fixed the menu appearing gigantic and lagging the whole game on Unity 6
@@ -482,8 +526,15 @@ What is in this folder
   InjectMenu.bat           Windows launcher (prefers "py -3").
   injectmenu.sh            Linux launcher.
   libIIUniversalMenu.so    Built arm64 menu library used for injection.
-  ME-universal.apk         Optional APK wrapper. It is NOT installed on the
-                           headset and NOT needed for injection.
+  ME-universal.apk         Legacy optional APK wrapper (v4.1.5). It is NOT
+                           installed on the headset and NOT needed for
+                           injection. For the standalone on-device root
+                           injector use android-injector\ME-Injector.apk
+                           (v4.3.2, bundles the same payload as me-device.zip).
+  android-injector\        Standalone root-wrapper APK project + signed
+                           ME-Injector.apk (root/su required, no PC needed).
+  ondevice\                On-device arm64 bundle (me-device.zip, me.sh,
+                           COMMAND.txt) for rooted Quest / Android shells.
   app\src\, gradle\, ...   Source and Gradle project for rebuilding.
 
   The large Frida binaries are stored compressed in the folder and unpacked

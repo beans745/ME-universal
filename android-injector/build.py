@@ -14,9 +14,9 @@ import subprocess
 import sys
 import zipfile
 
-VERSION_NAME = "1.0"
-VERSION_CODE = 1
-MENU_VERSION = "4.3.1"
+VERSION_NAME = "4.3.2"
+VERSION_CODE = 432
+MENU_VERSION = "4.3.2"
 BUNDLE_URL = (
     "https://raw.githubusercontent.com/beans745/ME-universal/"
     "main/ondevice/me-device.zip"

@@ -161,33 +161,57 @@ Rect Menu::GroupTabRect(int g, int count) const {
     float x0 = kGrpX0 + (float) g * (w + gap);
     return Rect{x0, kGrpTopY - kGrpH * 0.5f, x0 + w, kGrpTopY + kGrpH * 0.5f};
 }
-std::vector<std::string> Menu::GroupNames(int cat) const {
-    std::vector<std::string> out;
-    if (cat < 0 || cat >= (int) cats.size()) return out;
-    for (const Mod& m : cats[cat].mods) {
-        const std::string g = m.group.empty() ? std::string("General") : m.group;
-        if (std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
-        if ((int) out.size() >= MAX_GROUPS) break;
+// v4.3.2: cached per-category group / visible-mod lists. The old versions rebuilt
+// std::vector<std::string>/std::vector<int> on every call, and the UI called them
+// dozens of times per frame (heap churn + lag when opening the menu). Caches are
+// keyed on modCacheEpoch (bumped when mods/groups are rebuilt) and, for the visible
+// list, on the effective catGroup selection.
+const std::vector<std::string>& Menu::GroupNames(int cat) const {
+    static const std::vector<std::string> kEmpty;
+    if (cat < 0 || cat >= (int) cats.size() || cat >= MAX_CATS) return kEmpty;
+    static const std::string kGeneral = "General";
+    const int cnt = (int) cats[cat].mods.size();
+    auto& out = groupCache[cat];
+    if (groupCacheEpoch[cat] != modCacheEpoch || groupCacheCnt[cat] != cnt) {
+        out.clear();
+        for (const Mod& m : cats[cat].mods) {
+            const std::string& g = m.group.empty() ? kGeneral : m.group;
+            if (std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
+            if ((int) out.size() >= MAX_GROUPS) break;
+        }
+        groupCacheEpoch[cat] = modCacheEpoch;
+        groupCacheCnt[cat] = cnt;
     }
     return out;
 }
-std::vector<int> Menu::VisibleMods(int cat) const {
-    std::vector<int> out;
-    if (cat < 0 || cat >= (int) cats.size()) return out;
-    auto names = GroupNames(cat);
+const std::vector<int>& Menu::VisibleMods(int cat) const {
+    static const std::vector<int> kEmpty;
+    if (cat < 0 || cat >= (int) cats.size() || cat >= MAX_CATS) return kEmpty;
+    const std::vector<std::string>& names = GroupNames(cat);
+    const int cnt = (int) cats[cat].mods.size();
+    int sel = 0;
+    if (names.size() > 1) {
+        sel = catGroup[cat];
+        if (sel < 0) sel = 0;
+        if (sel >= (int) names.size()) sel = (int) names.size() - 1;
+    }
+    auto& out = visCache[cat];
+    if (visCacheEpoch[cat] == modCacheEpoch && visCacheCnt[cat] == cnt && visCacheGroup[cat] == sel) return out;
+    out.clear();
     if (names.size() <= 1) {
         out.reserve(cats[cat].mods.size());
-        for (int i = 0; i < (int) cats[cat].mods.size(); i++) out.push_back(i);
-        return out;
+        for (int i = 0; i < cnt; i++) out.push_back(i);
+    } else {
+        static const std::string kGeneral = "General";
+        const std::string& want = names[(size_t) sel];
+        for (int i = 0; i < cnt; i++) {
+            const std::string& g = cats[cat].mods[(size_t) i].group.empty() ? kGeneral : cats[cat].mods[(size_t) i].group;
+            if (g == want) out.push_back(i);
+        }
     }
-    int sel = catGroup[cat];
-    if (sel < 0) sel = 0;
-    if (sel >= (int) names.size()) sel = (int) names.size() - 1;
-    const std::string want = names[sel];
-    for (int i = 0; i < (int) cats[cat].mods.size(); i++) {
-        const std::string g = cats[cat].mods[i].group.empty() ? std::string("General") : cats[cat].mods[i].group;
-        if (g == want) out.push_back(i);
-    }
+    visCacheEpoch[cat] = modCacheEpoch;
+    visCacheCnt[cat] = cnt;
+    visCacheGroup[cat] = sel;
     return out;
 }
 int Menu::VisibleModCount(int cat) const {
@@ -195,15 +219,15 @@ int Menu::VisibleModCount(int cat) const {
 }
 Mod* Menu::VisibleModAt(int cat, int visIdx) {
     if (cat < 0 || cat >= (int) cats.size()) return nullptr;
-    auto vis = VisibleMods(cat);
+    const auto& vis = VisibleMods(cat);
     if (visIdx < 0 || visIdx >= (int) vis.size()) return nullptr;
-    return &cats[cat].mods[vis[visIdx]];
+    return &cats[cat].mods[(size_t) vis[(size_t) visIdx]];
 }
 const Mod* Menu::VisibleModAt(int cat, int visIdx) const {
     if (cat < 0 || cat >= (int) cats.size()) return nullptr;
-    auto vis = VisibleMods(cat);
+    const auto& vis = VisibleMods(cat);
     if (visIdx < 0 || visIdx >= (int) vis.size()) return nullptr;
-    return &cats[cat].mods[vis[visIdx]];
+    return &cats[cat].mods[(size_t) vis[(size_t) visIdx]];
 }
 
 static Rect PrevRect() { return Rect{-284.f, -217.f, -124.f, -175.f}; }
@@ -254,6 +278,28 @@ static void* MakeUiObject(const char* name) {
     return go;
 }
 
+// v4.3.2: cached UI scale writes. The old AnimateUI/Reset/Keyboard paths called
+// SetLocalScale on ~100 transforms every open frame even when the scale was unchanged.
+static void ScaleUiGo(void* go, float& cx, float& cy, bool& has, float sx, float sy) {
+    if (has && std::fabs(cx - sx) < 1e-5f && std::fabs(cy - sy) < 1e-5f) return;
+    if (!go || !IsAlive(go)) return;
+    void* t = GOTransform(go);
+    if (!t) return;
+    SetLocalScale(t, Vector3(sx, sy, 1.f));
+    cx = sx; cy = sy; has = true;
+}
+static inline void ScaleUiImage(Menu::UiImage& im, float sx, float sy) {
+    ScaleUiGo(im.go, im.scX, im.scY, im.hasScale, sx, sy);
+}
+static inline void ScaleUiText(Menu::UiText& t, float sx, float sy) {
+    ScaleUiGo(t.go, t.scX, t.scY, t.hasScale, sx, sy);
+}
+static inline void ScaleUiOne(Menu::UiImage& im) { ScaleUiImage(im, 1.f, 1.f); }
+static inline void ScaleUiOne(Menu::UiText& t) { ScaleUiText(t, 1.f, 1.f); }
+static inline bool Near3(const Vector3& a, const Vector3& b, float eps = 1e-5f) {
+    return std::fabs(a.x - b.x) < eps && std::fabs(a.y - b.y) < eps && std::fabs(a.z - b.z) < eps;
+}
+
 void Menu::BuildUiImage(UiImage& im, const char* name, float x, float y, float w, float h) {
     if (!uiUseUGUI || !cImage || !Text_set_color.valid()) return;
     void* go = MakeUiObject(name);
@@ -271,11 +317,16 @@ void Menu::BuildUiImage(UiImage& im, const char* name, float x, float y, float w
     im.img = img;
     im.rt = rt;
     im.hasColor = false;
+    im.hasRect = false;
+    im.rW = -1.f;
+    im.hasScale = true; im.scX = 1.f; im.scY = 1.f;
     PositionUiImage(im, x, y, w, h);
 }
 
 void Menu::PositionUiImage(UiImage& im, float x, float y, float w, float h) {
     if (!im.rt) return;
+    if (im.hasRect && std::fabs(im.rX - x) < 1e-4f && std::fabs(im.rY - y) < 1e-4f &&
+        std::fabs(im.rW - w) < 1e-4f && std::fabs(im.rH - h) < 1e-4f) return;
     CallI<void>(RT_set_anchorMin, im.rt, Vector2(0.5f, 0.5f));
     CallI<void>(RT_set_anchorMax, im.rt, Vector2(0.5f, 0.5f));
     CallI<void>(RT_set_pivot, im.rt, Vector2(0.5f, 0.5f));
@@ -284,6 +335,7 @@ void Menu::PositionUiImage(UiImage& im, float x, float y, float w, float h) {
     // Reparenting from world origin leaves a huge stale local Z; anchoredPosition only fixes X/Y.
     Vector3 lp = GetLocalPosition(im.rt);
     if (std::fabs(lp.z) > 0.0001f) { lp.z = 0.f; SetLocalPosition(im.rt, lp); }
+    im.rX = x; im.rY = y; im.rW = w; im.rH = h; im.hasRect = true;
 }
 
 void Menu::BuildUiText(UiText& t, const char* name, float x, float y, float w, float h,
@@ -314,6 +366,9 @@ void Menu::BuildUiText(UiText& t, const char* name, float x, float y, float w, f
         t.rt = rt;
         t.color = kColText;
         t.hasColor = true;
+        t.hasRect = false;
+        t.rW = -1.f;
+        t.hasScale = true; t.scX = 1.f; t.scY = 1.f;
         PositionUiText(t, x, y, w, h);
     } else if (uiUseTM) {
         void* tm = AddComponent(go, cTextMesh);
@@ -334,6 +389,9 @@ void Menu::BuildUiText(UiText& t, const char* name, float x, float y, float w, f
         t.rt = tr;
         t.color = kColText;
         t.hasColor = true;
+        t.hasRect = false;
+        t.rW = -1.f;
+        t.hasScale = true; t.scX = 1.f; t.scY = 1.f;
         PositionUiText(t, x, y, w, h);
     }
 }
@@ -341,6 +399,8 @@ void Menu::BuildUiText(UiText& t, const char* name, float x, float y, float w, f
 void Menu::PositionUiText(UiText& t, float x, float y, float w, float h) {
     if (!t.rt) return;
     if (uiUseUGUI) {
+        if (t.hasRect && std::fabs(t.rX - x) < 1e-4f && std::fabs(t.rY - y) < 1e-4f &&
+            std::fabs(t.rW - w) < 1e-4f && std::fabs(t.rH - h) < 1e-4f) return;
         CallI<void>(RT_set_anchorMin, t.rt, Vector2(0.5f, 0.5f));
         CallI<void>(RT_set_anchorMax, t.rt, Vector2(0.5f, 0.5f));
         CallI<void>(RT_set_pivot, t.rt, Vector2(0.5f, 0.5f));
@@ -348,8 +408,11 @@ void Menu::PositionUiText(UiText& t, float x, float y, float w, float h) {
         CallI<void>(RT_set_anchoredPosition, t.rt, Vector2(x, y));
         Vector3 lp = GetLocalPosition(t.rt);
         if (std::fabs(lp.z) > 0.0001f) { lp.z = 0.f; SetLocalPosition(t.rt, lp); }
+        t.rX = x; t.rY = y; t.rW = w; t.rH = h; t.hasRect = true;
     } else {
+        if (t.hasRect && std::fabs(t.rX - x) < 1e-4f && std::fabs(t.rY - y) < 1e-4f) return;
         SetLocalPosition(t.rt, Vector3(x * 0.001f, y * 0.001f, 0.f));
+        t.rX = x; t.rY = y; t.rW = w; t.rH = h; t.hasRect = true;
     }
 }
 
@@ -481,7 +544,9 @@ void Menu::BuildAsciiBackground() {
 void Menu::UpdateAsciiBackground(float rd) {
     if (!asciiReady || !asciiBg.img || !asciiTex || !asciiArr) return;
     if (!IsGalaxyStyle(uiStyleIdx) || !asciiBgOn) return;
-    float period = reduceMotion ? 0.22f : 0.055f;
+    // v4.3.2: ~9.5 Hz texture upload (was ~18 Hz) keeps the galaxy smooth while halving
+    // the CPU pixel-fill + Texture2D.SetPixels/Apply cost that contributed to open lag.
+    float period = reduceMotion ? 0.22f : 0.105f;
     float spd = reduceMotion ? 0.20f : 1.f;
     asciiPhase += rd * spd;
     if (realNow < asciiNextFrame && asciiFrames > 0) return;
@@ -786,7 +851,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.3.1");
+    SetUiTextString(headerSubT, "v4.3.2");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(descTitleT, "WELCOME");
     SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
@@ -804,10 +869,12 @@ void Menu::CreateUI() {
     uiOpenT = 0.f;
     uiOpenTarget = 0.f;
     uiAnimActive = false;
+    uiCanvasAlphaApplied = 0.f;
     if (uiCanvasGroup) SetCanvasGroupAlpha(uiCanvasGroup, 0.f);
     if (uiRootTr) {
         float s0 = uiBaseScale > 0.f ? uiBaseScale : (BASE_SCALE * 1.f);
         SetLocalScale(uiRootTr, Vector3(s0 * 0.86f, s0 * 0.86f, s0 * 0.86f));
+        uiRootScaleApplied = s0 * 0.86f;
         Vector3 rs0 = GetLocalScale(uiRootTr);
         Log("ui root: tr=%p plausible=%d scale=(%.4f,%.4f,%.4f)", uiRootTr,
             IsPlausibleObject(uiRootTr) ? 1 : 0, rs0.x, rs0.y, rs0.z);
@@ -930,7 +997,7 @@ void Menu::RefreshLayout() {
     int nCats = std::min((int) cats.size(), MAX_CATS);
     if (catIndex < 0) catIndex = 0;
     if (catIndex >= nCats) catIndex = 0;
-    auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+    const auto& gnames = GroupNames(catIndex);
     int nGroups = (int) gnames.size();
     if (nGroups > 1) {
         if (catGroup[catIndex] < 0) catGroup[catIndex] = 0;
@@ -1077,13 +1144,13 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.3.1";
+    sub += "v4.3.2";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");
 
     std::string ntext;
-    auto topGroups = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+    const auto& topGroups = GroupNames(catIndex);
     bool topTabStrip = topGroups.size() > 1;
     if (pendingBind) {
         ntext = "BIND MODE: aim at your player body and click (Trigger / LMB)";
@@ -1117,12 +1184,12 @@ void Menu::RefreshTexts() {
         }
     } else if (hoverSlot >= 0 && hoverSlot < nCats) {
         dtitle = "CATEGORY  /  " + cats[hoverSlot].name;
-        auto gs = GroupNames(hoverSlot);
+        const auto& gs = GroupNames(hoverSlot);
         dbody = std::to_string((int) cats[hoverSlot].mods.size()) +
                 " mods in this tab" + (gs.size() > 1 ? " across " + std::to_string((int) gs.size()) + " sub-tabs" : "") +
                 ". Click to open it. Use the sub-tabs above the list to filter, R-Stick scrolls pages, L-Stick switches tabs.";
     } else if (hoverSlot >= 300 && hoverSlot < 300 + MAX_GROUPS && !cats.empty()) {
-        auto gs = GroupNames(catIndex);
+        const auto& gs = GroupNames(catIndex);
         int g = hoverSlot - 300;
         if (g < (int) gs.size()) {
             int count = 0;
@@ -1192,7 +1259,7 @@ void Menu::RefreshTexts() {
     SetUiTextString(catTitleT, "NAVIGATION");
     for (int i = 0; i < nCats; i++) SetUiTextString(catT[i], cats[i].name);
 
-    auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+    const auto& gnames = GroupNames(catIndex);
     int nGroups = (int) gnames.size();
     if (nGroups > 1) {
         for (int g = 0; g < MAX_GROUPS && g < nGroups; g++) SetUiTextString(grpT[g], gnames[g]);
@@ -1274,9 +1341,9 @@ void Menu::PositionSliderSlot(int i, float rowX, float rowY, float scale) {
     PositionUiImage(itemTrack[i], rowX + ((trackLeft + trackRight) * 0.5f - r.cx()), trackYOff, trackW, 5.f);
     PositionUiImage(itemFill[i], rowX + ((trackLeft + 0.5f * fillW) - r.cx()), trackYOff, fillW, 5.f);
     PositionUiImage(itemThumb[i], rowX + (thumbX - r.cx()), trackYOff, thumbW, 18.f);
-    if (void* t = GOTransform(itemTrack[i].go)) SetLocalScale(t, Vector3(scale, scale, 1.f));
-    if (void* t = GOTransform(itemFill[i].go)) SetLocalScale(t, Vector3(scale, scale, 1.f));
-    if (void* t = GOTransform(itemThumb[i].go)) SetLocalScale(t, Vector3(scale, scale, 1.f));
+    ScaleUiImage(itemTrack[i], scale, scale);
+    ScaleUiImage(itemFill[i], scale, scale);
+    ScaleUiImage(itemThumb[i], scale, scale);
 }
 
 // ---- v4.1.2 dropdown selector popup helpers ---------------------------------
@@ -1375,6 +1442,14 @@ void Menu::SelectDropdownOption(int absIdx) {
 
 void Menu::RefreshColors(bool force) {
     if (!uiCreated) return;
+    // v4.3.2: non-forced color refreshes are throttled (~12.5 Hz, ~9 Hz with Reduce Motion).
+    // Every color setter already skips unchanged values, and interactions/theme changes
+    // force an immediate refresh, so visuals stay identical while idle CPU cost drops.
+    const float colorPeriod = reduceMotion ? 0.11f : 0.08f;
+    if (!force) {
+        if (realNow < uiNextColorRefresh) return;
+    }
+    uiNextColorRefresh = realNow + colorPeriod;
     Color acc = themeAccent, acc2 = themeAccent2;
     float op = uiOpacity;
     int st = uiStyleIdx;
@@ -1602,7 +1677,7 @@ void Menu::RefreshColors(bool force) {
 
     // ---- sub-tab strip (per-category mod groups) - high-contrast pill buttons
     {
-        auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+        const auto& gnames = GroupNames(catIndex);
         int nGroups = (int) gnames.size();
         int selG = catGroup[catIndex];
         auto luma = [](const Color& c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b; };
@@ -1667,7 +1742,6 @@ void Menu::RefreshColors(bool force) {
     }
 
     // ---- content rows
-    int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
     for (int i = 0; i < ITEM_SLOTS; i++) {
         const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
         if (!mp) continue;
@@ -1893,7 +1967,7 @@ int Menu::HitTestUI(float px, float py) const {
     }
     int nCats = std::min((int) cats.size(), MAX_CATS);
     if (!cats.empty() && catIndex >= 0 && catIndex < (int) cats.size()) {
-        auto gnames = GroupNames(catIndex);
+        const auto& gnames = GroupNames(catIndex);
         int nGroups = (int) gnames.size();
         if (nGroups > 1) {
             for (int g = 0; g < nGroups && g < MAX_GROUPS; g++)
@@ -1943,7 +2017,7 @@ void Menu::SetCategory(int idx) {
 
 void Menu::SetGroup(int g) {
     if (cats.empty() || catIndex < 0 || catIndex >= (int) cats.size()) return;
-    auto gnames = GroupNames(catIndex);
+    const auto& gnames = GroupNames(catIndex);
     int nGroups = (int) gnames.size();
     if (nGroups <= 1 || g < 0 || g >= nGroups) return;
     if (ddOpenSlot >= 0) CloseDropdown(false);
@@ -2044,7 +2118,7 @@ void Menu::NavBack() {
     bool old = navNoPush;
     navNoPush = true;
     if (e.cat != catIndex) SetCategory(e.cat);
-    auto gs = GroupNames(catIndex);
+    const auto& gs = GroupNames(catIndex);
     int ng = (int) gs.size();
     int g = (ng > 1 && e.group >= 0 && e.group < ng) ? e.group : 0;
     if (catGroup[catIndex] != g) {
@@ -2125,6 +2199,7 @@ void Menu::SetSliderValue(Mod& m, float v, bool notifyChange) {
 void Menu::HandleSlotClick(int slot) {
     int ai = AnimIndexForSlot(slot);
     if (ai >= 0 && ai < ANIM_SLOTS) uiPressT[ai] = 1.f;
+    uiNextColorRefresh = 0.f; // interactions refresh colours immediately
     if (uiHaptics) Haptic(0.22f, 0.02f);
     uiAnimActive = true;
     dragSliderSlot = -1;
@@ -2226,6 +2301,10 @@ void Menu::EnsurePointerDot() {
         pointerDotGo = nullptr;
         pointerDotRend = nullptr;
         pointerDotMat = nullptr;
+        pointerDotActive = false;
+        pointerDotPosValid = false;
+        pointerDotColValid = false;
+        pointerDotScale = -1.f;
     }
     if (pointerDotGo) return;
     void* go = CreatePrimitive(0);
@@ -2238,6 +2317,10 @@ void Menu::EnsurePointerDot() {
     pointerDotGo = go;
     pointerDotRend = GOGetComponent(go, cRenderer);
     pointerDotMat = AssignOverlayMaterial(pointerDotRend, Color(1.f, 0.55f, 0.3f, 1.f));
+    pointerDotActive = false;
+    pointerDotPosValid = false;
+    pointerDotColValid = false;
+    pointerDotScale = 0.022f;
     SetActive(go, false);
 }
 
@@ -2247,6 +2330,8 @@ void Menu::EnsurePointerLine() {
         pointerLineLr = nullptr;
         pointerLineMat = nullptr;
         pointerLineActive = false;
+        pointerLinePosValid = false;
+        pointerLineColValid = false;
     }
     if (pointerLineGo) return;
     void* mat = CreateLineMaterial();
@@ -2269,12 +2354,22 @@ void Menu::EnsurePointerLine() {
     pointerLineLr = lr;
     pointerLineMat = mat;
     pointerLineActive = false;
+    pointerLinePosValid = false;
+    pointerLineColValid = false;
     SetActive(go, false);
 }
 
 void Menu::UpdatePointerLine(Vector3 from, Vector3 to, bool visible, Color c) {
+    if (pointerLineGo && !IsAlive(pointerLineGo)) {
+        pointerLineGo = nullptr;
+        pointerLineLr = nullptr;
+        pointerLineMat = nullptr;
+        pointerLineActive = false;
+        pointerLinePosValid = false;
+        pointerLineColValid = false;
+    }
     if (!visible) {
-        if (pointerLineGo && IsAlive(pointerLineGo) && pointerLineActive) {
+        if (pointerLineActive && pointerLineGo) {
             SetActive(pointerLineGo, false);
             pointerLineActive = false;
         }
@@ -2285,29 +2380,64 @@ void Menu::UpdatePointerLine(Vector3 from, Vector3 to, bool visible, Color c) {
     if (!pointerLineActive) {
         SetActive(pointerLineGo, true);
         pointerLineActive = true;
+        pointerLinePosValid = false;
+        pointerLineColValid = false;
     }
-    CallI<void>(LR_set_positionCount, pointerLineLr, 2);
-    CallI<void>(LR_SetPosition, pointerLineLr, 0, from);
-    CallI<void>(LR_SetPosition, pointerLineLr, 1, to);
-    Color c0(c.r, c.g, c.b, c.a * 0.22f);
-    CallI<void>(LR_set_startColor, pointerLineLr, c0);
-    CallI<void>(LR_set_endColor, pointerLineLr, c);
-    if (pointerLineMat && IsAlive(pointerLineMat)) SetMatColor(pointerLineMat, c);
+    // v4.3.2: skip unchanged LineRenderer writes (positionCount is set once at creation).
+    if (!pointerLinePosValid || !Near3(from, pointerLineP0) || !Near3(to, pointerLineP1)) {
+        CallI<void>(LR_SetPosition, pointerLineLr, 0, from);
+        CallI<void>(LR_SetPosition, pointerLineLr, 1, to);
+        pointerLineP0 = from;
+        pointerLineP1 = to;
+        pointerLinePosValid = true;
+    }
+    if (!pointerLineColValid || !SameColor(pointerLineCol, c)) {
+        Color c0(c.r, c.g, c.b, c.a * 0.22f);
+        CallI<void>(LR_set_startColor, pointerLineLr, c0);
+        CallI<void>(LR_set_endColor, pointerLineLr, c);
+        if (pointerLineMat && IsAlive(pointerLineMat)) SetMatColor(pointerLineMat, c);
+        pointerLineCol = c;
+        pointerLineColValid = true;
+    }
 }
 
 void Menu::UpdatePointerDot(Vector3 worldPos, bool visible, Color c) {
+    if (pointerDotGo && !IsAlive(pointerDotGo)) {
+        pointerDotGo = nullptr;
+        pointerDotRend = nullptr;
+        pointerDotMat = nullptr;
+        pointerDotActive = false;
+        pointerDotPosValid = false;
+        pointerDotColValid = false;
+        pointerDotScale = -1.f;
+    }
     if (!input.xrActive && !pointerDotGo) return;
     if (!visible) {
-        if (pointerDotGo && IsAlive(pointerDotGo)) SetActive(pointerDotGo, false);
+        if (pointerDotActive && pointerDotGo) {
+            SetActive(pointerDotGo, false);
+            pointerDotActive = false;
+        }
         return;
     }
     EnsurePointerDot();
     if (!pointerDotGo) return;
-    SetActive(pointerDotGo, true);
-    void* t = GOTransform(pointerDotGo);
-    if (t) SetPosition(t, worldPos);
-    if (pointerDotMat && IsAlive(pointerDotMat)) SetMatColor(pointerDotMat, c);
-    else if (pointerDotRend) SetRendererColor(pointerDotRend, c);
+    if (!pointerDotActive) {
+        SetActive(pointerDotGo, true);
+        pointerDotActive = true;
+    }
+    // v4.3.2: only touch the transform / material when the pointer actually moved or changed colour.
+    if (!pointerDotPosValid || !Near3(pointerDotPos, worldPos)) {
+        void* t = GOTransform(pointerDotGo);
+        if (t) SetPosition(t, worldPos);
+        pointerDotPos = worldPos;
+        pointerDotPosValid = true;
+    }
+    if (!pointerDotColValid || !SameColor(pointerDotCol, c)) {
+        if (pointerDotMat && IsAlive(pointerDotMat)) SetMatColor(pointerDotMat, c);
+        else if (pointerDotRend) SetRendererColor(pointerDotRend, c);
+        pointerDotCol = c;
+        pointerDotColValid = true;
+    }
 }
 
 void Menu::ApplyTheme(int idx) {
@@ -2844,12 +2974,12 @@ void Menu::ResetAnimatedPositions() {
     int st = uiStyleIdx;
     float catH = StyleCatH(st), catAW = StyleCatAccentW(st);
     float itemH = StyleItemH(st), itemAW = StyleItemAccentW(st);
-    auto scale1 = [](void* go) {
-        if (go && IsAlive(go)) if (void* t = GOTransform(go)) SetLocalScale(t, Vector3(1, 1, 1));
-    };
+    // v4.3.2: route resets through the cached scale helpers so subsequent
+    // AnimateUI/RefreshKeyboard writes stay in sync with what is actually applied.
+    auto scale1 = [](auto& e) { ScaleUiOne(e); };
 
     // ---- header / brand / chip / close / sidebar chrome
-    scale1(glowBg.go); scale1(topBar.go); scale1(sidebarAccent.go); scale1(sidebarBg.go);
+    scale1(glowBg); scale1(topBar); scale1(sidebarAccent); scale1(sidebarBg);
     PositionUiImage(brandBg, -262.f, 362.f, 46.f, 46.f);
     PositionUiText(brandT, -262.f, 362.f, 44.f, 40.f);
     PositionUiText(headerT, -102.f, 372.f, 260.f, 28.f);
@@ -2863,8 +2993,8 @@ void Menu::ResetAnimatedPositions() {
     Rect sir = SideInfoRect();
     PositionUiImage(sideInfoBg, sir.cx(), sir.cy(), sir.w(), sir.h());
     PositionUiText(sideInfoT, -438.f, -328.5f, 226.f, 86.f);
-    scale1(brandBg.go); scale1(activeBg.go); scale1(closeBg.go);
-    scale1(brandT.go); scale1(activeT.go); scale1(closeT.go);
+    scale1(brandBg); scale1(activeBg); scale1(closeBg);
+    scale1(brandT); scale1(activeT); scale1(closeT);
 
     // ---- category rail
     for (int i = 0; i < nCats; i++) {
@@ -2875,13 +3005,13 @@ void Menu::ResetAnimatedPositions() {
         PositionUiImage(catDot[i], r.x1 - 15.f, r.cy(), 7.f, 7.f);
         PositionUiText(catNumT[i], r.x0 + 22.f, r.cy(), 26.f, 26.f);
         PositionUiText(catT[i], r.cx() + 12.f, r.cy(), r.w() - 72.f, 28.f);
-        scale1(catGlow[i].go); scale1(catBg[i].go); scale1(catAccent[i].go);
-        scale1(catDot[i].go); scale1(catNumT[i].go); scale1(catT[i].go);
+        scale1(catGlow[i]); scale1(catBg[i]); scale1(catAccent[i]);
+        scale1(catDot[i]); scale1(catNumT[i]); scale1(catT[i]);
     }
 
     // ---- sub-tab strip
     {
-        auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+        const auto& gnames = GroupNames(catIndex);
         int nGroups = (int) gnames.size();
         for (int g = 0; g < MAX_GROUPS; g++) {
             uiGrpHoverT[g] = 0.f;
@@ -2891,7 +3021,7 @@ void Menu::ResetAnimatedPositions() {
                 PositionUiImage(grpBg[g], gr.cx(), gr.cy(), gr.w(), kGrpH);
                 PositionUiImage(grpAccent[g], gr.cx(), GrpAccentCy(gr), gr.w(), kGrpAccentH);
                 PositionUiText(grpT[g], gr.cx(), GrpTextCy(gr), gr.w() - 10.f, kGrpH - 8.f);
-                scale1(grpBg[g].go); scale1(grpAccent[g].go); scale1(grpT[g].go);
+                scale1(grpBg[g]); scale1(grpAccent[g]); scale1(grpT[g]);
             }
         }
     }
@@ -2906,9 +3036,9 @@ void Menu::ResetAnimatedPositions() {
         PositionUiText(itemT[i], r.cx() - 50.f, r.cy(), 668.f, itemH - 8.f);
         PositionUiImage(itemValBg[i], valX, r.cy(), kValPillW, 26.f);
         PositionUiText(itemValT[i], valX, r.cy(), kValPillW - 10.f, 24.f);
-        scale1(itemGlow[i].go); scale1(itemBg[i].go); scale1(itemAccent[i].go);
-        scale1(itemT[i].go); scale1(itemValBg[i].go); scale1(itemValT[i].go);
-        scale1(itemTrack[i].go); scale1(itemFill[i].go); scale1(itemThumb[i].go);
+        scale1(itemGlow[i]); scale1(itemBg[i]); scale1(itemAccent[i]);
+        scale1(itemT[i]); scale1(itemValBg[i]); scale1(itemValT[i]);
+        scale1(itemTrack[i]); scale1(itemFill[i]); scale1(itemThumb[i]);
         PositionSliderSlot(i, r.cx(), r.cy(), 1.f);
     }
 
@@ -2916,8 +3046,8 @@ void Menu::ResetAnimatedPositions() {
     Rect nr = NotifRect();
     PositionUiImage(notifBg, nr.cx(), nr.cy(), nr.w(), nr.h());
     PositionUiText(notifT, nr.cx(), GrpTextCy(nr), nr.w() - 24.f, nr.h() - 8.f);
-    scale1(notifBg.go);
-    scale1(notifT.go);
+    scale1(notifBg);
+    scale1(notifT);
 
     // ---- description card + footer
     Rect dr = DescRect();
@@ -2934,13 +3064,13 @@ void Menu::ResetAnimatedPositions() {
     PositionUiImage(nextBg, nx.cx(), nx.cy(), nx.w(), nx.h());
     PositionUiText(prevT, pr.cx(), pr.cy(), pr.w() - 8.f, 38.f);
     PositionUiText(nextT, nx.cx(), nx.cy(), nx.w() - 8.f, 38.f);
-    scale1(prevBg.go); scale1(nextBg.go); scale1(prevT.go); scale1(nextT.go);
+    scale1(prevBg); scale1(nextBg); scale1(prevT); scale1(nextT);
     Rect hr = HomeRect(), br = BackRect();
     PositionUiImage(homeBg, hr.cx(), hr.cy(), hr.w(), hr.h());
     PositionUiImage(backBg, br.cx(), br.cy(), br.w(), br.h());
     PositionUiText(homeT, hr.cx(), hr.cy(), hr.w() - 8.f, 32.f);
     PositionUiText(backT, br.cx(), br.cy(), br.w() - 8.f, 32.f);
-    scale1(homeBg.go); scale1(backBg.go); scale1(homeT.go); scale1(backT.go);
+    scale1(homeBg); scale1(backBg); scale1(homeT); scale1(backT);
     PositionUiImage(pageTrackBg, 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 6.f, kScrollTopY - kScrollBotY);
     {
         float trackH = kScrollTopY - kScrollBotY;
@@ -2950,7 +3080,7 @@ void Menu::ResetAnimatedPositions() {
         float cy = kScrollTopY - th * 0.5f - frac * (trackH - th);
         PositionUiImage(pageThumbBg, 574.f, cy, 12.f, th);
     }
-    scale1(pageThumbBg.go);
+    scale1(pageThumbBg);
 
     // ---- dropdown popup overlay (built last, drawn above the rows)
     {
@@ -2962,13 +3092,13 @@ void Menu::ResetAnimatedPositions() {
         PositionUiImage(ddTitleBg, 137.f, 248.f, 842.f, 40.f);
         PositionUiText(ddTitleT, 137.f, 248.f, 812.f, 34.f);
         PositionUiText(ddHintT, 137.f, -135.f, 812.f, 24.f);
-        scale1(ddPanelBg.go); scale1(ddTitleBg.go); scale1(ddTitleT.go); scale1(ddHintT.go);
+        scale1(ddPanelBg); scale1(ddTitleBg); scale1(ddTitleT); scale1(ddHintT);
         for (int j = 0; j < DD_SLOTS; j++) {
             Rect orc = DdOptionRect(j);
             PositionUiImage(ddOptBg[j], orc.cx(), orc.cy(), orc.w(), orc.h());
             PositionUiImage(ddOptAccent[j], orc.x0 + 14.f, orc.cy(), 7.f, orc.h() - 14.f);
             PositionUiText(ddOptT[j], orc.x0 + 42.f + (orc.w() - 56.f) * 0.5f, orc.cy(), orc.w() - 56.f, 32.f);
-            scale1(ddOptBg[j].go); scale1(ddOptAccent[j].go); scale1(ddOptT[j].go);
+            scale1(ddOptBg[j]); scale1(ddOptAccent[j]); scale1(ddOptT[j]);
         }
         if (ddN > DD_SLOTS) {
             Rect tr = DdTrackRect();
@@ -2981,7 +3111,7 @@ void Menu::ResetAnimatedPositions() {
             float cy = tr.y1 - th * 0.5f - frac * (trackH - th);
             PositionUiImage(ddScrollTrack, tr.cx(), tr.cy(), 8.f, trackH);
             PositionUiImage(ddScrollThumb, tr.cx(), cy, 12.f, th);
-            scale1(ddScrollTrack.go); scale1(ddScrollThumb.go);
+            scale1(ddScrollTrack); scale1(ddScrollThumb);
         }
     }
 
@@ -3017,11 +3147,18 @@ void Menu::AnimateUI(float rd) {
     float sf = 0.86f + 0.14f * e;
     if (uiRootTr && IsAlive(uiRootTr)) {
         float s = uiBaseScale * sf;
-        SetLocalScale(uiRootTr, Vector3(s, s, s));
+        // v4.3.2: skip unchanged root scale / CanvasGroup alpha once the open spring settles.
+        if (std::fabs(s - uiRootScaleApplied) > 1e-7f) {
+            SetLocalScale(uiRootTr, Vector3(s, s, s));
+            uiRootScaleApplied = s;
+        }
     }
     if (uiCanvasGroup) {
         float al = reduceMotion ? t : std::min(1.f, t * 1.5f);
-        SetCanvasGroupAlpha(uiCanvasGroup, al);
+        if (std::fabs(al - uiCanvasAlphaApplied) > 1e-5f) {
+            SetCanvasGroupAlpha(uiCanvasGroup, al);
+            uiCanvasAlphaApplied = al;
+        }
     }
     static bool dbgSettleLogged = false;
     if (uiOpenTarget <= 0.f) dbgSettleLogged = false;
@@ -3042,9 +3179,9 @@ void Menu::AnimateUI(float rd) {
     if (!open) return;
 
     int nCats = std::min((int) cats.size(), MAX_CATS);
-    int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
-    auto gnames = cats.empty() ? std::vector<std::string>() : GroupNames(catIndex);
+    const auto& gnames = GroupNames(catIndex);
     int nGroups = (int) gnames.size();
+    int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
     float kH = reduceMotion ? 1.f : 1.f - std::exp(-rd * 19.f * animSpeed);
     float kP = reduceMotion ? 1.f : std::exp(-rd * 9.5f * animSpeed);
 
@@ -3098,169 +3235,171 @@ void Menu::AnimateUI(float rd) {
     uiToastT += (toastTarget - uiToastT) * kT;
     if (std::fabs(toastTarget - uiToastT) < 0.002f) uiToastT = toastTarget;
 
-    // ---- pointer pulse
-    if (pointerDotGo && IsAlive(pointerDotGo) && ActiveSelf(pointerDotGo)) {
-        void* pt = GOTransform(pointerDotGo);
-        if (pt) {
-            float ps = 0.022f * (1.f + (reduceMotion ? 0.f : 0.16f * std::sin(uiAccentPhase * 4.2f)));
-            SetLocalScale(pt, Vector3(ps, ps, ps));
-        }
-    }
-
+    // v4.3.2: the structural layout pass only runs while something is actually moving.
+    // Ambient breathing and the pointer pulse live in the lightweight layer below, so
+    // an idle open menu no longer repositions/scales every widget on every frame.
     bool anim = std::fabs(uiOpenT - uiOpenTarget) > 0.003f || uiPageSlide > 0.f || uiCatPulse > 0.f ||
                 std::fabs(uiToastT - toastTarget) > 0.003f || uiPageBounce > 0.f || uiFadeT > 0.f;
-    if (uiAmbientFx && uiGlowOn && !reduceMotion) anim = true;
-    for (int i = 0; i < ANIM_SLOTS; i++) {
-        if (uiHoverT[i] > 0.001f && uiHoverT[i] < 0.999f) anim = true;
+    for (int i = 0; i < ANIM_SLOTS && !anim; i++) {
+        if (uiHoverT[i] > 0.0005f) anim = true;
         if (uiPressT[i] > 0.f) anim = true;
     }
-    for (int g = 0; g < MAX_GROUPS; g++) {
-        if (uiGrpHoverT[g] > 0.001f && uiGrpHoverT[g] < 0.999f) anim = true;
+    for (int g = 0; g < MAX_GROUPS && !anim; g++) {
+        if (uiGrpHoverT[g] > 0.0005f) anim = true;
         if (uiGrpPressT[g] > 0.f) anim = true;
     }
-    for (int i = 0; i < ITEM_SLOTS; i++)
+    for (int i = 0; i < ITEM_SLOTS && !anim; i++)
         if (uiFlashT[i] > 0.f) anim = true;
-    if (!anim) {
-        if (uiAnimActive) {
-            ResetAnimatedPositions();
-            uiAnimActive = false;
-        }
-        return;
-    }
-    uiAnimActive = true;
 
-    auto easeOut = [](float x) {
-        if (x < 0.f) x = 0.f;
-        if (x > 1.f) x = 1.f;
-        return 1.f - (1.f - x) * (1.f - x);
-    };
-    auto setScale = [](void* go, float sc) {
-        if (go && IsAlive(go)) if (void* gt = GOTransform(go)) SetLocalScale(gt, Vector3(sc, sc, 1.f));
-    };
-    // ---- ambient glow breathing (v4.0)
+    if (anim) {
+        uiAnimActive = true;
+        auto easeOut = [](float x) {
+            if (x < 0.f) x = 0.f;
+            if (x > 1.f) x = 1.f;
+            return 1.f - (1.f - x) * (1.f - x);
+        };
+
+        // ---- staggered open + page slide for category rail
+        float catH = StyleCatH(uiStyleIdx), catAW = StyleCatAccentW(uiStyleIdx);
+        float catDen = std::max(0.05f, 1.f - (float) (MAX_CATS - 1) * 0.022f);
+        for (int i = 0; i < nCats; i++) {
+            Rect r = CatRect(i);
+            float st = easeOut((uiOpenT - i * 0.022f) / catDen);
+            float ox = -(1.f - st) * 16.f;
+            float sc = 1.f + (i == catIndex ? 0.045f * uiCatPulse : 0.f);
+            PositionUiImage(catGlow[i], r.cx() + ox, r.cy(), r.w() + 8.f, catH + 8.f);
+            PositionUiImage(catBg[i], r.cx() + ox, r.cy(), r.w(), catH);
+            PositionUiImage(catAccent[i], r.x0 + 8.f + catAW * 0.5f + ox, r.cy(), catAW, catH - 14.f);
+            PositionUiImage(catDot[i], r.x1 - 15.f + ox, r.cy(), 7.f, 7.f);
+            PositionUiText(catNumT[i], r.x0 + 22.f + ox, r.cy(), 26.f, 26.f);
+            PositionUiText(catT[i], r.cx() + 12.f + ox, r.cy(), r.w() - 72.f, 28.f);
+            ScaleUiImage(catGlow[i], sc, sc);
+            ScaleUiImage(catBg[i], sc, sc);
+            ScaleUiImage(catAccent[i], sc, sc);
+            ScaleUiImage(catDot[i], sc, sc);
+            ScaleUiText(catNumT[i], sc, sc);
+            ScaleUiText(catT[i], sc, sc);
+        }
+
+        // ---- sub-tab strip hover / press feedback
+        if (nGroups > 1) {
+            for (int g = 0; g < nGroups && g < MAX_GROUPS; g++) {
+                Rect r = GroupTabRect(g, nGroups);
+                float h = uiGrpHoverT[g], p = uiGrpPressT[g];
+                float sc = 1.f + h * 0.035f - p * 0.06f;
+                float oy = h * 1.5f;
+                PositionUiImage(grpBg[g], r.cx(), r.cy() + oy, r.w(), kGrpH);
+                PositionUiImage(grpAccent[g], r.cx(), GrpAccentCy(r) + oy, r.w(), kGrpAccentH);
+                PositionUiText(grpT[g], r.cx(), GrpTextCy(r) + oy, r.w() - 10.f, kGrpH - 8.f);
+                ScaleUiImage(grpBg[g], sc, sc);
+                ScaleUiImage(grpAccent[g], sc, sc);
+                ScaleUiText(grpT[g], sc, sc);
+            }
+        }
+
+        // ---- staggered open + page slide + hover/press pop for item rows
+        float itemH = StyleItemH(uiStyleIdx), itemAW = StyleItemAccentW(uiStyleIdx);
+        float itemDen = std::max(0.05f, 1.f - 7.f * 0.035f);
+        float slide = reduceMotion ? 0.f : uiPageDir * 82.f * uiPageSlide;
+        if (uiTransitionIdx == 1 || uiTransitionIdx == 2) slide = 0.f;
+        for (int i = 0; i < ITEM_SLOTS; i++) {
+            const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
+            if (!mp) continue;
+            const Mod& m = *mp;
+            Rect r = ItemRect(i);
+            float st = easeOut((uiOpenT - i * 0.035f) / itemDen);
+            float oy = (1.f - st) * 20.f;
+            if (uiTransitionIdx == 1) oy = 0.f;
+            if (uiTransitionIdx == 2) oy = 0.f;
+            if (uiTransitionIdx == 3) oy += std::sin(uiPageSlide * 3.14159265f) * 16.f * (uiPageDir >= 0 ? 1.f : -1.f);
+            int ai = MAX_CATS + i;
+            float h = uiHoverT[ai], p = uiPressT[ai], f = uiFlashT[i];
+            float sc = 1.f + h * 0.012f - p * 0.022f + f * 0.055f;
+            if (uiTransitionIdx == 2) sc *= 1.f - 0.075f * uiPageSlide;
+            if (uiTransitionIdx == 1) sc *= 1.f + 0.035f * uiFadeT;
+            if (uiTransitionIdx == 3 && uiPageSlide > 0.f)
+                sc *= 1.f + 0.03f * std::sin(uiPageSlide * 3.14159265f);
+            bool active = (m.type == ModType::Toggle && m.enabled) || (m.type == ModType::Cycle && m.cycleIndex > 0);
+            float accentW = itemAW + f * (uiStyleIdx == 5 ? 10.f : 12.f) +
+                            (active ? 1.5f + 1.5f * (0.5f + 0.5f * std::sin(uiAccentPhase * 3.f)) : 0.f);
+            float x = r.cx() + slide;
+            float y = r.cy() - oy;
+            float valX = r.x1 - 14.f - kValPillW * 0.5f + slide;
+            PositionUiImage(itemGlow[i], x, y, r.w() + 8.f, itemH + 8.f);
+            PositionUiImage(itemBg[i], x, y, r.w(), itemH);
+            PositionUiImage(itemAccent[i], r.x0 + 12.f + accentW * 0.5f + slide, y, accentW, itemH - 16.f);
+            PositionUiText(itemT[i], x - 50.f, y, 668.f, itemH - 8.f);
+            PositionUiImage(itemValBg[i], valX, y, kValPillW, 26.f);
+            PositionUiText(itemValT[i], valX, y, kValPillW - 10.f, 24.f);
+            ScaleUiImage(itemGlow[i], sc, sc);
+            ScaleUiImage(itemBg[i], sc, sc);
+            ScaleUiImage(itemAccent[i], sc, sc);
+            ScaleUiText(itemT[i], sc, sc);
+            ScaleUiImage(itemValBg[i], sc, sc);
+            ScaleUiText(itemValT[i], sc, sc);
+            PositionSliderSlot(i, x, y, sc);
+        }
+
+        // ---- toast slide / pop (only animates while a toast or bind prompt is active)
+        bool toastOn = pendingBind || (notifications && !notif.empty() && realNow < notifUntil);
+        float toastOff = toastOn ? (1.f - uiToastT) * 10.f : 0.f;
+        Rect nr = NotifRect();
+        PositionUiImage(notifBg, nr.cx(), nr.cy() + toastOff, nr.w(), nr.h());
+        PositionUiText(notifT, nr.cx(), GrpTextCy(nr) + toastOff, nr.w() - 24.f, nr.h() - 8.f);
+        float ts = toastOn ? (0.94f + 0.06f * uiToastT) : 1.f;
+        ScaleUiImage(notifBg, ts, ts);
+        ScaleUiText(notifT, ts, ts);
+
+        // ---- bottom buttons: hover lift, press sink, page bounce
+        {
+            Rect br[5] = {PrevRect(), NextRect(), CloseRect(), HomeRect(), BackRect()};
+            UiImage* bi[5] = {&prevBg, &nextBg, &closeBg, &homeBg, &backBg};
+            UiText* bt[5] = {&prevT, &nextT, &closeT, &homeT, &backT};
+            float bh[5] = {38.f, 38.f, 32.f, 32.f, 32.f};
+            float bpad[5] = {8.f, 8.f, 4.f, 6.f, 6.f};
+            float bounce = uiPageBounce > 0.f ? std::sin(uiPageBounce * 3.14159265f) * 9.f : 0.f;
+            for (int b = 0; b < 5; b++) {
+                int ai = bBase + b;
+                float h = uiHoverT[ai], p = uiPressT[ai];
+                float sc = 1.f + h * 0.05f - p * 0.085f;
+                float dx = 0.f;
+                if (b == 0) dx = -bounce;
+                else if (b == 1) dx = bounce;
+                float cx = br[b].cx() + dx, cy = br[b].cy();
+                PositionUiImage(*bi[b], cx, cy, br[b].w(), br[b].h());
+                PositionUiText(*bt[b], cx, cy, br[b].w() - bpad[b], bh[b]);
+                ScaleUiImage(*bi[b], sc, sc);
+                ScaleUiText(*bt[b], sc, sc);
+            }
+        }
+    } else if (uiAnimActive) {
+        // Structural motion finished: snap every widget to its resting transform once.
+        ResetAnimatedPositions();
+        uiAnimActive = false;
+    }
+
+    // ---- lightweight always-on layer: ambient breathing + pointer pulse (cached scales,
+    // so settled frames cost no native UI calls).
     if (uiAmbientFx && uiGlowOn && !reduceMotion) {
         float gp = 0.5f + 0.5f * std::sin(uiGlowPhase * 2.1f);
         float gp2 = 0.5f + 0.5f * std::sin(uiGlowPhase * 1.3f + 1.1f);
-        auto pulse = [](void* go, float sx, float sy) {
-            if (go && IsAlive(go)) if (void* t = GOTransform(go)) SetLocalScale(t, Vector3(sx, sy, 1.f));
-        };
-        pulse(glowBg.go, 1.f + 0.012f * gp, 1.f + 0.012f * gp);
-        pulse(brandBg.go, 1.f + 0.055f * gp2, 1.f + 0.055f * gp2);
-        pulse(sidebarAccent.go, 1.f, 1.f + 0.035f * gp);
-        pulse(topBar.go, 1.f + 0.025f * gp, 1.f);
+        float g1 = 1.f + 0.012f * gp;
+        float g2 = 1.f + 0.055f * gp2;
+        ScaleUiImage(glowBg, g1, g1);
+        ScaleUiImage(brandBg, g2, g2);
+        ScaleUiImage(sidebarAccent, 1.f, 1.f + 0.035f * gp);
+        ScaleUiImage(topBar, 1.f + 0.025f * gp, 1.f);
+    } else {
+        ScaleUiOne(glowBg);
+        ScaleUiOne(brandBg);
+        ScaleUiOne(sidebarAccent);
+        ScaleUiOne(topBar);
     }
-
-    // ---- staggered open + page slide for category rail
-    float catH = StyleCatH(uiStyleIdx), catAW = StyleCatAccentW(uiStyleIdx);
-    float catDen = std::max(0.05f, 1.f - (float) (MAX_CATS - 1) * 0.022f);
-    for (int i = 0; i < nCats; i++) {
-        Rect r = CatRect(i);
-        float st = easeOut((uiOpenT - i * 0.022f) / catDen);
-        float ox = -(1.f - st) * 16.f;
-        float sc = 1.f + (i == catIndex ? 0.045f * uiCatPulse : 0.f);
-        PositionUiImage(catGlow[i], r.cx() + ox, r.cy(), r.w() + 8.f, catH + 8.f);
-        PositionUiImage(catBg[i], r.cx() + ox, r.cy(), r.w(), catH);
-        PositionUiImage(catAccent[i], r.x0 + 8.f + catAW * 0.5f + ox, r.cy(), catAW, catH - 14.f);
-        PositionUiImage(catDot[i], r.x1 - 15.f + ox, r.cy(), 7.f, 7.f);
-        PositionUiText(catNumT[i], r.x0 + 22.f + ox, r.cy(), 26.f, 26.f);
-        PositionUiText(catT[i], r.cx() + 12.f + ox, r.cy(), r.w() - 72.f, 28.f);
-        setScale(catGlow[i].go, sc);
-        setScale(catBg[i].go, sc);
-        setScale(catAccent[i].go, sc);
-        setScale(catDot[i].go, sc);
-        setScale(catNumT[i].go, sc);
-        setScale(catT[i].go, sc);
-    }
-
-    // ---- sub-tab strip hover / press feedback
-    if (nGroups > 1) {
-        for (int g = 0; g < nGroups && g < MAX_GROUPS; g++) {
-            Rect r = GroupTabRect(g, nGroups);
-            float h = uiGrpHoverT[g], p = uiGrpPressT[g];
-            float sc = 1.f + h * 0.035f - p * 0.06f;
-            float oy = h * 1.5f;
-            PositionUiImage(grpBg[g], r.cx(), r.cy() + oy, r.w(), kGrpH);
-            PositionUiImage(grpAccent[g], r.cx(), GrpAccentCy(r) + oy, r.w(), kGrpAccentH);
-            PositionUiText(grpT[g], r.cx(), GrpTextCy(r) + oy, r.w() - 10.f, kGrpH - 8.f);
-            setScale(grpBg[g].go, sc);
-            setScale(grpAccent[g].go, sc);
-            setScale(grpT[g].go, sc);
-        }
-    }
-
-    // ---- staggered open + page slide + hover/press pop for item rows
-    float itemH = StyleItemH(uiStyleIdx), itemAW = StyleItemAccentW(uiStyleIdx);
-    float itemDen = std::max(0.05f, 1.f - 7.f * 0.035f);
-    float slide = reduceMotion ? 0.f : uiPageDir * 82.f * uiPageSlide;
-    if (uiTransitionIdx == 1 || uiTransitionIdx == 2) slide = 0.f;
-    for (int i = 0; i < ITEM_SLOTS; i++) {
-        const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
-        if (!mp) continue;
-        const Mod& m = *mp;
-        Rect r = ItemRect(i);
-        float st = easeOut((uiOpenT - i * 0.035f) / itemDen);
-        float oy = (1.f - st) * 20.f;
-        if (uiTransitionIdx == 1) oy = 0.f;
-        if (uiTransitionIdx == 2) oy = 0.f;
-        if (uiTransitionIdx == 3) oy += std::sin(uiPageSlide * 3.14159265f) * 16.f * (uiPageDir >= 0 ? 1.f : -1.f);
-        int ai = MAX_CATS + i;
-        float h = uiHoverT[ai], p = uiPressT[ai], f = uiFlashT[i];
-        float sc = 1.f + h * 0.012f - p * 0.022f + f * 0.055f;
-        if (uiTransitionIdx == 2) sc *= 1.f - 0.075f * uiPageSlide;
-        if (uiTransitionIdx == 1) sc *= 1.f + 0.035f * uiFadeT;
-        if (uiTransitionIdx == 3 && uiPageSlide > 0.f)
-            sc *= 1.f + 0.03f * std::sin(uiPageSlide * 3.14159265f);
-        bool active = (m.type == ModType::Toggle && m.enabled) || (m.type == ModType::Cycle && m.cycleIndex > 0);
-        float accentW = itemAW + f * (uiStyleIdx == 5 ? 10.f : 12.f) +
-                        (active ? 1.5f + 1.5f * (0.5f + 0.5f * std::sin(uiAccentPhase * 3.f)) : 0.f);
-        float x = r.cx() + slide;
-        float y = r.cy() - oy;
-        float valX = r.x1 - 14.f - kValPillW * 0.5f + slide;
-        PositionUiImage(itemGlow[i], x, y, r.w() + 8.f, itemH + 8.f);
-        PositionUiImage(itemBg[i], x, y, r.w(), itemH);
-        PositionUiImage(itemAccent[i], r.x0 + 12.f + accentW * 0.5f + slide, y, accentW, itemH - 16.f);
-        PositionUiText(itemT[i], x - 50.f, y, 668.f, itemH - 8.f);
-        PositionUiImage(itemValBg[i], valX, y, kValPillW, 26.f);
-        PositionUiText(itemValT[i], valX, y, kValPillW - 10.f, 24.f);
-        setScale(itemGlow[i].go, sc);
-        setScale(itemBg[i].go, sc);
-        setScale(itemAccent[i].go, sc);
-        setScale(itemT[i].go, sc);
-        setScale(itemValBg[i].go, sc);
-        setScale(itemValT[i].go, sc);
-        PositionSliderSlot(i, x, y, sc);
-    }
-
-    // ---- toast slide / pop (only animates while a toast or bind prompt is active)
-    bool toastOn = pendingBind || (notifications && !notif.empty() && realNow < notifUntil);
-    float toastOff = toastOn ? (1.f - uiToastT) * 10.f : 0.f;
-    Rect nr = NotifRect();
-    PositionUiImage(notifBg, nr.cx(), nr.cy() + toastOff, nr.w(), nr.h());
-    PositionUiText(notifT, nr.cx(), GrpTextCy(nr) + toastOff, nr.w() - 24.f, nr.h() - 8.f);
-    float ts = toastOn ? (0.94f + 0.06f * uiToastT) : 1.f;
-    setScale(notifBg.go, ts);
-    setScale(notifT.go, ts);
-
-    // ---- bottom buttons: hover lift, press sink, page bounce
-    {
-        Rect br[5] = {PrevRect(), NextRect(), CloseRect(), HomeRect(), BackRect()};
-        UiImage* bi[5] = {&prevBg, &nextBg, &closeBg, &homeBg, &backBg};
-        UiText* bt[5] = {&prevT, &nextT, &closeT, &homeT, &backT};
-        float bh[5] = {38.f, 38.f, 32.f, 32.f, 32.f};
-        float bpad[5] = {8.f, 8.f, 4.f, 6.f, 6.f};
-        float bounce = uiPageBounce > 0.f ? std::sin(uiPageBounce * 3.14159265f) * 9.f : 0.f;
-        for (int b = 0; b < 5; b++) {
-            int ai = bBase + b;
-            float h = uiHoverT[ai], p = uiPressT[ai];
-            float sc = 1.f + h * 0.05f - p * 0.085f;
-            float dx = 0.f;
-            if (b == 0) dx = -bounce;
-            else if (b == 1) dx = bounce;
-            float cx = br[b].cx() + dx, cy = br[b].cy();
-            PositionUiImage(*bi[b], cx, cy, br[b].w(), br[b].h());
-            PositionUiText(*bt[b], cx, cy, br[b].w() - bpad[b], bh[b]);
-            setScale(bi[b]->go, sc);
-            setScale(bt[b]->go, sc);
+    if (pointerDotGo && pointerDotActive && IsAlive(pointerDotGo)) {
+        float ps = 0.022f * (1.f + (reduceMotion ? 0.f : 0.16f * std::sin(uiAccentPhase * 4.2f)));
+        if (std::fabs(ps - pointerDotScale) > 1e-4f) {
+            void* pt = GOTransform(pointerDotGo);
+            if (pt) { SetLocalScale(pt, Vector3(ps, ps, ps)); pointerDotScale = ps; }
         }
     }
 }
@@ -3417,8 +3556,8 @@ void Menu::SetKeyboardUiVisible(bool on) {
         for (auto& k : kbKeys) {
             SetGoActive(k.bg.go, false);
             SetGoActive(k.label.go, false);
-            if (void* tr = GOTransform(k.bg.go)) SetLocalScale(tr, Vector3(1.f, 1.f, 1.f));
-            if (void* tr = GOTransform(k.label.go)) SetLocalScale(tr, Vector3(1.f, 1.f, 1.f));
+            ScaleUiOne(k.bg);
+            ScaleUiOne(k.label);
         }
         kbHoverT.clear();
         kbPressT.clear();
@@ -3463,7 +3602,11 @@ void Menu::RefreshKeyboard(float rd) {
     for (size_t i = 0; i < kbKeys.size(); i++) {
         KbKey& k = kbKeys[i];
         float target = (kbHover == (int) i) ? 1.f : 0.f;
-        if (i < kbHoverT.size()) kbHoverT[i] += (target - kbHoverT[i]) * kH;
+        if (i < kbHoverT.size()) {
+            kbHoverT[i] += (target - kbHoverT[i]) * kH;
+            // Snap once settled so settled keys stop producing tiny scale/color changes.
+            if (std::fabs(target - kbHoverT[i]) < 0.002f) kbHoverT[i] = target;
+        }
         if (i < kbPressT.size()) {
             if (rd > 0.f) kbPressT[i] *= kP;
             if (kbPressT[i] < 0.01f) kbPressT[i] = 0.f;
@@ -3498,8 +3641,8 @@ void Menu::RefreshKeyboard(float rd) {
         tc.a = 1.f;
         SetUiTextColor(k.label, tc);
         float sc = 1.f + h * 0.045f - p * 0.06f;
-        if (void* tr = GOTransform(k.bg.go)) SetLocalScale(tr, Vector3(sc, sc, 1.f));
-        if (void* tr = GOTransform(k.label.go)) SetLocalScale(tr, Vector3(sc, sc, 1.f));
+        ScaleUiImage(k.bg, sc, sc);
+        ScaleUiText(k.label, sc, sc);
     }
 }
 
@@ -3680,6 +3823,7 @@ void Menu::HandleMenuPointer() {
             if (newHover != hoverSlot) {
                 hoverSlot = newHover;
                 uiDirtyText = true;
+                uiNextColorRefresh = 0.f; // hover changes refresh colours immediately
             }
         }
         if (ddOpenSlot >= 0) {

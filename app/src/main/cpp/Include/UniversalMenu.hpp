@@ -218,6 +218,10 @@ public:
         std::string last;
         Color color{1, 1, 1, 1};
         bool hasColor = false;
+        // v4.3.2 layout/animation caches: skip unchanged RectTransform/scale calls.
+        float rX = 0.f, rY = 0.f, rW = -1.f, rH = -1.f;
+        float scX = 1.f, scY = 1.f;
+        bool hasRect = false, hasScale = false;
     };
     struct UiImage {
         void* go = nullptr;
@@ -225,6 +229,10 @@ public:
         void* rt = nullptr;
         Color color{1, 1, 1, 1};
         bool hasColor = false;
+        // v4.3.2 layout/animation caches: skip unchanged RectTransform/scale calls.
+        float rX = 0.f, rY = 0.f, rW = -1.f, rH = -1.f;
+        float scX = 1.f, scY = 1.f;
+        bool hasRect = false, hasScale = false;
     };
 
     bool uiCreated = false;
@@ -1332,8 +1340,8 @@ public:
     void RefreshColors(bool force = false);
     std::string ModLabel(const Mod& m);
     void AssignGroups();
-    std::vector<std::string> GroupNames(int cat) const;
-    std::vector<int> VisibleMods(int cat) const;
+    const std::vector<std::string>& GroupNames(int cat) const;
+    const std::vector<int>& VisibleMods(int cat) const;
     int VisibleModCount(int cat) const;
     Mod* VisibleModAt(int cat, int visIdx);
     const Mod* VisibleModAt(int cat, int visIdx) const;
@@ -1481,6 +1489,29 @@ public:
     void ClampDropdownScroll();
     void SelectDropdownOption(int absIdx);
     void ScrollDropdown(int delta);
+
+    // ---- v4.3.2: mod-list caches, UI throttling + pointer state caches (appended)
+    int modCacheEpoch = 1;
+    mutable int groupCacheEpoch[MAX_CATS] = {};
+    mutable int groupCacheCnt[MAX_CATS] = {};
+    mutable std::vector<std::string> groupCache[MAX_CATS];
+    mutable int visCacheEpoch[MAX_CATS] = {};
+    mutable int visCacheCnt[MAX_CATS] = {};
+    mutable int visCacheGroup[MAX_CATS] = {};
+    mutable std::vector<int> visCache[MAX_CATS];
+    float uiNextColorRefresh = 0.f;
+    float uiRootScaleApplied = -1.f;
+    float uiCanvasAlphaApplied = -1.f;
+    bool pointerDotActive = false;
+    bool pointerDotPosValid = false;
+    bool pointerDotColValid = false;
+    Vector3 pointerDotPos{};
+    Color pointerDotCol{1, 1, 1, 1};
+    float pointerDotScale = -1.f;
+    bool pointerLinePosValid = false;
+    bool pointerLineColValid = false;
+    Vector3 pointerLineP0{}, pointerLineP1{};
+    Color pointerLineCol{1, 1, 1, 1};
 };
 
 extern Menu* g_menu;

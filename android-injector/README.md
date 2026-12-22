@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.1.5** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.3.2** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 payload (`frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -21,12 +21,17 @@ needed.
 
 1. Install `ME-Injector.apk` on the headset.
 2. Open **ME Injector** and press **START — grant root (su)**.
-   - Approve the KernelSU / Magisk superuser prompt on your headset.
-   - If your setup hides `su` from apps until they are granted (for example
-     a su-hiding module), grant ME Injector superuser access in the root
-     manager first, then press **START** again.
-3. The app extracts the bundled payload to `/data/local/tmp/me` (first run
-   only, ~40 MB) and opens the interactive injector menu in the output panel.
+   - Approve the SukiSU / KernelSU / Magisk superuser prompt on your headset.
+   - If no prompt appears, or START reports that `su` could not be started,
+     press **Root help** to open the root manager and enable **ME Injector**
+     (`dev.beans745.meinjector`) under Superuser.
+   - If ME Injector is not listed there, a su-hiding module is blocking the
+     request (this is common with the **ReBalance SU Hider** module on Quest).
+     Temporarily disable that module or add ME Injector to the manager's
+     allowlist, then press **START** again.
+3. The app extracts the bundled v4.3.2 payload to `/data/local/tmp/me` (first
+   run or when the bundle changes, ~40 MB) and opens the interactive injector
+   menu in the output panel.
 4. Open your Unity game first, then inject:
    - **a Auto-inject** — inject the foreground game, or the only running
      Unity game.
@@ -47,17 +52,21 @@ injector menu process.
 
 ## What is verified
 
-Verified on Quest 3S (Android 14, KernelSU):
+Verified on Quest 3S (Android 14, SukiSU / KernelSU):
 
 - APK installs and launches; UI renders in the Quest 2D panel.
 - Root session starts through `su`, installs/extracts the bundled payload
   from the APK to `/data/local/tmp/me`, and the interactive menu runs.
 - Foreground/Unity process detection, known game list, status/logs actions.
+- v4.3.2 adds a **Root help** button and tries `su`, `/system/bin/su`,
+  `/system/xbin/su`, `/sbin/su`, `/debug_ramdisk/su`, and the KernelSU /
+  Magisk paths. If `su` is hidden by a module, the app explains exactly
+  how to grant it instead of silently failing.
 
-**Not yet live-tested:** the actual two-stage `dlopen` -> fresh-attach
-`JNI_OnLoad` injection into a running game. The app runs the same `me.sh`
-two-stage flow as the on-device bundle; if an injection fails, use
-**l Logs** / `sh /data/local/tmp/me/me.sh logs`.
+**Not yet live-tested through the APK:** the actual two-stage `dlopen` ->
+fresh-attach `JNI_OnLoad` injection into a running game. The app runs the
+same `me.sh` two-stage flow as the on-device bundle; if an injection fails,
+use **l Logs** / `sh /data/local/tmp/me/me.sh logs`.
 
 ## Rebuild
 

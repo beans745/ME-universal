@@ -159,7 +159,7 @@ def print_logo(subtitle=""):
     palette = ["51", "45", "39", "33", "99", "141", "213"]
     for i, line in enumerate(lines):
         print(_paint(line, "1;38;5;%s" % palette[i % len(palette)]))
-    tag = "ME UNIVERSAL MENU  v4.3.1  \u00b7  Frida %s" % FRIDA_VERSION
+    tag = "ME UNIVERSAL MENU  v4.3.2  \u00b7  Frida %s" % FRIDA_VERSION
     if subtitle:
         tag += "  \u00b7  " + subtitle
     if not _UNICODE:
@@ -2344,7 +2344,7 @@ def main():
         return 0
     if first in ("version", "--version", "-v"):
         print_logo()
-        print("  ME universal injector " + clr("v4.3.1", "white") + "  " + clr("\u00b7", "gray") +
+        print("  ME universal injector " + clr("v4.3.2", "white") + "  " + clr("\u00b7", "gray") +
               "  bundled Frida " + clr(FRIDA_VERSION, "green"))
         return 0
     if first in ("check", "--check", "check-frida"):

@@ -2809,7 +2809,7 @@ std::string BuildMenuSnapshotJson() {
     for (int ci = 0; ci < nCats; ci++) {
         if (ci) js += ",";
         const Category& cat = m->cats[(size_t) ci];
-        auto gnames = m->GroupNames(ci);
+        const auto& gnames = m->GroupNames(ci);
         int curGroup = (ci >= 0 && ci < Menu::MAX_CATS) ? m->catGroup[ci] : 0;
         if (curGroup < 0 || curGroup >= (int) gnames.size()) curGroup = 0;
         int visible = m->VisibleModCount(ci);

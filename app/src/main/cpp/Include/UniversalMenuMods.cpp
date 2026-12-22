@@ -13,6 +13,7 @@ static float g_uiDistTable[] = {0.9f, 1.1f, 1.3f, 1.6f, 2.0f};
 // mod builder has populated the categories so individual AddMod/AddSlider call
 // sites do not need to know about UI grouping.
 void Menu::AssignGroups() {
+    modCacheEpoch++; // v4.3.2: invalidate cached group / visible-mod lists
     auto has = [](const std::string& id, std::initializer_list<const char*> list) {
         for (const char* s : list) if (id == s) return true;
         return false;
@@ -197,6 +198,7 @@ void Menu::AssignGroups() {
 }
 
 void Menu::BuildMods() {
+    modCacheEpoch++; // v4.3.2: invalidate cached group / visible-mod lists
     cats.clear();
     // Universal categories 0..9 + Server(10) + game/Universal tab (11) + Trolling(12).
     // Always 13 cats (MAX_CATS=13) so the shared UI layout stays identical in every
@@ -517,7 +519,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.3.1  |  " + std::to_string(n) + " mods  |  Game lag + auto cosmetics  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.3.2  |  " + std::to_string(n) + " mods  |  Game lag + auto cosmetics  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
@@ -4096,6 +4098,7 @@ void Menu::ApplyUiScale() {
     float dist = g_uiDistTable[menuDistIdx < 5 ? menuDistIdx : 2] * (uiDistMul > 0.05f ? uiDistMul : 1.f);
     uiBaseScale = s;
     SetLocalScale(uiRootTr, Vector3(s, s, s));
+    uiRootScaleApplied = s; // v4.3.2: keep AnimateUI root-scale cache in sync
     if (uiAnchorMode != 0) {
         UpdateUiAnchor();
         lastUiScale = s;
