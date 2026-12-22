@@ -873,6 +873,11 @@ Pavlov Shack (Unreal Engine 5.1 / OpenXR) - pavlov-menu\
     GUI. Private/offline lobbies only.
   - Build from pavlov-menu\ with "powershell -File build.ps1 -Clean" (NDK r27c
     + CMake 3.22.1); output is build\libIIPavlovMenu.stripped.so.
+  - Quick inject: double-click pavlov-menu\InjectPavlov.bat while the headset
+    is connected over ADB. It finds the device, starts frida-server on port
+    27043 if needed (su), force-stops and spawns Pavlov, and loads the menu.
+    Keep the console window open while playing. Optional IP argument:
+    "InjectPavlov.bat 192.168.1.50". Requires Python 3 with frida installed.
   - Live test harness: "python frida\pavlov_test.py --seconds 20" from
     pavlov-menu\ (requires rooted headset, adb, Python frida; default serial
     10.0.0.49:5555, override with --serial). The harness force-stops Pavlov

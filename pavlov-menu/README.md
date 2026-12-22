@@ -119,8 +119,10 @@ pavlov-menu/
   frida/
     pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan function hooks
     pavlov_test.py   Live test/control harness (ADB + Frida + optional local HTTP API)
+    pavlov_inject.py One-shot injector: ADB device lookup + frida-server setup + harness launch
   vendor/            Dear ImGui (MIT) and Khronos OpenXR headers (Apache-2.0)
   tools/check_mods.py Static mod-registry sanity check (no compiler required)
+  InjectPavlov.bat   One-click PC injector launcher
   build.ps1          NDK/CMake build + strip + MD5 helper (Windows)
   CMakeLists.txt     arm64-v8a C++20 shared library build
 ```
@@ -144,6 +146,39 @@ and prints its size and MD5. Required exported symbols (`llvm-nm -D`):
 ```
 pv_bind  pv_xr_wrapper  pv_vk_wrapper  pv_debug  pv_show
 pv_toggle  pv_visible  pv_click_point  pv_stop
+```
+
+## Quick inject (one-click .bat)
+
+Double-click **`InjectPavlov.bat`** in this folder. It:
+
+1. Finds the connected headset over ADB (falls back to ADB mDNS discovery).
+2. Ensures `frida-server` is running on the headset at `127.0.0.1:27043`
+   (extracts `..\frida-server\frida-server-17.32.1-android-arm64.xz` if
+   needed, pushes it to `/data/local/tmp/fs`, starts it through `su`, and
+   forwards the port).
+3. Force-stops Pavlov, spawns it under Frida with
+   `build\libIIPavlovMenu.stripped.so`, and loads the overlay before Unreal
+   creates its OpenXR session.
+
+Keep the black console window open while playing. Closing it or pressing
+Ctrl+C detaches and stops the menu.
+
+- Headset not auto-detected? Run `InjectPavlov.bat 192.168.1.50` (connects
+  over ADB to `<ip>:5555`) or `InjectPavlov.bat --serial <serial>`.
+- Extra arguments are passed to `frida/pavlov_inject.py`: `--lib PATH`,
+  `--seconds N`, `--port N`, `--control-port N`.
+- Requires Python 3 with the `frida` module. If missing:
+  `py -3 -m pip install frida==17.32.1`.
+- In the headset: **A** opens/closes the menu, right trigger clicks, right
+  thumbstick scrolls. Private/offline lobbies only.
+
+Manual alternative (the .bat runs this for you):
+
+```powershell
+# with frida-server already running on the headset at 127.0.0.1:27043
+adb forward tcp:27043 tcp:27043
+python frida\pavlov_inject.py --serial 192.168.137.108:5555
 ```
 
 ## Running the live test harness
