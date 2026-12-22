@@ -2,15 +2,31 @@
 
 namespace pvsdk {
 
-// One projected enemy/player marker for the ESP HUD layer.
+// Compact skeleton representation for ESP. Up to 22 key bones from the avatar's
+// own reference skeleton (Root, spine chain, head, arms, hands, legs, feet).
+// Positions are world-space Unreal centimetres.
+constexpr int kEspMaxBones = 22;
+
+struct EspBone {
+    float pos[3] = {};
+    signed char parent = -1;   // index into EspTarget::bones, or -1
+    signed char pad[3] = {};
+};
+
+// One tracked player marker in world space. The OpenXR overlay projects these
+// points with the live per-eye OpenXR view pose and FOV, so boxes, names and
+// skeleton lines stay attached to the player from both eyes.
 struct EspTarget {
-    float x = 0.f;          // normalized screen X (0 = left, 1 = right)
-    float y = 0.f;          // normalized screen Y (0 = top, 1 = bottom)
+    float head[3] = {};     // world-space head position (cm)
+    float feet[3] = {};     // world-space feet position (cm)
     float distance = 0.f;   // meters from the local head camera
     float health = 0.f;
     float maxHealth = 0.f;
     int team = -1;
     bool enemy = true;
+    bool dead = false;
+    int boneCount = 0;
+    EspBone bones[kEspMaxBones];
     char name[32] = {};
 };
 
@@ -36,14 +52,19 @@ struct EspStyle {
     bool teamColors = false;
     bool boxes = false;
     bool lines = false;
+    bool skeleton = false;
 };
 
-// ESP HUD support. esp_active() is safe to call every frame; esp_targets()
-// copies the latest projected markers into the caller's buffer; esp_style()
-// returns which optional marker decorations are enabled in the menu.
+// ESP support. esp_active() is safe to call every frame; esp_targets() copies
+// the latest world-space markers into the caller's buffer; esp_style() returns
+// which optional marker decorations are enabled in the menu.
 bool esp_active();
 EspStyle esp_style();
 int esp_targets(EspTarget* out, int maxTargets);
 int esp_count();
+// Local head-camera world transform (Unreal centimetres / FQuat) refreshed with
+// the latest ESP target scan. Used by the OpenXR overlay to map Unreal world
+// directions into the live per-eye OpenXR view frames.
+bool esp_camera(double t[3], double q[4]);
 
 }  // namespace pvsdk

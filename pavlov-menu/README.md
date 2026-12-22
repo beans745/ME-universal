@@ -10,6 +10,60 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## What's new in v0.2.2
+
+- **Per-eye world-space ESP (markers now stick to players instead of a
+  head-locked screen).** The overlay renders two transparent 1024x1024
+  swapchains (left and right eye) in separate ImGui passes and submits two
+  eye-specific composition quads (`XR_EYE_VISIBILITY_LEFT` /
+  `XR_EYE_VISIBILITY_RIGHT`). Each frame locates both eyes with
+  `xrLocateViews` at the frame's `displayTime` in the local space and projects
+  targets through the live asymmetric lens `XrFovf` tangents. Unreal camera
+  axes (+X forward, +Y right, +Z up) from the tracked `HeadCamera` rotation are
+  mapped onto the OpenXR center-eye basis, then offset to each eye for IPD
+  parallax. Quad pose and size are recomputed every frame to cover each eye's
+  FOV (`d=1.6 m`, `w=d*(tanR-tanL)`, `h=d*(tanU-tanD)`, shifted by the
+  asymmetric FOV center). If views cannot be located it falls back to the
+  tracked head pose with a symmetric stereo FOV. `pv_debug` now reports
+  `espEyes` alongside the ESP counters.
+- **Real skeleton ESP and world-space targets.** The SDK samples each target's
+  live avatar through `VRAvatarComponent` (`SkeletalMesh`,
+  `CachedComponentSpaceTransforms`, `CachedWorldOrLocalSpaceBounds`) and the
+  character's own `USkeletalMesh` reference skeleton (`FMeshBoneInfo` +
+  `FTransform` ref pose) to extract 21 key bones (root, pelvis, spine_01-03,
+  clavicles, upper/lower arms, hands, neck, head, thighs, calves, feet) with
+  parent links. ESP boxes span the world-space head/feet positions with
+  fallbacks in order: avatar skeleton -> bounds -> `HeadCamera` -> component ->
+  root. `Visuals > ESP Skeleton` draws the live bone stick figure, with a
+  minimal 5-point spine fallback when no avatar mesh is streamed yet.
+- **Aimbot / Silent Aim / bullet mods now act on live rounds.** Bullet
+  ownership accepts every local link (`VRBullet.Shooter` matched against the
+  local pawn/PlayerController/PlayerState/controllers/held item/held gun, plus
+  Outer chain and `Controller`/`Owner`/`Parent`/`Instigator`/`Pawn`
+  properties), with fallbacks to the bullet's `Owner`/`Instigator` and then
+  `GunClass` equal to the held gun while the round is within 2.5 m. While the
+  trigger is held the VRBullet list is rescanned every tick so fast
+  projectiles are caught on spawn. The velocity redirect uses the selected aim
+  bone, per-target velocity smoothing plus measured bullet speed for Aim Lead,
+  and skips dead targets when enabled. One Shot Kill, Damage Multiplier and
+  Full Penetration capture each round's base `Damage` once and apply it to live
+  local rounds. Diagnostics show `bul=owned/seen aim=redirected` while a
+  combat mod is active.
+- **New Combat controls:** Aim Bone cycle (Head / Neck / Chest / Pelvis), Aim
+  Lead, Skip Dead Targets.
+- **New Weapons controls (with baseline restore):** Rapid Fire, Fire Rate
+  (1x / 2x / 4x / 8x / 16x / Max), Fast Reload, Hair Trigger, Recoil
+  Multiplier (0-5x), Spread Multiplier (0-5x), Magazine Capacity
+  (1x / 2x / 4x / 8x / 16x). These drive `VRGun.FireRate`, `FireDelay`,
+  `FireRateTimer`, `FireThreashold`, `RecoilMul`, `BulletSpraySpread`,
+  `EvenSpread`, `ReloadCooldown`, `ManualReloadCooldown` and
+  `VRMagazine.MaxBullets`, `InsertTime`, `MagSlideTime`, `NoInsertDelay`.
+- **New Movement control:** Acceleration slider (multiplies
+  `MaxAcceleration`; mapped movement bindings now 11/11).
+- **Curated mod registry: 12 categories / 81 mods** (was 69).
+- **Clean ESP shutdown:** disabling Player ESP resets `espEyes` to 0 and stops
+  swapchain rendering and composition layer submission.
+
 ## What's new in v0.2.0
 
 - **Controllers stay functional in-game.** OpenXR
@@ -77,8 +131,10 @@ load, Quest 3S / Android 14):
 | Lobby: Infinite Cash (99999, restores 900), Instant Respawn (0, restores 1) | Verified live |
 | Movement: Fly Mode (GravityScale 0, restores 1), Move/Sprint/Crouch speeds, Full Air Control, Zero Friction, Ice Skating, High Step Height, Instant Stop | Verified live with value probes and full restore |
 | Visuals: Field of View slider (DefaultFOV baseline 90) | Verified live |
-| ESP HUD layer pipeline (`esp=1`, `espRendered`/`espLayers` advancing, no errors, menu closed still renders) | Verified live |
-| ESP markers, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields; pending a real private match because the tested lobby only had ghost pawns (no `HealthComponent`, no held guns, only a ~999 m ghost outside the FOV/distance clamp) |
+| Visuals: per-eye ESP layer pipeline (`esp=1`, `espEyes=2`, `espRendered`/`espLayers` advancing 2 per frame at ~0.2-0.3 ms/frame, clean stop when disabled, no logged errors) | Verified live |
+| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories) | Verified live |
+| Gameplay cost with Aimbot active in lobby (menu closed): ~71.5 FPS vs ~73.7 FPS idle | Verified live |
+| ESP markers/skeletons, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields and live-linked bullet/skeleton paths; pending a real private match because the tested lobby only had ghost pawns (no `AvatarComp`, no held guns, no live bullets, only a ~999 m ghost outside the FOV/distance clamp) |
 
 ## Safety model
 
@@ -112,9 +168,9 @@ load, Quest 3S / Android 14):
 ```
 pavlov-menu/
   native/
-    xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + ESP HUD renderers
+    xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + dual per-eye ESP renderers
     menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 12 categories, themes, paged lists)
-    menu_mods.cpp    Curated mod/category registry (12 categories, 69 mods)
+    menu_mods.cpp    Curated mod/category registry (12 categories, 81 mods)
     ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, diagnostics
   frida/
     pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan function hooks
@@ -233,8 +289,9 @@ Diagnostics:
   report (base/span, writable region size, `GObjects`/`NamePool` state,
   layout variant, local PlayerController/Pawn/MovementComponent summary,
   binding counts, FOV status).
-- `pv_debug` reports overlay state plus `esp`, `espN`, `espRendered`,
-  `espLayers`, `espMs`.
+- `pv_debug` reports overlay state plus `esp`, `espN`, `espEyes`, `espRendered`,
+  `espLayers`, `espMs`; while a combat mod is active the SDK status also shows
+  `bul=owned/seen aim=redirected`.
 - Logcat tag: `IIPavlovMenu`.
 
 First live-test checklist:
@@ -265,9 +322,9 @@ class hierarchy.
 Bound fields (when present and validated):
 
 - **Movement:** `MaxWalkSpeed`, `SprintSpeedMultiplier`,
-  `MaxWalkSpeedCrouched`, `GravityScale` (and vertical velocity for Fly
-  Mode), `AirControl`, `GroundFriction`, `BrakingFrictionFactor`,
-  `MaxStepHeight`, `BrakingDecelerationWalking`.
+  `MaxWalkSpeedCrouched`, `MaxAcceleration`, `GravityScale` (and vertical
+  velocity for Fly Mode), `AirControl`, `GroundFriction`,
+  `BrakingFrictionFactor`, `MaxStepHeight`, `BrakingDecelerationWalking`.
 - **Camera:** `PlayerCameraManager.DefaultFOV`.
 - **PlayerState:** `PavlovPlayerState.Cash`, `RespawnCountdown`,
   `ExtraRespawnCountdown`.
@@ -275,12 +332,15 @@ Bound fields (when present and validated):
   `Armour`, `HelmetArmour`, damage multiplier, `TeamId`/`bInvulnerable`
   where the pawn class exposes them.
 - **Weapons/projectiles:** `VRGun` (`Recoil`, `DynamicPivotRecoil`,
-  `RecoilMul`, `BulletSpraySpread`, `EvenSpread`, magazine/chamber refs),
-  `VRMagazine` (`MaxBullets` and current rounds), and `VRBullet`
-  (`Damage`, `VehicleDamage`, penetration fields, shooter, impacted flag,
-  root/movement components and `ProjectileMovement.Velocity`).
-- **ESP:** other player pawns with `HeadCamera`/root transforms, health and
-  team fields, projected through the local camera.
+  `RecoilMul`, `BulletSpraySpread`, `EvenSpread`, `FireRate`, `FireDelay`,
+  `FireRateTimer`, `FireThreashold`, `ReloadCooldown`, `ManualReloadCooldown`,
+  magazine/chamber refs), `VRMagazine` (`MaxBullets`, `Bullets`, `InsertTime`,
+  `MagSlideTime`, `NoInsertDelay`) and `VRBullet` (`Damage`, `VehicleDamage`,
+  penetration fields, `Shooter`, `GunClass`, impacted flag, root/movement
+  components and `ProjectileMovement.Velocity`).
+- **ESP:** other player pawns with avatar skeleton / bounds / `HeadCamera` /
+  root transforms, health and team fields, projected per eye through the live
+  OpenXR views and lens FOVs.
 
 Unresolved mods stay tracked and remain safe no-ops; no guessed offsets are
 written.
@@ -289,14 +349,15 @@ written.
 
 - Clean arm64-v8a build passes with zero warnings/errors; required exports
   verified with `llvm-nm`.
-- `python tools/check_mods.py`: 12 categories, 69 mods, no duplicate/bad ids,
+- `python tools/check_mods.py`: 12 categories, 81 mods, no duplicate/bad ids,
   no short descriptions.
 - `node --check frida/pavlov_spawn.js` passes.
 
 ## Release artifacts
 
-For the `pavlov-v0.2.0` pre-release:
+For the `pavlov-v0.2.2` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)
 - `pavlov_test.py` (live test harness)
+- `InjectPavlov.bat` + `pavlov_inject.py` (one-click PC injector)

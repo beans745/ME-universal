@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -1001,6 +1002,7 @@ std::string g_report;
 bool g_dumpedLocalProps = false;
 
 BoundFloat g_bWalk, g_bCrouch, g_bGravity, g_bAirControl, g_bGroundFriction, g_bBraking, g_bFov;
+BoundFloat g_bAccel;
 BoundFloat g_bHealth, g_bDamageMul, g_bSprintMul, g_bStepHeight, g_bInstantStop;
 BoundInt g_bArmour, g_bHelmet, g_bCash, g_bRespawn;
 BoundBool g_bInvul, g_bHealthDead;
@@ -1009,10 +1011,33 @@ bool g_hasMaxHealth = false, g_hasVelocity = false, g_hasTriggerRatio = false;
 bool g_hasLeftTriggerRatio = false, g_hasRespawnExtra = false;
 bool g_respawnExtraDriven = false;
 std::vector<EspTarget> g_espTargets;
+double g_camT[3] = {0, 0, 0};
+double g_camQ[4] = {0, 0, 0, 1};
+bool g_camValid = false;
+
+// Compact view of the avatar's own reference skeleton (USkeletalMesh
+// RefSkeleton: RawRefBoneInfo @ +0x2e8 with 12-byte FMeshBoneInfo entries and
+// RawRefBonePose @ +0x2f8 with 0x60-byte FTransforms in this UE 5.1 build).
+struct RefSkeletonCache {
+    uintptr_t skm = 0;
+    int refBoneCount = 0;
+    int boneCount = 0;
+    int keyRefIdx[kEspMaxBones];
+    signed char keyParent[kEspMaxBones];
+    int headKey = -1, neckKey = -1, chestKey = -1, pelvisKey = -1;
+    int handKey[2] = {-1, -1};
+    int footKey[2] = {-1, -1};
+    RefSkeletonCache() {
+        for (int i = 0; i < kEspMaxBones; ++i) {
+            keyRefIdx[i] = -1;
+            keyParent[i] = -1;
+        }
+    }
+};
 
 // Cached player/pawn targets shared by ESP and aim assistance. Refreshing the
-// actor list is throttled; projection happens every tick from the live root /
-// head-camera transforms.
+// actor list is throttled; world-space head/feet/skeleton points are refreshed
+// every tick and projected by the OpenXR overlay with the live eye views.
 struct AimActor {
     uintptr_t actor = 0;
     uintptr_t root = 0;
@@ -1020,35 +1045,60 @@ struct AimActor {
     uintptr_t ps = 0;
     uintptr_t healthComp = 0;
     uintptr_t teamObj = 0;
+    uintptr_t avatarComp = 0;
+    uintptr_t skm = 0;
     i32 healthOff = -1;
     i32 maxHealthOff = -1;
     i32 teamOff = -1;
+    i32 deadOff = -1;
+    i32 cachedCompOff = -1;
+    i32 boundsOff = -1;
+    RefSkeletonCache skel;
+    bool hasSkel = false;
+    bool hasPrev = false;
+    double prevHead[3] = {0, 0, 0};
+    double vel[3] = {0, 0, 0};
+    double lastTick = 0.0;
     std::string name;
 };
 
 struct AimPoint {
     double pos[3] = {0, 0, 0};
-    float sx = 0.5f, sy = 0.5f;
+    double pts[4][3] = {};  // 0 head, 1 neck, 2 chest, 3 pelvis
+    float angles[4] = {180.f, 180.f, 180.f, 180.f};  // angle from view forward per bone
+    double vel[3] = {0, 0, 0};
     float distance = 0.f;
     bool enemy = true;
+    bool dead = false;
     uintptr_t actor = 0;
 };
 
 std::vector<AimActor> g_aimActors;
 std::vector<AimPoint> g_aimPoints;
 unsigned g_nextAimScanTick = 0;
+uintptr_t g_heldItem = 0;
+uintptr_t g_heldGun = 0;
 
 struct CachedBullet {
     uintptr_t obj = 0;
     uintptr_t cls = 0;
     float baseDamage = 0.f;
+    float baseImpact = 0.f;
+    float baseMaxLife = 0.f;
+    float baseSpeed = 0.f;
     bool damageCaptured = false;
+    bool impactCaptured = false;
+    bool speedCaptured = false;
+    bool maxLifeCaptured = false;
 };
 std::vector<CachedBullet> g_bulletCache;
 unsigned g_nextBulletScanTick = 0;
+int g_bulletSeen = 0, g_bulletOwned = 0, g_bulletAimed = 0;
+std::string g_bulletGunCls, g_bulletShooterCls;
 
-// Baseline values for the currently held weapon so recoil / spread / magazine
-// edits are restored cleanly when the toggle is released or the gun changes.
+// Baseline values for the currently held weapon so recoil / spread / magazine /
+// fire-rate / reload edits are restored cleanly when released or when the gun
+// changes.
 struct GunBaseline {
     uintptr_t gun = 0;
     uintptr_t mag = 0;
@@ -1056,12 +1106,27 @@ struct GunBaseline {
     bool recoilMulDriven = false;
     bool spreadDriven = false;
     bool magDriven = false;
+    bool fireRateDriven = false;
+    bool fireDelayDriven = false;
+    bool thresholdDriven = false;
+    bool reloadDriven = false;
+    bool magReloadDriven = false;
+    bool timerDriven = false;
     float recoil = 0.f, pivotRecoil = 0.f, recoilMul = 1.f;
     float spread = 0.f, evenSpread = 0.f;
+    float fireRate = 0.f, fireDelay = 0.f, fireThreshold = 0.f;
+    float reloadCooldown = 0.f, manualReloadCooldown = 0.f;
+    float insertTime = 0.f, magSlideTime = 0.f, noInsertDelay = 0.f;
     i32 maxBullets = 0;
 };
 GunBaseline g_gunBase;
-constexpr int kMovementModTotal = 10;  // speed, sprint, crouch, gravity, aircontrol, friction, braking, step, stop, fly
+constexpr int kMovementModTotal = 11;  // speed, sprint, crouch, gravity, aircontrol, friction, braking, step, stop, fly, accel
+
+bool gun_any_driven_locked() {
+    return g_gunBase.valid && (g_gunBase.recoilMulDriven || g_gunBase.spreadDriven || g_gunBase.magDriven ||
+                               g_gunBase.fireRateDriven || g_gunBase.fireDelayDriven || g_gunBase.thresholdDriven ||
+                               g_gunBase.reloadDriven || g_gunBase.magReloadDriven || g_gunBase.timerDriven);
+}
 
 const ModState* state_locked(const char* id) {
     auto it = g_modStates.find(id);
@@ -1172,6 +1237,7 @@ void clear_bindings_locked() {
     clear_float_binding_locked(g_bSprintMul, "movement_sprint");
     clear_float_binding_locked(g_bStepHeight, "movement_stepheight");
     clear_float_binding_locked(g_bInstantStop, "movement_instantstop");
+    clear_float_binding_locked(g_bAccel, "movement_accel");
     clear_int_binding_locked(g_bArmour, "player_infinitearmor");
     clear_int_binding_locked(g_bHelmet, "player_infinitearmor");
     clear_int_binding_locked(g_bCash, "player_infinitecash");
@@ -1198,7 +1264,12 @@ void clear_local_locked() {
     g_nextAimScanTick = 0;
     g_bulletCache.clear();
     g_nextBulletScanTick = 0;
+    g_bulletSeen = g_bulletOwned = g_bulletAimed = 0;
+    g_bulletGunCls.clear();
+    g_bulletShooterCls.clear();
+    g_heldItem = g_heldGun = 0;
     g_gunBase = GunBaseline{};
+    g_camValid = false;
     g_localSummary = "local player not resolved";
     g_dumpedLocalProps = false;
 }
@@ -1251,6 +1322,7 @@ void capture_movement_bindings_locked() {
         capture_float_binding_locked(g_moveComp, "MaxStepHeight", g_bStepHeight, "movement_stepheight");
         capture_float_binding_locked(g_moveComp, "BrakingDecelerationWalking", g_bInstantStop,
                                      "movement_instantstop");
+        capture_float_binding_locked(g_moveComp, "MaxAcceleration", g_bAccel, "movement_accel");
         FieldInfo vel;
         if (find_property_locked(obj_class_locked(g_moveComp), "Velocity", vel) &&
             vel.className == "StructProperty") {
@@ -1549,9 +1621,9 @@ bool any_driven_locked() {
     return g_bWalk.wasDriven || g_bCrouch.wasDriven || g_bGravity.wasDriven || g_bAirControl.wasDriven ||
            g_bGroundFriction.wasDriven || g_bBraking.wasDriven || g_bFov.wasDriven || g_bHealth.wasDriven ||
            g_bDamageMul.wasDriven || g_bSprintMul.wasDriven || g_bStepHeight.wasDriven ||
-           g_bInstantStop.wasDriven || g_bArmour.wasDriven || g_bHelmet.wasDriven || g_bCash.wasDriven ||
-           g_bInvul.wasDriven || g_bHealthDead.wasDriven || g_bRespawn.wasDriven || g_respawnExtraDriven ||
-           (g_gunBase.valid && (g_gunBase.recoilMulDriven || g_gunBase.spreadDriven || g_gunBase.magDriven));
+           g_bInstantStop.wasDriven || g_bAccel.wasDriven || g_bArmour.wasDriven || g_bHelmet.wasDriven ||
+           g_bCash.wasDriven || g_bInvul.wasDriven || g_bHealthDead.wasDriven || g_bRespawn.wasDriven ||
+           g_respawnExtraDriven || gun_any_driven_locked();
 }
 
 int active_mod_count_locked();
@@ -1569,6 +1641,7 @@ bool bound_mod_active_locked() {
     const bool noFriction = toggle_locked("movement_nofriction");
     if (g_bGroundFriction.resolved && (noFriction || toggle_locked("movement_ice"))) return true;
     if (g_bBraking.resolved && noFriction) return true;
+    if (g_bAccel.resolved && slider_mul_locked("movement_accel", 1.0f) != 1.0f) return true;
     if (g_bFov.resolved) {
         const ModState* fs = state_locked("visuals_fov");
         const float defFov = (fs && fs->defInit) ? fs->defValue : 90.f;
@@ -1589,6 +1662,7 @@ int mapped_movement_count_locked() {
     if (g_bBraking.resolved) ++n;
     if (g_bStepHeight.resolved) ++n;
     if (g_bInstantStop.resolved) ++n;
+    if (g_bAccel.resolved) ++n;
     if (g_moveComp && g_hasVelocity) ++n;
     if (n > kMovementModTotal) n = kMovementModTotal;
     return n;
@@ -1743,20 +1817,33 @@ void restore_gun_baseline_locked() {
         const uintptr_t gun = g_gunBase.gun;
         const uintptr_t cls = obj_class_locked(gun);
         FieldInfo fi;
-        if (g_gunBase.recoilMulDriven && find_property_locked(cls, "RecoilMul", fi) &&
-            fi.className == "FloatProperty")
-            write_f32(gun + fi.offset, g_gunBase.recoilMul);
+        auto restoreFloat = [&](const char* name, bool driven, float v) {
+            if (driven && find_property_locked(cls, name, fi) && fi.className == "FloatProperty")
+                write_f32(gun + fi.offset, v);
+        };
+        restoreFloat("RecoilMul", g_gunBase.recoilMulDriven, g_gunBase.recoilMul);
         if (g_gunBase.spreadDriven) {
-            if (find_property_locked(cls, "BulletSpraySpread", fi) && fi.className == "FloatProperty")
-                write_f32(gun + fi.offset, g_gunBase.spread);
-            if (find_property_locked(cls, "EvenSpread", fi) && fi.className == "FloatProperty")
-                write_f32(gun + fi.offset, g_gunBase.evenSpread);
+            restoreFloat("BulletSpraySpread", true, g_gunBase.spread);
+            restoreFloat("EvenSpread", true, g_gunBase.evenSpread);
         }
-        if (g_gunBase.magDriven && g_gunBase.mag && obj_valid_locked(g_gunBase.mag)) {
-            FieldInfo mi;
-            if (find_property_locked(obj_class_locked(g_gunBase.mag), "MaxBullets", mi) &&
-                mi.className == "IntProperty")
-                write_i32(g_gunBase.mag + mi.offset, g_gunBase.maxBullets);
+        restoreFloat("FireRate", g_gunBase.fireRateDriven, g_gunBase.fireRate);
+        restoreFloat("FireDelay", g_gunBase.fireDelayDriven, g_gunBase.fireDelay);
+        restoreFloat("FireThreashold", g_gunBase.thresholdDriven, g_gunBase.fireThreshold);
+        restoreFloat("ReloadCooldown", g_gunBase.reloadDriven, g_gunBase.reloadCooldown);
+        restoreFloat("ManualReloadCooldown", g_gunBase.reloadDriven, g_gunBase.manualReloadCooldown);
+        if (g_gunBase.mag && obj_valid_locked(g_gunBase.mag)) {
+            const uintptr_t mcls = obj_class_locked(g_gunBase.mag);
+            if (g_gunBase.magDriven && find_property_locked(mcls, "MaxBullets", fi) &&
+                fi.className == "IntProperty")
+                write_i32(g_gunBase.mag + fi.offset, g_gunBase.maxBullets);
+            if (g_gunBase.magReloadDriven) {
+                if (find_property_locked(mcls, "InsertTime", fi) && fi.className == "FloatProperty")
+                    write_f32(g_gunBase.mag + fi.offset, g_gunBase.insertTime);
+                if (find_property_locked(mcls, "MagSlideTime", fi) && fi.className == "FloatProperty")
+                    write_f32(g_gunBase.mag + fi.offset, g_gunBase.magSlideTime);
+                if (find_property_locked(mcls, "NoInsertDelay", fi) && fi.className == "FloatProperty")
+                    write_f32(g_gunBase.mag + fi.offset, g_gunBase.noInsertDelay);
+            }
         }
     }
     g_gunBase = GunBaseline{};
@@ -1780,11 +1867,23 @@ void capture_gun_baseline_locked(uintptr_t gun) {
     readFloat("RecoilMul", g_gunBase.recoilMul);
     readFloat("BulletSpraySpread", g_gunBase.spread);
     readFloat("EvenSpread", g_gunBase.evenSpread);
+    readFloat("FireRate", g_gunBase.fireRate);
+    readFloat("FireDelay", g_gunBase.fireDelay);
+    readFloat("FireThreashold", g_gunBase.fireThreshold);
+    readFloat("ReloadCooldown", g_gunBase.reloadCooldown);
+    readFloat("ManualReloadCooldown", g_gunBase.manualReloadCooldown);
     uintptr_t mag = 0;
     if (read_object_property_locked(gun, "Magazine", mag) && obj_valid_locked(mag)) {
         g_gunBase.mag = mag;
-        if (find_property_locked(obj_class_locked(mag), "MaxBullets", fi) && fi.className == "IntProperty")
+        const uintptr_t mcls = obj_class_locked(mag);
+        if (find_property_locked(mcls, "MaxBullets", fi) && fi.className == "IntProperty")
             read_i32(mag + fi.offset, g_gunBase.maxBullets);
+        if (find_property_locked(mcls, "InsertTime", fi) && fi.className == "FloatProperty")
+            read_val(mag + fi.offset, g_gunBase.insertTime, false);
+        if (find_property_locked(mcls, "MagSlideTime", fi) && fi.className == "FloatProperty")
+            read_val(mag + fi.offset, g_gunBase.magSlideTime, false);
+        if (find_property_locked(mcls, "NoInsertDelay", fi) && fi.className == "FloatProperty")
+            read_val(mag + fi.offset, g_gunBase.noInsertDelay, false);
     }
 }
 
@@ -1822,11 +1921,23 @@ void apply_ammo_locked(uintptr_t gun) {
     }
 }
 
+bool gun_mods_active_locked() {
+    if (ammo_refill_active_locked()) return true;
+    if (toggle_locked("combat_norecoil") || toggle_locked("weapons_tinyrecoil") ||
+        toggle_locked("combat_nospread") || toggle_locked("weapons_nospread") ||
+        toggle_locked("weapons_infmag") || toggle_locked("weapons_rapidfire") ||
+        toggle_locked("weapons_hairtrigger") || toggle_locked("weapons_fastreload"))
+        return true;
+    if (std::fabs(slider_value_locked("weapons_recoilscale", 1.f) - 1.f) > 0.001f) return true;
+    if (std::fabs(slider_value_locked("weapons_spreadscale", 1.f) - 1.f) > 0.001f) return true;
+    const ModState* fr = state_locked("weapons_firerate");
+    if (fr && fr->defInit && fr->cycle != fr->defCycle) return true;
+    const ModState* mc = state_locked("weapons_magcap");
+    if (mc && mc->defInit && mc->cycle != mc->defCycle) return true;
+    return false;
+}
+
 void apply_gun_mods_locked(uintptr_t gun) {
-    const bool noRecoil = toggle_locked("combat_norecoil");
-    const bool lowRecoil = toggle_locked("weapons_tinyrecoil");
-    const bool noSpread = toggle_locked("combat_nospread") || toggle_locked("weapons_nospread");
-    const bool infMag = toggle_locked("weapons_infmag");
     if (!gun || !obj_valid_locked(gun)) {
         if (g_gunBase.valid) restore_gun_baseline_locked();
         return;
@@ -1837,18 +1948,34 @@ void apply_gun_mods_locked(uintptr_t gun) {
     }
     const uintptr_t cls = obj_class_locked(gun);
     FieldInfo fi;
+
+    const bool noRecoil = toggle_locked("combat_norecoil");
+    const bool lowRecoil = toggle_locked("weapons_tinyrecoil");
+    const bool noSpread = toggle_locked("combat_nospread") || toggle_locked("weapons_nospread");
+    const float recoilScale = std::clamp(slider_value_locked("weapons_recoilscale", 1.f), 0.f, 5.f);
+    const float spreadScale = std::clamp(slider_value_locked("weapons_spreadscale", 1.f), 0.f, 5.f);
+    const bool rapidFire = toggle_locked("weapons_rapidfire");
+    const bool hairTrigger = toggle_locked("weapons_hairtrigger");
+    const bool fastReload = toggle_locked("weapons_fastreload");
+    const bool infMag = toggle_locked("weapons_infmag");
+    int rateIdx = 0, magIdx = 0;
+    if (const ModState* s = state_locked("weapons_firerate")) rateIdx = std::clamp(s->cycle, 0, 5);
+    if (const ModState* s = state_locked("weapons_magcap")) magIdx = std::clamp(s->cycle, 0, 4);
+
+    // Recoil: zero the transient accumulators for No Recoil and scale the
+    // configured RecoilMul for Low Recoil / Recoil Multiplier.
     if (noRecoil) {
-        // Recoil accumulators are transient runtime values; holding them at zero
-        // keeps the muzzle stable without touching weapon configuration stats.
         if (find_property_locked(cls, "Recoil", fi) && fi.className == "FloatProperty")
             write_f32(gun + fi.offset, 0.f);
         if (find_property_locked(cls, "DynamicPivotRecoil", fi) && fi.className == "FloatProperty")
             write_f32(gun + fi.offset, 0.f);
     }
     if (find_property_locked(cls, "RecoilMul", fi) && fi.className == "FloatProperty") {
-        const bool driveRecoilMul = noRecoil || lowRecoil;
-        const float want = noRecoil ? 0.f : (lowRecoil ? g_gunBase.recoilMul * 0.10f : g_gunBase.recoilMul);
-        if (driveRecoilMul && std::fabs(want - g_gunBase.recoilMul) > 0.0005f) {
+        float factor = noRecoil ? 0.f : recoilScale;
+        if (lowRecoil && !noRecoil) factor = std::min(0.10f, 0.10f * recoilScale);
+        const float want = g_gunBase.recoilMul * factor;
+        const bool drive = std::fabs(want - g_gunBase.recoilMul) > 0.0005f;
+        if (drive) {
             write_f32(gun + fi.offset, want);
             g_gunBase.recoilMulDriven = true;
         } else if (g_gunBase.recoilMulDriven) {
@@ -1856,25 +1983,145 @@ void apply_gun_mods_locked(uintptr_t gun) {
             g_gunBase.recoilMulDriven = false;
         }
     }
-    FieldInfo fs{}, fe{};
-    const bool haveSpread = find_property_locked(cls, "BulletSpraySpread", fs) && fs.className == "FloatProperty";
-    const bool haveEven = find_property_locked(cls, "EvenSpread", fe) && fe.className == "FloatProperty";
-    if (noSpread) {
-        if (haveSpread) write_f32(gun + fs.offset, 0.f);
-        if (haveEven) write_f32(gun + fe.offset, 0.f);
-        if (haveSpread || haveEven) g_gunBase.spreadDriven = true;
-    } else if (g_gunBase.spreadDriven) {
-        if (haveSpread) write_f32(gun + fs.offset, g_gunBase.spread);
-        if (haveEven) write_f32(gun + fe.offset, g_gunBase.evenSpread);
-        g_gunBase.spreadDriven = false;
+
+    // Spread: scale or zero BulletSpraySpread and EvenSpread.
+    {
+        FieldInfo fs{}, fe{};
+        const bool haveSpread = find_property_locked(cls, "BulletSpraySpread", fs) && fs.className == "FloatProperty";
+        const bool haveEven = find_property_locked(cls, "EvenSpread", fe) && fe.className == "FloatProperty";
+        const float factor = noSpread ? 0.f : spreadScale;
+        const bool drive = std::fabs(factor - 1.f) > 0.0005f;
+        if (drive) {
+            if (haveSpread) write_f32(gun + fs.offset, g_gunBase.spread * factor);
+            if (haveEven) write_f32(gun + fe.offset, g_gunBase.evenSpread * factor);
+            if (haveSpread || haveEven) g_gunBase.spreadDriven = true;
+        } else if (g_gunBase.spreadDriven) {
+            if (haveSpread) write_f32(gun + fs.offset, g_gunBase.spread);
+            if (haveEven) write_f32(gun + fe.offset, g_gunBase.evenSpread);
+            g_gunBase.spreadDriven = false;
+        }
     }
-    if (g_gunBase.mag && obj_valid_locked(g_gunBase.mag)) {
+
+    // Fire rate: FireRate is the delay between shots in seconds (AK 0.085,
+    // Uzi 0.062, ...), so boosting the rate divides the interval. Rapid Fire
+    // forces an almost per-frame interval and clears FireRateTimer/FireDelay.
+    {
+        static const float kRateMult[6] = {1.f, 2.f, 4.f, 8.f, 16.f, 1000.f};
+        const bool rateDriven = rapidFire || rateIdx > 0;
+        if (g_gunBase.fireRate > 0.0001f && find_property_locked(cls, "FireRate", fi) &&
+            fi.className == "FloatProperty") {
+            float want = g_gunBase.fireRate / kRateMult[rateIdx];
+            if (rapidFire) want = std::min(want, 0.008f);
+            want = std::max(want, 0.004f);
+            if (rateDriven && want < g_gunBase.fireRate - 0.0005f) {
+                write_f32(gun + fi.offset, want);
+                g_gunBase.fireRateDriven = true;
+            } else if (g_gunBase.fireRateDriven) {
+                write_f32(gun + fi.offset, g_gunBase.fireRate);
+                g_gunBase.fireRateDriven = false;
+            }
+        }
+        if (find_property_locked(cls, "FireDelay", fi) && fi.className == "FloatProperty") {
+            if (rateDriven && g_gunBase.fireDelay > 0.0005f) {
+                write_f32(gun + fi.offset, 0.f);
+                g_gunBase.fireDelayDriven = true;
+            } else if (!rateDriven && g_gunBase.fireDelayDriven) {
+                write_f32(gun + fi.offset, g_gunBase.fireDelay);
+                g_gunBase.fireDelayDriven = false;
+            }
+        }
+        if (find_property_locked(cls, "FireRateTimer", fi) && fi.className == "FloatProperty") {
+            if (rapidFire) {
+                float cur = 0.f;
+                if (read_val(gun + fi.offset, cur, false) && cur > 0.f) write_f32(gun + fi.offset, 0.f);
+                g_gunBase.timerDriven = true;
+            } else {
+                g_gunBase.timerDriven = false;
+            }
+        }
+    }
+
+    // Hair trigger lowers the trigger travel needed to start firing.
+    if (find_property_locked(cls, "FireThreashold", fi) && fi.className == "FloatProperty") {
+        if (hairTrigger && g_gunBase.fireThreshold > 0.001f) {
+            write_f32(gun + fi.offset, 0.001f);
+            g_gunBase.thresholdDriven = true;
+        } else if (!hairTrigger && g_gunBase.thresholdDriven) {
+            write_f32(gun + fi.offset, g_gunBase.fireThreshold);
+            g_gunBase.thresholdDriven = false;
+        }
+    }
+
+    // Fast reload shorts the gun and magazine reload timers.
+    if (fastReload) {
+        FieldInfo f1{}, f2{};
+        const bool haveReload = find_property_locked(cls, "ReloadCooldown", f1) && f1.className == "FloatProperty" &&
+                                find_property_locked(cls, "ManualReloadCooldown", f2) && f2.className == "FloatProperty";
+        if (haveReload) {
+            bool wrote = false;
+            if (g_gunBase.reloadCooldown > 0.01f) {
+                write_f32(gun + f1.offset, 0.01f);
+                wrote = true;
+            }
+            if (g_gunBase.manualReloadCooldown > 0.01f) {
+                write_f32(gun + f2.offset, 0.01f);
+                wrote = true;
+            }
+            if (wrote) g_gunBase.reloadDriven = true;
+        }
+        if (g_gunBase.mag && obj_valid_locked(g_gunBase.mag)) {
+            const uintptr_t mcls = obj_class_locked(g_gunBase.mag);
+            FieldInfo mf;
+            bool any = false;
+            if (find_property_locked(mcls, "InsertTime", mf) && mf.className == "FloatProperty" &&
+                g_gunBase.insertTime > 0.01f) {
+                write_f32(g_gunBase.mag + mf.offset, 0.01f);
+                any = true;
+            }
+            if (find_property_locked(mcls, "MagSlideTime", mf) && mf.className == "FloatProperty" &&
+                g_gunBase.magSlideTime > 0.01f) {
+                write_f32(g_gunBase.mag + mf.offset, 0.01f);
+                any = true;
+            }
+            if (find_property_locked(mcls, "NoInsertDelay", mf) && mf.className == "FloatProperty" &&
+                g_gunBase.noInsertDelay > 0.001f) {
+                write_f32(g_gunBase.mag + mf.offset, 0.f);
+                any = true;
+            }
+            if (any) g_gunBase.magReloadDriven = true;
+        }
+    } else {
+        if (g_gunBase.reloadDriven) {
+            FieldInfo f1{}, f2{};
+            if (find_property_locked(cls, "ReloadCooldown", f1) && f1.className == "FloatProperty")
+                write_f32(gun + f1.offset, g_gunBase.reloadCooldown);
+            if (find_property_locked(cls, "ManualReloadCooldown", f2) && f2.className == "FloatProperty")
+                write_f32(gun + f2.offset, g_gunBase.manualReloadCooldown);
+            g_gunBase.reloadDriven = false;
+        }
+        if (g_gunBase.magReloadDriven && g_gunBase.mag && obj_valid_locked(g_gunBase.mag)) {
+            const uintptr_t mcls = obj_class_locked(g_gunBase.mag);
+            FieldInfo mf;
+            if (find_property_locked(mcls, "InsertTime", mf) && mf.className == "FloatProperty")
+                write_f32(g_gunBase.mag + mf.offset, g_gunBase.insertTime);
+            if (find_property_locked(mcls, "MagSlideTime", mf) && mf.className == "FloatProperty")
+                write_f32(g_gunBase.mag + mf.offset, g_gunBase.magSlideTime);
+            if (find_property_locked(mcls, "NoInsertDelay", mf) && mf.className == "FloatProperty")
+                write_f32(g_gunBase.mag + mf.offset, g_gunBase.noInsertDelay);
+            g_gunBase.magReloadDriven = false;
+        }
+    }
+
+    // Magazine capacity: Oversized Magazines (8x) plus the selectable multiplier.
+    if (g_gunBase.mag && obj_valid_locked(g_gunBase.mag) && g_gunBase.maxBullets > 0) {
+        static const i32 kMagMult[5] = {1, 2, 4, 8, 16};
         FieldInfo mi;
         if (find_property_locked(obj_class_locked(g_gunBase.mag), "MaxBullets", mi) &&
             mi.className == "IntProperty") {
-            if (infMag && g_gunBase.maxBullets > 0) {
-                const i32 want = g_gunBase.maxBullets * 8;
-                write_i32(g_gunBase.mag + mi.offset, want);
+            i32 mult = kMagMult[magIdx];
+            if (infMag) mult = std::max(mult, 8);
+            if (mult > 1) {
+                write_i32(g_gunBase.mag + mi.offset, g_gunBase.maxBullets * mult);
                 g_gunBase.magDriven = true;
             } else if (g_gunBase.magDriven) {
                 write_i32(g_gunBase.mag + mi.offset, g_gunBase.maxBullets);
@@ -1882,10 +2129,234 @@ void apply_gun_mods_locked(uintptr_t gun) {
             }
         }
     }
-    if (!noRecoil && !lowRecoil && !noSpread && !infMag && !g_gunBase.recoilMulDriven &&
-        !g_gunBase.spreadDriven && !g_gunBase.magDriven) {
-        g_gunBase = GunBaseline{};
+}
+
+// ---------------------------------------------------------------------------
+// Avatar / reference skeleton sampling for world-space ESP markers
+// ---------------------------------------------------------------------------
+// USkeletalMesh reference skeleton offsets validated on this UE 5.1 build:
+//   +0x2e8 TArray<FMeshBoneInfo> (12-byte entries: FName + i32 ParentIndex)
+//   +0x2f8 TArray<FTransform>    (0x60-byte FTransform stride)
+constexpr size_t kSkmRefInfoOff = 0x2e8;
+constexpr size_t kSkmRefPoseOff = 0x2f8;
+constexpr size_t kRefInfoStride = 12;
+constexpr size_t kRefPoseStride = 0x60;
+
+struct KeyBoneSpec {
+    const char* primary;
+    const char* alt;
+};
+const KeyBoneSpec kKeyBoneSpecs[kEspMaxBones] = {
+        {"root", nullptr},              // 0
+        {"pelvis", "hips"},             // 1
+        {"spine_01", "spine1"},         // 2
+        {"spine_02", "spine2"},         // 3
+        {"spine_03", "chest"},          // 4
+        {"clavicle_l", "clavicle_left"},  // 5
+        {"upperarm_l", "upperarm_left"},  // 6
+        {"lowerarm_l", "lowerarm_left"},  // 7
+        {"hand_l", "hand_left"},          // 8
+        {"clavicle_r", "clavicle_right"}, // 9
+        {"upperarm_r", "upperarm_right"}, // 10
+        {"lowerarm_r", "lowerarm_right"}, // 11
+        {"hand_r", "hand_right"},         // 12
+        {"neck_01", "neck"},              // 13
+        {"head", nullptr},                // 14
+        {"thigh_l", "thigh_left"},        // 15
+        {"calf_l", "calf_left"},          // 16
+        {"foot_l", "foot_left"},          // 17
+        {"thigh_r", "thigh_right"},       // 18
+        {"calf_r", "calf_right"},         // 19
+        {"foot_r", "foot_right"},         // 20
+        {nullptr, nullptr},               // 21 (spare)
+};
+constexpr int kRoleRoot = 0, kRolePelvis = 1, kRoleChest = 4, kRoleNeck = 13, kRoleHead = 14;
+constexpr int kRoleHandL = 8, kRoleHandR = 12, kRoleFootL = 17, kRoleFootR = 20;
+
+std::string lower_ascii(std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool read_tarray_locked(uintptr_t addr, uintptr_t& data, i32& num, i32& max) {
+    u64 p = 0;
+    i32 n = 0, m = 0;
+    if (!read_u64(addr, p) || !read_i32(addr + 8, n) || !read_i32(addr + 12, m)) return false;
+    data = uintptr_t(p);
+    num = n;
+    max = m;
+    return true;
+}
+
+bool build_ref_skeleton_cache_locked(uintptr_t skm, RefSkeletonCache& c) {
+    c = RefSkeletonCache{};
+    c.skm = skm;
+    if (!skm || !obj_valid_locked(skm)) return false;
+    uintptr_t infoPtr = 0;
+    i32 infoNum = 0, infoMax = 0;
+    if (!read_tarray_locked(skm + kSkmRefInfoOff, infoPtr, infoNum, infoMax)) return false;
+    if (infoNum < 4 || infoNum > 1024 || !readable_fast(infoPtr, size_t(infoNum) * kRefInfoStride)) return false;
+    const int n = infoNum;
+    std::vector<i32> parent(size_t(n), -1);
+    std::vector<std::string> names(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        raw_fname_locked(infoPtr + size_t(i) * kRefInfoStride, names[size_t(i)]);
+        names[size_t(i)] = lower_ascii(names[size_t(i)]);
+        i32 p = -1;
+        if (read_i32(infoPtr + size_t(i) * kRefInfoStride + 8, p) && p >= 0 && p < n) parent[size_t(i)] = p;
     }
+    int foundKeys = 0;
+    for (int k = 0; k < kEspMaxBones && kKeyBoneSpecs[k].primary; ++k) {
+        const char* spec[2] = {kKeyBoneSpecs[k].primary, kKeyBoneSpecs[k].alt};
+        int found = -1;
+        for (int s = 0; s < 2 && found < 0; ++s) {
+            if (!spec[s]) continue;
+            for (int i = 0; i < n; ++i) {
+                if (names[size_t(i)] == spec[s]) {
+                    found = i;
+                    break;
+                }
+            }
+        }
+        c.keyRefIdx[k] = found;
+        if (found >= 0) ++foundKeys;
+    }
+    // Loose matching keeps skeleton ESP alive on non-standard character meshes.
+    auto findLoose = [&](int k, const char* needle) {
+        if (k < 0 || k >= kEspMaxBones || c.keyRefIdx[k] >= 0) return;
+        for (int i = 0; i < n; ++i) {
+            if (names[size_t(i)].find(needle) != std::string::npos) {
+                c.keyRefIdx[k] = i;
+                ++foundKeys;
+                return;
+            }
+        }
+    };
+    findLoose(kRolePelvis, "pelvis");
+    findLoose(kRoleChest, "spine_03");
+    findLoose(kRoleNeck, "neck");
+    findLoose(kRoleHead, "head");
+    findLoose(kRoleHandL, "hand_l");
+    findLoose(kRoleHandR, "hand_r");
+    findLoose(kRoleFootL, "foot_l");
+    findLoose(kRoleFootR, "foot_r");
+    if (foundKeys < 4) return false;
+    c.boneCount = foundKeys;
+    c.refBoneCount = n;
+    std::vector<i32> refToKey(size_t(n), -1);
+    for (int k = 0; k < kEspMaxBones; ++k) {
+        if (c.keyRefIdx[k] >= 0 && c.keyRefIdx[k] < n) refToKey[size_t(c.keyRefIdx[k])] = k;
+    }
+    for (int k = 0; k < kEspMaxBones; ++k) {
+        c.keyParent[k] = -1;
+        const int ri = c.keyRefIdx[k];
+        if (ri < 0 || ri >= n) continue;
+        i32 p = parent[size_t(ri)];
+        for (int guard = 0; guard < 64 && p >= 0 && p < n; ++guard) {
+            const int pk = refToKey[size_t(p)];
+            if (pk >= 0 && pk != k) {
+                c.keyParent[k] = static_cast<signed char>(pk);
+                break;
+            }
+            p = parent[size_t(p)];
+        }
+    }
+    return true;
+}
+
+// World-space key-bone sample for one avatar. Positions are Unreal centimetres.
+struct SkeletonPose {
+    int boneCount = 0;
+    float pos[kEspMaxBones][3] = {};
+    signed char parent[kEspMaxBones];
+    bool valid[kEspMaxBones] = {};
+    bool hasHead = false, hasNeck = false, hasChest = false, hasPelvis = false;
+    bool hasHand[2] = {false, false};
+    bool hasFoot[2] = {false, false};
+    double head[3] = {}, neck[3] = {}, chest[3] = {}, pelvis[3] = {};
+    double hand[2][3] = {};
+    double foot[2][3] = {};
+    SkeletonPose() {
+        for (int i = 0; i < kEspMaxBones; ++i) parent[i] = -1;
+    }
+};
+
+bool sample_skeleton_locked(const AimActor& a, const double compT[3], const double compQ[4], SkeletonPose& out) {
+    out = SkeletonPose{};
+    if (!a.hasSkel || a.skel.skm == 0 || !a.skel.boneCount) return false;
+    uintptr_t arr = 0;
+    i32 num = 0, maxN = 0;
+    bool have = false;
+    if (a.cachedCompOff >= 0 && a.avatarComp && obj_valid_locked(a.avatarComp) &&
+        read_tarray_locked(a.avatarComp + size_t(a.cachedCompOff), arr, num, maxN) && num > 0 &&
+        num <= 2048 && readable_fast(arr, size_t(num) * kRefPoseStride)) {
+        have = true;
+    }
+    if (!have) {
+        uintptr_t ref = 0;
+        i32 rnum = 0, rmax = 0;
+        if (read_tarray_locked(a.skel.skm + kSkmRefPoseOff, ref, rnum, rmax) && rnum > 0 &&
+            rnum <= 2048 && readable_fast(ref, size_t(rnum) * kRefPoseStride)) {
+            arr = ref;
+            num = rnum;
+            have = true;
+        }
+    }
+    if (!have) return false;
+    for (int k = 0; k < kEspMaxBones; ++k) {
+        const int ri = a.skel.keyRefIdx[k];
+        if (ri < 0 || ri >= num) continue;
+        double local[3] = {0, 0, 0};
+        if (!read_mem(arr + size_t(ri) * kRefPoseStride + 0x20, local, sizeof(local))) continue;
+        if (!std::isfinite(local[0]) || !std::isfinite(local[1]) || !std::isfinite(local[2])) continue;
+        if (std::fabs(local[0]) > 1e5 || std::fabs(local[1]) > 1e5 || std::fabs(local[2]) > 1e5) continue;
+        double rel[3] = {0, 0, 0};
+        quat_rotate(compQ, local, rel);
+        const double wx = compT[0] + rel[0], wy = compT[1] + rel[1], wz = compT[2] + rel[2];
+        if (!std::isfinite(wx) || !std::isfinite(wy) || !std::isfinite(wz) || std::fabs(wx) > 1e8 ||
+            std::fabs(wy) > 1e8 || std::fabs(wz) > 1e8)
+            continue;
+        out.pos[k][0] = float(wx);
+        out.pos[k][1] = float(wy);
+        out.pos[k][2] = float(wz);
+        out.valid[k] = true;
+        out.parent[k] = a.skel.keyParent[k];
+        ++out.boneCount;
+    }
+    if (out.boneCount < 4) {
+        out = SkeletonPose{};
+        return false;
+    }
+    {
+        // Reject degenerate samples (zeroed/uninitialised cached transforms) so
+        // the caller falls back to bounds/root instead of collapsing to a point.
+        float minZ = 1e9f, maxZ = -1e9f, minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        for (int k = 0; k < kEspMaxBones; ++k) {
+            if (!out.valid[k]) continue;
+            minX = std::min(minX, out.pos[k][0]); maxX = std::max(maxX, out.pos[k][0]);
+            minY = std::min(minY, out.pos[k][1]); maxY = std::max(maxY, out.pos[k][1]);
+            minZ = std::min(minZ, out.pos[k][2]); maxZ = std::max(maxZ, out.pos[k][2]);
+        }
+        (void) minX; (void) maxX; (void) minY; (void) maxY;
+        if (maxZ - minZ < 25.0f) {
+            out = SkeletonPose{};
+            return false;
+        }
+    }
+    auto copyPos = [&](int k, double dst[3]) {
+        dst[0] = out.pos[k][0];
+        dst[1] = out.pos[k][1];
+        dst[2] = out.pos[k][2];
+    };
+    if (out.valid[kRoleHead]) { out.hasHead = true; copyPos(kRoleHead, out.head); }
+    if (out.valid[kRoleNeck]) { out.hasNeck = true; copyPos(kRoleNeck, out.neck); }
+    if (out.valid[kRoleChest]) { out.hasChest = true; copyPos(kRoleChest, out.chest); }
+    if (out.valid[kRolePelvis]) { out.hasPelvis = true; copyPos(kRolePelvis, out.pelvis); }
+    if (out.valid[kRoleHandL]) { out.hasHand[0] = true; copyPos(kRoleHandL, out.hand[0]); }
+    if (out.valid[kRoleHandR]) { out.hasHand[1] = true; copyPos(kRoleHandR, out.hand[1]); }
+    if (out.valid[kRoleFootL]) { out.hasFoot[0] = true; copyPos(kRoleFootL, out.foot[0]); }
+    if (out.valid[kRoleFootR]) { out.hasFoot[1] = true; copyPos(kRoleFootR, out.foot[1]); }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1972,15 +2443,43 @@ void scan_aim_actors_locked() {
                 a.healthOff = f.offset;
             if (find_property_locked(hcls, "MaxHealth", f) && f.className == "FloatProperty")
                 a.maxHealthOff = f.offset;
+            if (find_property_locked(hcls, "bDead", f) && f.className == "BoolProperty") a.deadOff = f.offset;
+        }
+        // Resolve the pawn's avatar skeletal mesh so ESP can sample real bone
+        // transforms. Ghost/spectator pawns legitimately have no avatar.
+        uintptr_t av = 0;
+        if (read_object_property_locked(obj, "AvatarComp", av) && obj_valid_locked(av)) a.avatarComp = av;
+        if (!a.avatarComp && read_object_property_locked(obj, "Mesh", av) && obj_valid_locked(av) &&
+            is_a_locked(av, "SkinnedMeshComponent"))
+            a.avatarComp = av;
+        if (!a.avatarComp && read_object_property_locked(obj, "Avatar", av) && obj_valid_locked(av) &&
+            is_a_locked(av, "SkinnedMeshComponent"))
+            a.avatarComp = av;
+        if (a.avatarComp) {
+            FieldInfo f;
+            const uintptr_t acls = obj_class_locked(a.avatarComp);
+            if (find_property_locked(acls, "CachedComponentSpaceTransforms", f) && f.className == "ArrayProperty")
+                a.cachedCompOff = f.offset;
+            if (find_property_locked(acls, "CachedWorldOrLocalSpaceBounds", f) && f.className == "StructProperty")
+                a.boundsOff = f.offset;
+            uintptr_t skm = 0;
+            if (read_object_property_locked(a.avatarComp, "SkeletalMesh", skm) && obj_valid_locked(skm) &&
+                build_ref_skeleton_cache_locked(skm, a.skel)) {
+                a.skm = skm;
+                a.hasSkel = true;
+            }
         }
         g_aimActors.push_back(std::move(a));
     });
     g_nextAimScanTick = g_ticks.load() + 30u;
 }
 
+double g_aimLeadSpeed = 15000.0;  // cm/s, refreshed from owned bullets
+
 void refresh_targets_locked() {
     const bool needEsp = toggle_locked("visuals_esp");
     const bool needAim = toggle_locked("combat_aimbot") || toggle_locked("combat_silentaim");
+    g_camValid = false;
     if (!needEsp && !needAim) {
         g_espTargets.clear();
         g_aimPoints.clear();
@@ -2001,6 +2500,24 @@ void refresh_targets_locked() {
         }
         camT[2] += 64.0;
     }
+    for (int i = 0; i < 3; ++i) g_camT[i] = camT[i];
+    for (int i = 0; i < 4; ++i) g_camQ[i] = camQ[i];
+    g_camValid = true;
+    double camFwd[3] = {1, 0, 0}, camRight[3] = {0, 1, 0}, camUp[3] = {0, 0, 1};
+    {
+        const double ax[3] = {1, 0, 0}, ay[3] = {0, 1, 0}, az[3] = {0, 0, 1};
+        quat_rotate(camQ, ax, camFwd);
+        quat_rotate(camQ, ay, camRight);
+        quat_rotate(camQ, az, camUp);
+    }
+    auto view_angle = [&](const double p[3]) -> float {
+        const double vx = p[0] - camT[0], vy = p[1] - camT[1], vz = p[2] - camT[2];
+        const double l = std::sqrt(vx * vx + vy * vy + vz * vz);
+        if (l < 1e-3) return 180.f;
+        double d = (vx * camFwd[0] + vy * camFwd[1] + vz * camFwd[2]) / l;
+        d = std::clamp(d, -1.0, 1.0);
+        return float(std::acos(d) * 180.0 / 3.14159265358979323846);
+    };
     int localTeam = -1;
     if (g_localPawn) {
         FieldInfo f;
@@ -2021,20 +2538,107 @@ void refresh_targets_locked() {
     const bool teamColors = toggle_locked("visuals_espteam");
     const bool ffa = toggle_locked("fun_ffa");
     const bool forceTeam = toggle_locked("fun_teams");
+    const bool skipDead = toggle_locked("combat_skipdead");
+    const double nowSec = double(std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count()) /
+                          1e6;
     std::vector<EspTarget> found;
     std::vector<AimPoint> aimFound;
-    for (const auto& a : g_aimActors) {
+    for (auto& a : g_aimActors) {
         if (!obj_valid_locked(a.actor) || !obj_valid_locked(a.root)) continue;
-        double pt[3] = {0, 0, 0}, ptq[4] = {0, 0, 0, 1};
-        if (!(a.head && obj_valid_locked(a.head) && read_component_transform_locked(a.head, pt, ptq))) {
-            if (!read_component_transform_locked(a.root, pt, ptq)) continue;
-            pt[2] += 60.0;
+        double rootT[3] = {0, 0, 0}, rootQ[4] = {0, 0, 0, 1};
+        const bool hasRoot = read_component_transform_locked(a.root, rootT, rootQ);
+        double compT[3] = {0, 0, 0}, compQ[4] = {0, 0, 0, 1};
+        const bool hasComp = a.avatarComp && obj_valid_locked(a.avatarComp) &&
+                             read_component_transform_locked(a.avatarComp, compT, compQ);
+        SkeletonPose pose;
+        const bool havePose = hasComp && sample_skeleton_locked(a, compT, compQ, pose);
+
+        double headCamT[3] = {0, 0, 0}, headCamQ[4] = {0, 0, 0, 1};
+        const bool hasHeadCam = a.head && obj_valid_locked(a.head) &&
+                                read_component_transform_locked(a.head, headCamT, headCamQ);
+        double head[3] = {0, 0, 0}, feet[3] = {0, 0, 0};
+        bool haveHead = false, haveFeet = false;
+        if (havePose && pose.hasHead) {
+            for (int i = 0; i < 3; ++i) head[i] = pose.head[i];
+            haveHead = true;
         }
-        const double dx = pt[0] - camT[0], dy = pt[1] - camT[1], dz = pt[2] - camT[2];
+        if (havePose && (pose.hasFoot[0] || pose.hasFoot[1])) {
+            if (pose.hasFoot[0] && pose.hasFoot[1]) {
+                for (int i = 0; i < 3; ++i) feet[i] = 0.5 * (pose.foot[0][i] + pose.foot[1][i]);
+            } else {
+                const double* f = pose.hasFoot[0] ? pose.foot[0] : pose.foot[1];
+                for (int i = 0; i < 3; ++i) feet[i] = f[i];
+            }
+            haveFeet = true;
+        }
+        if ((!haveHead || !haveFeet) && a.avatarComp && a.boundsOff >= 0 && obj_valid_locked(a.avatarComp)) {
+            double origin[3] = {0, 0, 0}, ext[3] = {0, 0, 0};
+            if (read_mem(a.avatarComp + size_t(a.boundsOff), origin, sizeof(origin)) &&
+                read_mem(a.avatarComp + size_t(a.boundsOff) + 24, ext, sizeof(ext))) {
+                const bool ok = std::isfinite(origin[0]) && std::isfinite(origin[1]) && std::isfinite(origin[2]) &&
+                                std::isfinite(ext[0]) && std::isfinite(ext[1]) && std::isfinite(ext[2]) &&
+                                std::fabs(origin[0]) < 1e8 && std::fabs(origin[1]) < 1e8 &&
+                                std::fabs(origin[2]) < 1e8 && ext[2] > 5.0 && ext[2] < 500.0 && ext[0] > 0.5 &&
+                                ext[1] > 0.5;
+                if (ok) {
+                    if (!haveHead) {
+                        head[0] = origin[0];
+                        head[1] = origin[1];
+                        head[2] = origin[2] + ext[2];
+                        haveHead = true;
+                    }
+                    if (!haveFeet) {
+                        feet[0] = origin[0];
+                        feet[1] = origin[1];
+                        feet[2] = origin[2] - ext[2];
+                        haveFeet = true;
+                    }
+                }
+            }
+        }
+        if (!haveHead && hasHeadCam) {
+            for (int i = 0; i < 3; ++i) head[i] = headCamT[i];
+            haveHead = true;
+        }
+        if (hasComp) {
+            if (!haveFeet) {
+                for (int i = 0; i < 3; ++i) feet[i] = compT[i];
+                haveFeet = true;
+            }
+            if (!haveHead) {
+                for (int i = 0; i < 3; ++i) head[i] = compT[i];
+                head[2] += 165.0;
+                haveHead = true;
+            }
+        }
+        if (hasRoot) {
+            if (!haveFeet) {
+                for (int i = 0; i < 3; ++i) feet[i] = rootT[i];
+                feet[2] -= 85.0;
+                haveFeet = true;
+            }
+            if (!haveHead) {
+                for (int i = 0; i < 3; ++i) head[i] = rootT[i];
+                head[2] += 80.0;
+                haveHead = true;
+            }
+        }
+        if (!haveHead || !haveFeet) continue;
+        const double height = head[2] - feet[2];
+        if (!(height > 30.0 && height < 340.0) && hasRoot && !hasComp) {
+            for (int i = 0; i < 3; ++i) {
+                feet[i] = rootT[i];
+                head[i] = rootT[i];
+            }
+            feet[2] -= 85.0;
+            head[2] += 80.0;
+        }
+        const double dx = head[0] - camT[0], dy = head[1] - camT[1], dz = head[2] - camT[2];
         const double distCm = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (distCm > maxDistCm || distCm < 10.0) continue;
-        float sx = 0.f, sy = 0.f, distM = 0.f;
-        if (!project_point_locked(camT, camQ, pt, sx, sy, distM)) continue;
+
         int team = -1;
         if (a.teamObj && a.teamOff >= 0) {
             i32 v = -1;
@@ -2043,29 +2647,93 @@ void refresh_targets_locked() {
         const bool enemy = forceTeam ? false
                                      : !(teamColors && !ffa && localTeam >= 0 && team >= 0 && team == localTeam);
         float hp = 0.f, maxHp = 0.f;
-        if (a.healthComp && a.healthOff >= 0)
-            read_val(a.healthComp + a.healthOff, hp, false);
-        if (a.healthComp && a.maxHealthOff >= 0)
-            read_val(a.healthComp + a.maxHealthOff, maxHp, false);
+        if (a.healthComp && a.healthOff >= 0) read_val(a.healthComp + a.healthOff, hp, false);
+        if (a.healthComp && a.maxHealthOff >= 0) read_val(a.healthComp + a.maxHealthOff, maxHp, false);
+        bool dead = false;
+        if (a.healthComp && a.deadOff >= 0) {
+            u8 dv = 0;
+            if (read_val<u8>(a.healthComp + a.deadOff, dv, false)) dead = dv != 0;
+        }
+        if (maxHp > 0.f && hp <= 0.f) dead = true;
+        if (!std::isfinite(hp)) hp = 0.f;
+        if (!std::isfinite(maxHp) || maxHp <= 0.f) maxHp = 100.f;
+
         EspTarget t{};
-        t.x = sx;
-        t.y = sy;
-        t.distance = distM;
+        t.head[0] = float(head[0]);
+        t.head[1] = float(head[1]);
+        t.head[2] = float(head[2] + 8.0);
+        t.feet[0] = float(feet[0]);
+        t.feet[1] = float(feet[1]);
+        t.feet[2] = float(feet[2]);
+        t.distance = float(distCm / 100.0);
         t.health = hp;
         t.maxHealth = maxHp;
         t.team = team;
         t.enemy = enemy;
+        t.dead = dead;
         std::snprintf(t.name, sizeof(t.name), "%s", a.name.empty() ? "Player" : a.name.c_str());
+        if (havePose && pose.boneCount > 0) {
+            t.boneCount = std::min(pose.boneCount, kEspMaxBones);
+            for (int k = 0; k < kEspMaxBones; ++k) {
+                t.bones[k].parent = pose.valid[k] ? pose.parent[k] : -1;
+                t.bones[k].pos[0] = pose.pos[k][0];
+                t.bones[k].pos[1] = pose.pos[k][1];
+                t.bones[k].pos[2] = pose.pos[k][2];
+            }
+        } else {
+            // Minimal spine fallback so the skeleton toggle still draws a body
+            // line on pawns whose avatar mesh has not streamed in yet.
+            auto lerp3 = [&](const double p0[3], const double p1[3], double t, float out[3]) {
+                for (int i = 0; i < 3; ++i) out[i] = float(p0[i] + (p1[i] - p0[i]) * t);
+            };
+            t.boneCount = 5;
+            for (int k = 0; k < t.boneCount; ++k) {
+                t.bones[k].parent = static_cast<signed char>((k == 0) ? -1 : (k - 1));
+            }
+            for (int i = 0; i < 3; ++i) {
+                t.bones[0].pos[i] = float(feet[i]);
+                t.bones[4].pos[i] = float(head[i]);
+            }
+            lerp3(feet, head, 0.52, t.bones[1].pos);
+            lerp3(feet, head, 0.72, t.bones[2].pos);
+            lerp3(feet, head, 0.90, t.bones[3].pos);
+        }
         found.push_back(t);
+
+        if (skipDead && dead) continue;
         AimPoint ap;
-        ap.pos[0] = pt[0];
-        ap.pos[1] = pt[1];
-        ap.pos[2] = pt[2];
-        ap.sx = sx;
-        ap.sy = sy;
-        ap.distance = distM;
+        for (int i = 0; i < 3; ++i) {
+            ap.pos[i] = head[i];
+            ap.pts[0][i] = head[i];
+            auto interp = [&](double t) { return head[i] + (feet[i] - head[i]) * t; };
+            ap.pts[1][i] = pose.hasNeck ? pose.neck[i] : interp(0.10);
+            ap.pts[2][i] = pose.hasChest ? pose.chest[i] : interp(0.28);
+            ap.pts[3][i] = pose.hasPelvis ? pose.pelvis[i] : interp(0.52);
+        }
+        if (a.hasPrev) {
+            const double dt = nowSec - a.lastTick;
+            if (dt > 0.001 && dt < 0.5) {
+                double vx = (head[0] - a.prevHead[0]) / dt;
+                double vy = (head[1] - a.prevHead[1]) / dt;
+                double vz = (head[2] - a.prevHead[2]) / dt;
+                const double sp = std::sqrt(vx * vx + vy * vy + vz * vz);
+                if (sp > 4000.0) {
+                    vx = vy = vz = 0.0;
+                }
+                a.vel[0] = a.vel[0] * 0.45 + vx * 0.55;
+                a.vel[1] = a.vel[1] * 0.45 + vy * 0.55;
+                a.vel[2] = a.vel[2] * 0.45 + vz * 0.55;
+            }
+        }
+        for (int i = 0; i < 3; ++i) a.prevHead[i] = head[i];
+        a.lastTick = nowSec;
+        a.hasPrev = true;
+        for (int i = 0; i < 3; ++i) ap.vel[i] = a.vel[i];
+        ap.distance = t.distance;
         ap.enemy = enemy;
+        ap.dead = dead;
         ap.actor = a.actor;
+        for (int b = 0; b < 4; ++b) ap.angles[b] = view_angle(ap.pts[b]);
         aimFound.push_back(ap);
     }
     std::sort(found.begin(), found.end(), [](const EspTarget& a, const EspTarget& b) {
@@ -2079,19 +2747,30 @@ void refresh_targets_locked() {
 bool pick_aim_point_locked(double out[3]) {
     if (g_aimPoints.empty()) return false;
     const double fovDeg = std::clamp(double(slider_value_locked("combat_aimbotfov", 25.f)), 1.0, 90.0);
-    const double maxTan = std::tan(fovDeg * 3.14159265358979323846 / 180.0);
+    int boneIdx = 0;
+    if (const ModState* s = state_locked("combat_aimbone")) boneIdx = std::clamp(s->cycle, 0, 3);
+    const bool skipDead = toggle_locked("combat_skipdead");
+    const bool lead = toggle_locked("combat_aimlead");
+    const double leadSpeed = g_aimLeadSpeed > 1000.0 ? g_aimLeadSpeed : 15000.0;
     bool have = false;
     double best = 1e9;
     for (const auto& ap : g_aimPoints) {
         if (!ap.enemy) continue;
-        const double tx = (double(ap.sx) - 0.5) * 2.0;
-        const double ty = (0.5 - double(ap.sy)) * 2.0 * (960.0 / 1600.0);
-        const double tanAngle = std::sqrt(tx * tx + ty * ty);
-        if (tanAngle > maxTan || tanAngle >= best) continue;
-        best = tanAngle;
-        out[0] = ap.pos[0];
-        out[1] = ap.pos[1];
-        out[2] = ap.pos[2];
+        if (skipDead && ap.dead) continue;
+        const float ang = ap.angles[boneIdx];
+        if (!std::isfinite(ang) || ang > fovDeg || ang >= best) continue;
+        best = ang;
+        out[0] = ap.pts[boneIdx][0];
+        out[1] = ap.pts[boneIdx][1];
+        out[2] = ap.pts[boneIdx][2];
+        if (lead) {
+            const double dx = out[0] - g_camT[0], dy = out[1] - g_camT[1], dz = out[2] - g_camT[2];
+            const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double tof = std::clamp(dist / leadSpeed, 0.0, 0.25);
+            out[0] += ap.vel[0] * tof;
+            out[1] += ap.vel[1] * tof;
+            out[2] += ap.vel[2] * tof;
+        }
         have = true;
     }
     return have;
@@ -2111,6 +2790,7 @@ struct BulletClassInfo {
     i32 vehicleOff = -1;
     i32 impactForceOff = -1;
     i32 maxLifeOff = -1;
+    i32 gunClassOff = -1;
     i32 rootOff = -1;
 };
 std::unordered_map<uintptr_t, BulletClassInfo> g_bulletClassCache;
@@ -2136,6 +2816,7 @@ const BulletClassInfo& bullet_info_locked(uintptr_t cls) {
         info.vehicleOff = off("VehicleDamage", "FloatProperty");
         info.impactForceOff = off("ImpactForce", "FloatProperty");
         info.maxLifeOff = off("MaxLifeSpan", "FloatProperty");
+        info.gunClassOff = off("GunClass", "ClassProperty");
         info.rootOff = off("RootComponent", "ObjectProperty");
     }
     return g_bulletClassCache.emplace(cls, info).first->second;
@@ -2152,6 +2833,120 @@ i32 projectile_velocity_offset_locked(uintptr_t moveObj) {
     return off;
 }
 
+bool pointer_is_local_owner_locked(uintptr_t o) {
+    if (!o) return false;
+    return o == g_localPawn || o == g_localPc || o == g_localPs || o == g_rightCtrl || o == g_leftCtrl ||
+           o == g_heldGun || o == g_heldItem || o == g_healthComp || o == g_headCam || o == g_rootComp;
+}
+
+// VRBullet.Shooter is assigned by the game to whichever local object fired the
+// round (pawn, controller, gun item or component). Match all of those links
+// instead of only the pawn pointer.
+bool is_local_bullet_owner_locked(uintptr_t shooter) {
+    if (!shooter) return false;
+    if (pointer_is_local_owner_locked(shooter)) return true;
+    if (!obj_valid_locked(shooter)) return false;
+    uintptr_t o = shooter;
+    for (int d = 0; d < 45; ++d) {
+        u64 outer = 0;
+        if (!read_u64(o + kObjOuterOff, outer) || !outer) break;
+        o = uintptr_t(outer);
+        if (pointer_is_local_owner_locked(o)) return true;
+    }
+    for (const char* p : {"Controller", "Owner", "Parent", "Instigator", "Pawn", "Shooter"}) {
+        uintptr_t v = 0;
+        if (read_object_property_locked(shooter, p, v)) {
+            if (pointer_is_local_owner_locked(v)) return true;
+            if (obj_valid_locked(v)) {
+                u64 outer = 0;
+                if (read_u64(v + kObjOuterOff, outer) && pointer_is_local_owner_locked(uintptr_t(outer))) return true;
+            }
+        }
+    }
+    // Any controller owned by our player controller or pawn is local.
+    if (is_a_locked(shooter, "Controller")) {
+        for (const char* p : {"Pawn", "Owner", "Character"}) {
+            uintptr_t v = 0;
+            if (read_object_property_locked(shooter, p, v) && (v == g_localPawn || v == g_localPc)) return true;
+        }
+        u64 outer = 0;
+        if (read_u64(shooter + kObjOuterOff, outer) &&
+            (uintptr_t(outer) == g_localPawn || uintptr_t(outer) == g_localPc))
+            return true;
+    }
+    // The held gun's own owner/controller links pointing back at the shooter.
+    if (g_heldGun && obj_valid_locked(g_heldGun)) {
+        for (const char* p : {"Controller", "Owner", "Parent", "Instigator", "Pawn"}) {
+            uintptr_t v = 0;
+            if (read_object_property_locked(g_heldGun, p, v) && v == shooter) return true;
+        }
+        u64 outer = 0;
+        if (read_u64(g_heldGun + kObjOuterOff, outer) && uintptr_t(outer) == shooter) return true;
+    }
+    return false;
+}
+
+bool read_bullet_velocity_locked(uintptr_t obj, const BulletClassInfo& bi, double velOut[3], double& speedOut) {
+    if (bi.movementOff < 0) return false;
+    u64 mv = 0;
+    if (!read_u64(obj + bi.movementOff, mv) || !mv) return false;
+    const uintptr_t moveObj = uintptr_t(mv);
+    if (!obj_valid_locked(moveObj)) return false;
+    const i32 velOff = projectile_velocity_offset_locked(moveObj);
+    if (velOff < 0) return false;
+    double vel[3] = {0, 0, 0};
+    if (!read_mem(moveObj + velOff, vel, sizeof(vel))) return false;
+    const double speed = std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+    if (!(speed > 100.0) || !std::isfinite(speed)) return false;
+    velOut[0] = vel[0];
+    velOut[1] = vel[1];
+    velOut[2] = vel[2];
+    speedOut = speed;
+    return true;
+}
+
+// Decide whether a live VRBullet belongs to the local player. The primary
+// check follows VRBullet.Shooter through owner/outer/controller links; if the
+// game leaves Shooter empty we fall back to the bullet's Owner/Instigator and,
+// last, a same-class held weapon whose round is still right next to us.
+bool bullet_is_local_locked(uintptr_t obj, const BulletClassInfo& bi) {
+    if (bi.shooterOff >= 0) {
+        u64 shooter = 0;
+        if (read_u64(obj + bi.shooterOff, shooter) && shooter) {
+            if (g_bulletShooterCls.empty()) {
+                if (!obj_valid_locked(uintptr_t(shooter))) {
+                    g_bulletShooterCls = "invalid";
+                } else {
+                    std::string sc;
+                    if (obj_class_name_locked(uintptr_t(shooter), sc)) g_bulletShooterCls = sc;
+                }
+            }
+            if (is_local_bullet_owner_locked(uintptr_t(shooter))) return true;
+        }
+    }
+    for (const char* p : {"Owner", "Instigator"}) {
+        uintptr_t v = 0;
+        if (read_object_property_locked(obj, p, v) && is_local_bullet_owner_locked(v)) return true;
+    }
+    if (g_heldGun && obj_valid_locked(g_heldGun) && bi.gunClassOff >= 0 && bi.rootOff >= 0) {
+        u64 gc = 0, root = 0;
+        if (!read_u64(obj + bi.gunClassOff, gc) || !gc) return false;
+        const uintptr_t heldCls = obj_class_locked(g_heldGun);
+        if (uintptr_t(gc) != heldCls) return false;
+        if (g_bulletGunCls.empty()) {
+            std::string gcn;
+            if (obj_class_name_locked(heldCls, gcn)) g_bulletGunCls = gcn;
+        }
+        if (!read_u64(obj + bi.rootOff, root) || !root || !obj_valid_locked(uintptr_t(root))) return false;
+        double bt[3] = {0, 0, 0}, bq[4] = {0, 0, 0, 1}, lt[3] = {0, 0, 0}, lq[4] = {0, 0, 0, 1};
+        if (!read_component_transform_locked(uintptr_t(root), bt, bq)) return false;
+        if (!read_component_transform_locked(g_rootComp, lt, lq)) return false;
+        const double dx = bt[0] - lt[0], dy = bt[1] - lt[1], dz = bt[2] - lt[2];
+        if (dx * dx + dy * dy + dz * dz < 250.0 * 250.0) return true;
+    }
+    return false;
+}
+
 void apply_bullet_mods_locked() {
     const bool aim = toggle_locked("combat_aimbot") || toggle_locked("combat_silentaim");
     const float dmgMul = std::clamp(slider_mul_locked("combat_damage", 1.0f), 1.0f, 25.0f);
@@ -2160,27 +2955,43 @@ void apply_bullet_mods_locked() {
     if (!aim && !oneShot && std::fabs(dmgMul - 1.0f) < 0.001f && !pen) {
         g_bulletCache.clear();
         g_nextBulletScanTick = 0;
+        g_bulletSeen = g_bulletOwned = g_bulletAimed = 0;
+        g_bulletGunCls.clear();
+        g_bulletShooterCls.clear();
         return;
     }
     if (!g_objects.ok || !g_layout.valid) return;
 
-    // Full GObjects scans are expensive (80k+ objects). Rediscover VRBullet
-    // instances every few ticks and update the cached live projectiles each
-    // frame so aim assist stays responsive without a per-frame world scan.
+    float trigger = 0.f;
+    if (g_rightCtrl && g_hasTriggerRatio) {
+        float v = 0.f;
+        if (read_val(g_rightCtrl + g_fTriggerRatio.offset, v, false)) trigger = std::max(trigger, v);
+    }
+    if (g_leftCtrl && g_hasLeftTriggerRatio) {
+        float v = 0.f;
+        if (read_val(g_leftCtrl + g_fLeftTriggerRatio.offset, v, false)) trigger = std::max(trigger, v);
+    }
+    const bool triggerHeld = trigger > 0.08f;
+
+    // Full GObjects scans are expensive (80k+ objects). While the trigger is
+    // held (or a live round exists) rescan aggressively so fast projectiles are
+    // caught on the tick they spawn; otherwise poll at a modest interval.
     if (g_ticks.load() >= g_nextBulletScanTick) {
         std::vector<CachedBullet> next;
+        next.reserve(g_bulletCache.size() + 8);
         for_each_object_locked([&](uintptr_t obj) {
             const uintptr_t cls = obj_class_locked(obj);
             if (!cls) return;
             const BulletClassInfo& bi = bullet_info_locked(cls);
             if (!bi.isBullet) return;
+            std::string on;
+            if (obj_name_locked(obj, on) && on.rfind("Default__", 0) == 0) return;
             CachedBullet cb;
             cb.obj = obj;
             cb.cls = cls;
             for (const auto& old : g_bulletCache) {
                 if (old.obj == obj) {
-                    cb.baseDamage = old.baseDamage;
-                    cb.damageCaptured = old.damageCaptured;
+                    cb = old;
                     break;
                 }
             }
@@ -2188,22 +2999,49 @@ void apply_bullet_mods_locked() {
         });
         const bool hadBullets = !next.empty();
         g_bulletCache = std::move(next);
-        g_nextBulletScanTick = g_ticks.load() + (hadBullets ? 6u : 4u);
+        const unsigned interval = (triggerHeld && !hadBullets) ? 1u : (hadBullets ? 2u : 3u);
+        g_nextBulletScanTick = g_ticks.load() + interval;
     }
 
-    double targetPos[3] = {0, 0, 0};
-    const bool hasTarget = aim && pick_aim_point_locked(targetPos);
+    // First pass: identify live local rounds and their speed for aim lead.
+    int seen = 0, owned = 0;
+    double speedSum = 0.0;
+    int speedN = 0;
     for (auto& cb : g_bulletCache) {
         const uintptr_t obj = cb.obj;
         if (!obj_valid_locked(obj)) continue;
         const BulletClassInfo& bi = bullet_info_locked(cb.cls);
-        if (!bi.isBullet || bi.shooterOff < 0) continue;
-        u64 shooter = 0;
-        if (!read_u64(obj + bi.shooterOff, shooter) || uintptr_t(shooter) != g_localPawn) continue;
+        if (!bi.isBullet) continue;
         if (bi.impactedOff >= 0) {
             u8 impacted = 0;
             if (read_val<u8>(obj + bi.impactedOff, impacted, false) && impacted) continue;
         }
+        ++seen;
+        if (!bullet_is_local_locked(obj, bi)) continue;
+        ++owned;
+        double vel[3] = {0, 0, 0}, speed = 0.0;
+        if (read_bullet_velocity_locked(obj, bi, vel, speed)) {
+            speedSum += speed;
+            ++speedN;
+        }
+    }
+    g_bulletSeen = seen;
+    g_bulletOwned = owned;
+    if (speedN > 0) g_aimLeadSpeed = speedSum / double(speedN);
+
+    double targetPos[3] = {0, 0, 0};
+    const bool hasTarget = aim && pick_aim_point_locked(targetPos);
+    int aimed = 0;
+    for (auto& cb : g_bulletCache) {
+        const uintptr_t obj = cb.obj;
+        if (!obj_valid_locked(obj)) continue;
+        const BulletClassInfo& bi = bullet_info_locked(cb.cls);
+        if (!bi.isBullet) continue;
+        if (bi.impactedOff >= 0) {
+            u8 impacted = 0;
+            if (read_val<u8>(obj + bi.impactedOff, impacted, false) && impacted) continue;
+        }
+        if (!bullet_is_local_locked(obj, bi)) continue;
         if (dmgMul > 1.0001f || oneShot) {
             if (bi.damageOff >= 0) {
                 if (!cb.damageCaptured) {
@@ -2257,14 +3095,24 @@ void apply_bullet_mods_locked() {
         dy /= dl;
         dz /= dl;
         const double nv[3] = {dx * speed, dy * speed, dz * speed};
-        write_mem_doubles(moveObj + velOff, nv);
+        if (write_mem_doubles(moveObj + velOff, nv)) ++aimed;
     }
+    g_bulletAimed = aimed;
 }
 
 void apply_mods_locked() {
 
     g_dirty = false;
     if (!g_localPc || !g_localPawn || !verify_local_locked()) return;
+
+    // Track the currently held item/gun so bullet ownership checks know which
+    // objects belong to the local player.
+    {
+        uintptr_t it = item_from_controller_locked(g_rightCtrl);
+        if (!it) it = item_from_controller_locked(g_leftCtrl);
+        g_heldItem = it;
+        g_heldGun = gun_from_item_locked(it);
+    }
 
     const bool god = toggle_locked("player_godmode") || toggle_locked("player_infinitehealth");
     if (g_healthComp && obj_valid_locked(g_healthComp)) {
@@ -2305,11 +3153,10 @@ void apply_mods_locked() {
     // Held-weapon modifiers and ammunition live in the same scan. The full
     // GObjects fallback scan is throttled; the normal path follows the
     // controller's Grabbed/Pickup pointer directly.
-    const bool gunModsActive = ammo_refill_active_locked() || toggle_locked("combat_norecoil") ||
-                               toggle_locked("weapons_tinyrecoil") || toggle_locked("combat_nospread") ||
-                               toggle_locked("weapons_nospread") || toggle_locked("weapons_infmag");
+    const bool gunModsActive = gun_mods_active_locked();
     if (gunModsActive || g_gunBase.valid) {
         const uintptr_t gun = find_held_gun_locked((g_ticks.load() % 30u) == 0u);
+        if (gun) g_heldGun = gun;
         apply_gun_mods_locked(gun);
         if (gun && ammo_refill_active_locked()) apply_ammo_locked(gun);
     }
@@ -2353,6 +3200,11 @@ void apply_mods_locked() {
     if (g_bStepHeight.resolved)
         write_bound_held_locked(g_moveComp, g_bStepHeight, stepHeight, std::max(g_bStepHeight.baseline, 100.f));
     if (g_bInstantStop.resolved) write_bound_held_locked(g_moveComp, g_bInstantStop, instantStop, 10000.f);
+    if (g_bAccel.resolved) {
+        const float accelMul = std::clamp(slider_mul_locked("movement_accel", 1.0f), 0.1f, 10.0f);
+        write_bound_held_locked(g_moveComp, g_bAccel, std::fabs(accelMul - 1.0f) > 0.001f,
+                                g_bAccel.baseline * accelMul);
+    }
     if (fly && g_hasVelocity) {
         const float speed = std::clamp(slider_value_locked("movement_flyspeed", 8.f), 1.f, 30.f);
         float rt = 0.f, lt = 0.f;
@@ -2603,9 +3455,22 @@ const char* status() {
                       g_objects.ok ? "obj " : "", g_names.ok ? "names " : "", g_layout.valid ? "layout" : "",
                       g_unrealWritableBytes >> 10, g_modStates.size());
     } else {
-        std::snprintf(text, sizeof(text), "UE: %d objs, %d name blocks | mapped=%d/%d | tracked=%zu active=%d",
-                      g_objects.numElements, g_names.usedBlocks, mapped_movement_count_locked(), kMovementModTotal,
-                      g_modStates.size(), active_mod_count_locked());
+        const bool combatWatch = toggle_locked("combat_aimbot") || toggle_locked("combat_silentaim") ||
+                                 toggle_locked("combat_oneshot") ||
+                                 std::fabs(slider_mul_locked("combat_damage", 1.0f) - 1.0f) > 0.001f ||
+                                 toggle_locked("combat_penetration");
+        if (combatWatch) {
+            std::snprintf(text, sizeof(text),
+                          "UE: %d objs, %d name blocks | mapped=%d/%d | tracked=%zu active=%d | bul=%d/%d aim=%d%s%s",
+                          g_objects.numElements, g_names.usedBlocks, mapped_movement_count_locked(),
+                          kMovementModTotal, g_modStates.size(), active_mod_count_locked(), g_bulletOwned,
+                          g_bulletSeen, g_bulletAimed, g_bulletShooterCls.empty() ? "" : " sh=",
+                          g_bulletShooterCls.c_str());
+        } else {
+            std::snprintf(text, sizeof(text), "UE: %d objs, %d name blocks | mapped=%d/%d | tracked=%zu active=%d | esp=%zu",
+                          g_objects.numElements, g_names.usedBlocks, mapped_movement_count_locked(),
+                          kMovementModTotal, g_modStates.size(), active_mod_count_locked(), g_espTargets.size());
+        }
     }
     return text;
 }
@@ -2647,7 +3512,16 @@ EspStyle esp_style() {
     s.teamColors = toggle_locked("visuals_espteam");
     s.boxes = toggle_locked("visuals_espboxes");
     s.lines = toggle_locked("visuals_esplines");
+    s.skeleton = toggle_locked("visuals_espskeleton");
     return s;
+}
+
+bool esp_camera(double t[3], double q[4]) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_camValid || !t || !q) return false;
+    for (int i = 0; i < 3; ++i) t[i] = g_camT[i];
+    for (int i = 0; i < 4; ++i) q[i] = g_camQ[i];
+    return true;
 }
 
 int esp_targets(EspTarget* out, int maxTargets) {

@@ -889,21 +889,37 @@ Pavlov Shack (Unreal Engine 5.1 / OpenXR) - pavlov-menu\
   - UE 5.1 FName decoding fixed (128 KB name blocks, high-16-bit block index,
     offset/2); live discovery resolves GObjects, 35 name blocks, local
     PlayerController/Pawn/MovementComponent and PlayerCameraManager.
-  - Curated registry: 12 categories / 69 mods. Jump-based mods removed (no
+  - Curated registry: 12 categories / 81 mods. Jump-based mods removed (no
     jump in Pavlov). Main tab is a dashboard with quick cards (Aimbot, Silent
     Aim, Player ESP, ESP Boxes, God Mode, One Shot Kill, Infinite Ammo, Fly
     Mode), quick actions, diagnostics and controls.
+  - v0.2.2 ESP redesign: markers and skeleton are now world-space and projected
+    per eye through the live OpenXR views/FOVs (two transparent swapchains,
+    LEFT/RIGHT composition quads), instead of a head-locked screen. Live
+    skeleton sampling uses each avatar's skeletal mesh bones/bounds with
+    HeadCamera/root fallbacks; Visuals > ESP Skeleton draws the bone figure.
+    Verified live: dual-eye pipeline (espEyes=2, 2 layers/frame, ~0.2-0.3 ms,
+    clean stop on disable). Visible markers/skeletons still need a private
+    match with real players (lobby only has ghost pawns).
+  - v0.2.2 combat/weapon upgrades: bullet ownership checks all local links
+    (Shooter/Owner/Outer/controller/held gun + GunClass proximity fallback)
+    with per-tick rescans while the trigger is held; Aimbot/Silent Aim use a
+    selectable Aim Bone (Head/Neck/Chest/Pelvis), Aim Lead and Skip Dead
+    Targets. New Weapons mods: Rapid Fire, Fire Rate (1x-16x/Max), Fast
+    Reload, Hair Trigger, Recoil/Spread multipliers, Magazine Capacity.
+    New Movement mod: Acceleration (MaxAcceleration, mapped 11/11).
   - Live-validated in a headset lobby: Infinite Cash, Instant Respawn, Fly
     Mode, Move/Sprint/Crouch speeds, Slow Walk, Full Air Control, Zero
     Friction, Ice Skating, High Step Height, Instant Stop, Field of View,
-    ESP HUD layer pipeline (head-locked transparent OpenXR layer rendering,
-    counters advancing, no errors) and full baseline restore.
+    per-eye ESP layer pipeline (counters advancing, no errors, clean stop) and
+    full baseline restore; all new mod rows paged/toggled/cycled in-menu.
   - Combat/Weapons (projectile Aimbot/Silent Aim, One Shot Kill, Damage
-    Multiplier, No Recoil, No Spread, Full Penetration, ammo/magazine mods),
-    Player health/armor mods and visible ESP markers are implemented through
-    reflected UE fields and cached bullet scans; pending validation in a
-    private match with real players because the tested lobby only had ghost
-    pawns without health components, held guns or nearby enemies.
+    Multiplier, No Recoil, No Spread, Full Penetration, ammo/magazine/fire
+    rate mods), Player health/armor mods and on-player ESP markers/skeletons
+    are implemented through reflected UE fields and live-linked bullet and
+    skeleton paths; field effects are pending validation in a private match
+    with real players because the tested lobby only had ghost pawns without
+    avatars, health components, held guns or live bullets.
   - If the runtime cannot be resolved, the menu still renders with tracked
     no-op mods and diagnostics; Engine > Run Engine Probe rescans on demand.
     Full details and validation status are in pavlov-menu\README.md.

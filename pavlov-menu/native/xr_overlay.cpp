@@ -63,7 +63,8 @@ XrSpace g_rightGripSpace = XR_NULL_HANDLE, g_rightAimSpace = XR_NULL_HANDLE;
 XrSpace g_ownLeftGripSpace = XR_NULL_HANDLE, g_ownLeftAimSpace = XR_NULL_HANDLE;
 XrSpace g_ownRightGripSpace = XR_NULL_HANDLE, g_ownRightAimSpace = XR_NULL_HANDLE;
 XrSwapchain g_swapchain = XR_NULL_HANDLE;
-XrSwapchain g_espSwapchain = XR_NULL_HANDLE;
+XrSwapchain g_espSwapchain[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
+PFN_xrLocateViews xrLocateViews = nullptr;
 int64_t g_swapchainFormat = 0;
 XrPath g_leftPath = 0, g_rightPath = 0;
 
@@ -120,7 +121,8 @@ GraphicsMode g_graphicsMode = GraphicsMode::None;
 EGLDisplay g_eglDisplay = EGL_NO_DISPLAY;
 EGLContext g_eglContext = EGL_NO_CONTEXT;
 struct GLFrame { GLuint texture = 0, framebuffer = 0; };
-std::vector<GLFrame> g_glFrames, g_espGlFrames;
+std::vector<GLFrame> g_glFrames;
+std::vector<GLFrame> g_espGlFrames[2];
 
 VkInstance g_vkInstance = VK_NULL_HANDLE;
 VkPhysicalDevice g_vkPhysical = VK_NULL_HANDLE;
@@ -137,18 +139,21 @@ struct VkFrame {
     VkFence fence = VK_NULL_HANDLE;
     bool submitted = false;
 };
-std::vector<VkFrame> g_vkFrames, g_espVkFrames;
+std::vector<VkFrame> g_vkFrames;
+std::vector<VkFrame> g_espVkFrames[2];
 
 ImGuiContext* g_imgui = nullptr;
 ImGuiContext* g_espImgui = nullptr;
 bool g_espBackend = false;
 constexpr uint32_t kCanvasW = 1600, kCanvasH = 960;
 constexpr float kQuadAspect = float(kCanvasH) / float(kCanvasW);
-constexpr float kEspHudDistance = 1.25f;
-constexpr float kEspHudTanHalfH = 1.0f;  // 90 degree horizontal HUD FOV
+constexpr uint32_t kEspSize = 1024;
+constexpr float kEspQuadDistance = 1.6f;
 uint32_t g_maxLayers = 16;
 XrTime g_lastTime = 0, g_lastRenderedTime = 0, g_lastEspTime = 0, g_lastEspRenderedTime = 0;
 std::atomic<unsigned> g_espRendered{0}, g_espLayersInjected{0};
+XrTime g_espViewsTime = 0;
+int g_espEyeCount = 0;
 bool g_espFailed = false;
 float g_espRenderMs = 0;
 XrPosef g_panelPose{{0, 0, 0, 1}, {0, 0, 0}};
@@ -222,7 +227,7 @@ void destroy_own_actions_locked() {
 void cleanup() {
     std::lock_guard<std::recursive_mutex> guard(g_queueMutex);
     if (g_vkDevice) {
-        for (auto& list : {&g_vkFrames, &g_espVkFrames}) {
+        for (auto* list : {&g_vkFrames, &g_espVkFrames[0], &g_espVkFrames[1]}) {
             for (auto& f : *list) {
                 if (f.submitted) {
                     VkResult unused = vkWaitForFences(g_vkDevice, 1, &f.fence, VK_TRUE, 1000000000ull);
@@ -253,35 +258,43 @@ void cleanup() {
         g_backend = false;
     }
     if (g_vkDevice) {
-        for (auto& list : {&g_vkFrames, &g_espVkFrames}) {
+        for (auto* list : {&g_vkFrames, &g_espVkFrames[0], &g_espVkFrames[1]}) {
             for (auto& f : *list) {
                 if (f.fence) vkDestroyFence(g_vkDevice, f.fence, nullptr);
                 if (f.framebuffer) vkDestroyFramebuffer(g_vkDevice, f.framebuffer, nullptr);
                 if (f.view) vkDestroyImageView(g_vkDevice, f.view, nullptr);
             }
+            list->clear();
         }
         if (g_vkCommandPool) vkDestroyCommandPool(g_vkDevice, g_vkCommandPool, nullptr);
         if (g_vkRenderPass) vkDestroyRenderPass(g_vkDevice, g_vkRenderPass, nullptr);
     }
     if (g_graphicsMode == GraphicsMode::OpenGLES && g_eglContext != EGL_NO_CONTEXT &&
         eglGetCurrentContext() == g_eglContext) {
-        for (auto& f : g_espGlFrames) if (f.framebuffer) glDeleteFramebuffers(1, &f.framebuffer);
+        for (int e = 0; e < 2; ++e)
+            for (auto& f : g_espGlFrames[e]) if (f.framebuffer) glDeleteFramebuffers(1, &f.framebuffer);
         for (auto& f : g_glFrames) if (f.framebuffer) glDeleteFramebuffers(1, &f.framebuffer);
     }
     g_vkFrames.clear();
-    g_espVkFrames.clear();
+    g_espVkFrames[0].clear();
+    g_espVkFrames[1].clear();
     g_glFrames.clear();
-    g_espGlFrames.clear();
+    g_espGlFrames[0].clear();
+    g_espGlFrames[1].clear();
     g_vkCommandPool = VK_NULL_HANDLE;
     g_vkRenderPass = VK_NULL_HANDLE;
     g_vkDevice = VK_NULL_HANDLE;
     g_vkQueue = VK_NULL_HANDLE;
-    if (g_espSwapchain) xrDestroySwapchain(g_espSwapchain);
-    g_espSwapchain = XR_NULL_HANDLE;
+    for (int e = 0; e < 2; ++e) {
+        if (g_espSwapchain[e]) xrDestroySwapchain(g_espSwapchain[e]);
+        g_espSwapchain[e] = XR_NULL_HANDLE;
+    }
     if (g_swapchain) xrDestroySwapchain(g_swapchain);
     g_swapchain = XR_NULL_HANDLE;
     g_swapchainFormat = 0;
     g_lastEspTime = g_lastEspRenderedTime = 0;
+    g_espViewsTime = 0;
+    g_espEyeCount = 0;
     g_espRendered = 0;
     g_espLayersInjected = 0;
     g_espRenderMs = 0;
@@ -904,9 +917,161 @@ bool render_vk(XrTime time) {
 }
 
 // ---------------------------------------------------------------------------
-// ESP HUD renderer (second transparent swapchain, head-locked 90-degree quad)
+// ESP renderer: two per-eye transparent swapchains. World-space Unreal targets
+// are projected through the live OpenXR eye poses and asymmetric lens FOVs,
+// then submitted as eye-specific composition quads so markers stay attached to
+// players in 3D instead of a head-locked 90-degree HUD plane.
 // ---------------------------------------------------------------------------
-void draw_esp_hud() {
+struct EspEyeFrame {
+    XrPosef pose{{0, 0, 0, 1}, {0, 0, 0}};
+    XrFovf fov{};
+    XrVector3f F{0, 0, -1}, R{1, 0, 0}, U{0, 1, 0};
+    float tanL = -1.f, tanR = 1.f, tanU = 1.f, tanD = -1.f;
+    bool valid = false;
+};
+EspEyeFrame g_espEyes[2];
+XrVector3f g_espCenterPos{0, 0, 0}, g_espCenterF{0, 0, -1}, g_espCenterR{1, 0, 0}, g_espCenterU{0, 1, 0};
+double g_espCamT[3] = {0, 0, 0};
+XrVector3f g_espCamFwd{1, 0, 0}, g_espCamRight{0, 1, 0}, g_espCamUp{0, 0, 1};
+bool g_espMapValid = false;
+
+XrQuaternionf q_normalize(XrQuaternionf q) {
+    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (!(n > 1e-6f)) return {0, 0, 0, 1};
+    return {q.x / n, q.y / n, q.z / n, q.w / n};
+}
+
+void configure_esp_eye(int e, const XrPosef& pose, const XrFovf& fov) {
+    EspEyeFrame& E = g_espEyes[e];
+    E.pose = pose;
+    E.fov = fov;
+    E.F = v_rot(pose.orientation, {0, 0, -1});
+    E.R = v_rot(pose.orientation, {1, 0, 0});
+    E.U = v_rot(pose.orientation, {0, 1, 0});
+    const float lim = 1.52f;
+    auto tt = [&](float a) { return std::tan(std::clamp(a, -lim, lim)); };
+    float tanL = tt(fov.angleLeft), tanR = tt(fov.angleRight);
+    float tanU = tt(fov.angleUp), tanD = tt(fov.angleDown);
+    if (tanL > tanR) std::swap(tanL, tanR);
+    if (tanD > tanU) std::swap(tanD, tanU);
+    if (tanR - tanL < 0.2f) {
+        tanL = -1.f;
+        tanR = 1.f;
+    }
+    if (tanU - tanD < 0.2f) {
+        tanD = -1.f;
+        tanU = 1.f;
+    }
+    E.tanL = tanL;
+    E.tanR = tanR;
+    E.tanU = tanU;
+    E.tanD = tanD;
+    E.valid = true;
+}
+
+bool locate_esp_views(XrTime time) {
+    if (g_espViewsTime == time && g_espEyeCount == 2 && g_espMapValid) return true;
+    g_espEyeCount = 0;
+    g_espMapValid = false;
+    g_espViewsTime = 0;
+    double camT[3] = {0, 0, 0}, camQ[4] = {0, 0, 0, 1};
+    const bool haveCam = pvsdk::esp_camera(camT, camQ);
+    XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    bool got = false;
+    if (xrLocateViews && g_session && g_localSpace) {
+        XrViewLocateInfo vi{XR_TYPE_VIEW_LOCATE_INFO};
+        vi.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        vi.displayTime = time;
+        vi.space = g_localSpace;
+        XrViewState vs{XR_TYPE_VIEW_STATE};
+        uint32_t count = 0;
+        const XrResult r = xrLocateViews(g_session, &vi, &vs, 2, &count, views);
+        const XrViewStateFlags need = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+        if (XR_SUCCEEDED(r) && count >= 2 && (vs.viewStateFlags & need) == need) {
+            configure_esp_eye(0, views[0].pose, views[0].fov);
+            configure_esp_eye(1, views[1].pose, views[1].fov);
+            got = true;
+        }
+    }
+    if (!got) {
+        // Fallback: symmetric 90-degree stereo views from the tracked head pose.
+        XrPosef head{};
+        if (!locate(g_viewSpace, time, head)) return false;
+        XrFovf fov{};
+        fov.angleLeft = -1.05f;
+        fov.angleRight = 1.05f;
+        fov.angleUp = 0.95f;
+        fov.angleDown = -0.95f;
+        configure_esp_eye(0, head, fov);
+        configure_esp_eye(1, head, fov);
+    }
+    g_espEyeCount = 2;
+    const XrPosef& p0 = g_espEyes[0].pose;
+    const XrPosef& p1 = g_espEyes[1].pose;
+    g_espCenterPos = {(p0.position.x + p1.position.x) * 0.5f, (p0.position.y + p1.position.y) * 0.5f,
+                      (p0.position.z + p1.position.z) * 0.5f};
+    XrQuaternionf q0 = p0.orientation, q1 = p1.orientation;
+    const float dq = q0.x * q1.x + q0.y * q1.y + q0.z * q1.z + q0.w * q1.w;
+    if (dq < 0.f) {
+        q1.x = -q1.x;
+        q1.y = -q1.y;
+        q1.z = -q1.z;
+        q1.w = -q1.w;
+    }
+    const XrQuaternionf cq = q_normalize({q0.x + q1.x, q0.y + q1.y, q0.z + q1.z, q0.w + q1.w});
+    g_espCenterF = v_rot(cq, {0, 0, -1});
+    g_espCenterR = v_rot(cq, {1, 0, 0});
+    g_espCenterU = v_rot(cq, {0, 1, 0});
+    if (haveCam) {
+        for (int i = 0; i < 3; ++i) g_espCamT[i] = camT[i];
+        const auto rot_axis = [&](const double v[3], XrVector3f& out) {
+            const double qx = camQ[0], qy = camQ[1], qz = camQ[2], qw = camQ[3];
+            const double tx = 2.0 * (qy * v[2] - qz * v[1]);
+            const double ty = 2.0 * (qz * v[0] - qx * v[2]);
+            const double tz = 2.0 * (qx * v[1] - qy * v[0]);
+            out.x = float(v[0] + qw * tx + (qy * tz - qz * ty));
+            out.y = float(v[1] + qw * ty + (qz * tx - qx * tz));
+            out.z = float(v[2] + qw * tz + (qx * ty - qy * tx));
+        };
+        const double ax[3] = {1, 0, 0}, ay[3] = {0, 1, 0}, az[3] = {0, 0, 1};
+        rot_axis(ax, g_espCamFwd);
+        rot_axis(ay, g_espCamRight);
+        rot_axis(az, g_espCamUp);
+        g_espMapValid = true;
+    }
+    g_espViewsTime = time;
+    return true;
+}
+
+template <typename T>
+bool project_esp_point(const T* p, int eye, float& px, float& py, float& depth) {
+    const EspEyeFrame& E = g_espEyes[eye];
+    if (!E.valid || !g_espMapValid) return false;
+    const double vx = p[0] - g_espCamT[0], vy = p[1] - g_espCamT[1], vz = p[2] - g_espCamT[2];
+    // Camera-relative components in metres (Unreal camera axes: +X fwd, +Y right, +Z up).
+    const double f = (vx * g_espCamFwd.x + vy * g_espCamFwd.y + vz * g_espCamFwd.z) * 0.01;
+    const double r = (vx * g_espCamRight.x + vy * g_espCamRight.y + vz * g_espCamRight.z) * 0.01;
+    const double u = (vx * g_espCamUp.x + vy * g_espCamUp.y + vz * g_espCamUp.z) * 0.01;
+    // Same physical direction expressed relative to the OpenXR center-eye pose,
+    // then offset to the individual eye so IPD parallax matches the real lens.
+    XrVector3f rel;
+    rel.x = float(f * g_espCenterF.x + r * g_espCenterR.x + u * g_espCenterU.x) + (g_espCenterPos.x - E.pose.position.x);
+    rel.y = float(f * g_espCenterF.y + r * g_espCenterR.y + u * g_espCenterU.y) + (g_espCenterPos.y - E.pose.position.y);
+    rel.z = float(f * g_espCenterF.z + r * g_espCenterR.z + u * g_espCenterU.z) + (g_espCenterPos.z - E.pose.position.z);
+    const float x = rel.x * E.R.x + rel.y * E.R.y + rel.z * E.R.z;
+    const float y = rel.x * E.U.x + rel.y * E.U.y + rel.z * E.U.z;
+    const float z = rel.x * E.F.x + rel.y * E.F.y + rel.z * E.F.z;
+    if (!(z > 0.05f) || !std::isfinite(z)) return false;
+    const float uu = (x / z - E.tanL) / (E.tanR - E.tanL);
+    const float vv = (E.tanU - y / z) / (E.tanU - E.tanD);
+    if (!std::isfinite(uu) || !std::isfinite(vv)) return false;
+    px = uu * float(kEspSize);
+    py = vv * float(kEspSize);
+    depth = z;
+    return true;
+}
+
+void draw_esp_eye(int eye) {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     if (!dl) return;
     pvsdk::EspTarget targets[48];
@@ -915,55 +1080,98 @@ void draw_esp_hud() {
     const pvsdk::EspStyle st = pvsdk::esp_style();
     ImFont* font = nullptr;
     if (!ImGui::GetIO().Fonts->Fonts.empty()) font = ImGui::GetIO().Fonts->Fonts[0];
-    const float W = float(kCanvasW), H = float(kCanvasH);
+    const float W = float(kEspSize), H = float(kEspSize);
     const ImU32 enemyCol = IM_COL32(255, 82, 82, 255);
     const ImU32 teamCol = IM_COL32(86, 232, 142, 255);
+    const ImU32 deadCol = IM_COL32(165, 170, 185, 200);
     const ImU32 dark = IM_COL32(0, 0, 0, 200);
+    const float ps = W / 1024.f;
     for (int i = 0; i < n; ++i) {
         const auto& t = targets[i];
-        if (!std::isfinite(t.x) || !std::isfinite(t.y)) continue;
-        const float x = std::clamp(t.x, -0.05f, 1.05f) * W;
-        const float y = std::clamp(t.y, -0.05f, 1.05f) * H;
-        const ImU32 col = (st.teamColors && !t.enemy) ? teamCol : enemyCol;
-        const float hpx = std::clamp(1500.f / std::max(t.distance, 1.f), 22.f, 240.f);
-        const float wpx = hpx * 0.52f;
-        const float top = y - hpx * 0.20f;
-        const float bottom = top + hpx;
-        if (st.lines) {
-            const ImU32 lineCol = (col & 0x00FFFFFFu) | (100u << 24);
-            dl->AddLine(ImVec2(W * 0.5f, H - 2.f), ImVec2(x, y), lineCol, 2.0f);
-        }
-        if (st.boxes) {
-            dl->AddRect(ImVec2(x - wpx * 0.5f - 2.f, top - 2.f), ImVec2(x + wpx * 0.5f + 2.f, bottom + 2.f), dark,
-                        0.f, 0, 4.4f);
-            dl->AddRect(ImVec2(x - wpx * 0.5f, top), ImVec2(x + wpx * 0.5f, bottom), col, 0.f, 0, 2.2f);
+        float hx = 0, hy = 0, hz = 0, fx = 0, fy = 0, fz = 0;
+        const bool okH = project_esp_point(t.head, eye, hx, hy, hz);
+        const bool okF = project_esp_point(t.feet, eye, fx, fy, fz);
+        if (!okH && !okF) continue;
+        auto offscreen = [&](float x, float y) {
+            return x < -W * 0.25f || x > W * 1.25f || y < -H * 0.25f || y > H * 1.25f;
+        };
+        if ((!okH || offscreen(hx, hy)) && (!okF || offscreen(fx, fy))) continue;
+        const ImU32 col = t.dead ? deadCol : ((st.teamColors && !t.enemy) ? teamCol : enemyCol);
+        const bool haveBox = okH && okF;
+        float top = 0.f, bottom = 0.f, cx = 0.f;
+        if (haveBox) {
+            top = std::min(hy, fy);
+            bottom = std::max(hy, fy);
+            cx = 0.5f * (hx + fx);
         } else {
-            dl->AddCircleFilled(ImVec2(x, y), 8.0f, dark, 16);
-            dl->AddCircleFilled(ImVec2(x, y), 5.0f, col, 16);
+            top = okH ? hy : fy;
+            bottom = top + std::clamp(1400.f / std::max(t.distance, 1.f), 48.f, 280.f) * ps;
+            cx = okH ? hx : fx;
+        }
+        float h = bottom - top;
+        if (h < 10.f * ps) {
+            h = 10.f * ps;
+            bottom = top + h;
+        }
+        const float bw = std::max(h * 0.52f, 12.f * ps);
+        if (st.lines) {
+            const ImU32 lineCol = (col & 0x00FFFFFFu) | (95u << 24);
+            dl->AddLine(ImVec2(W * 0.5f, H - 2.f), ImVec2(cx, top + h * 0.25f), lineCol, 2.0f * ps);
+        }
+        if (st.boxes && haveBox) {
+            dl->AddRect(ImVec2(cx - bw * 0.5f - 2.f, top - 2.f), ImVec2(cx + bw * 0.5f + 2.f, bottom + 2.f),
+                        dark, 0.f, 0, 4.4f * ps);
+            dl->AddRect(ImVec2(cx - bw * 0.5f, top), ImVec2(cx + bw * 0.5f, bottom), col, 0.f, 0, 2.4f * ps);
+        } else if (!st.skeleton) {
+            const ImVec2 dot(cx, top + h * 0.15f);
+            dl->AddCircleFilled(dot, 8.f * ps, dark, 16);
+            dl->AddCircleFilled(dot, 5.f * ps, col, 16);
+        }
+        if (st.skeleton && t.boneCount > 1) {
+            const ImU32 skelCol = (col & 0x00FFFFFFu) | (215u << 24);
+            float bx[pvsdk::kEspMaxBones], by[pvsdk::kEspMaxBones];
+            bool bok[pvsdk::kEspMaxBones] = {};
+            const int nb = std::min(t.boneCount, int(pvsdk::kEspMaxBones));
+            for (int k = 0; k < nb; ++k) {
+                const double p[3] = {t.bones[k].pos[0], t.bones[k].pos[1], t.bones[k].pos[2]};
+                float dz = 0.f;
+                bok[k] = project_esp_point(p, eye, bx[k], by[k], dz);
+            }
+            for (int k = 0; k < nb; ++k) {
+                const int par = t.bones[k].parent;
+                if (!bok[k] || par < 0 || par >= nb || !bok[par]) continue;
+                dl->AddLine(ImVec2(bx[par], by[par]), ImVec2(bx[k], by[k]), skelCol, 2.4f * ps);
+                dl->AddCircleFilled(ImVec2(bx[k], by[k]), 2.4f * ps, skelCol, 8);
+            }
         }
         if (st.health && t.maxHealth > 0.01f) {
             const float frac = std::clamp(t.health / t.maxHealth, 0.f, 1.f);
-            const float bx = x - wpx * 0.5f - 13.f, bw = 6.f;
-            dl->AddRectFilled(ImVec2(bx - 1.f, top - 1.f), ImVec2(bx + bw + 1.f, bottom + 1.f), dark, 2.f);
-            const float fillH = hpx * frac;
+            const float bx0 = cx - bw * 0.5f - 12.f * ps, bwid = 6.f * ps;
+            dl->AddRectFilled(ImVec2(bx0 - 1.f, top - 1.f), ImVec2(bx0 + bwid + 1.f, bottom + 1.f), dark, 2.f);
+            const float fillH = h * frac;
             const ImU32 hc = frac > 0.5f ? IM_COL32(92, 236, 122, 255)
                               : frac > 0.25f ? IM_COL32(255, 200, 70, 255)
                                              : IM_COL32(255, 80, 80, 255);
-            dl->AddRectFilled(ImVec2(bx, bottom - fillH), ImVec2(bx + bw, bottom), hc, 2.f);
+            dl->AddRectFilled(ImVec2(bx0, bottom - fillH), ImVec2(bx0 + bwid, bottom), hc, 2.f);
         }
         if (font && st.names) {
             char txt[40];
             std::snprintf(txt, sizeof(txt), "%s", t.name[0] ? t.name : "Player");
-            const ImVec2 ts = font->CalcTextSizeA(22.f, FLT_MAX, 0.f, txt);
-            dl->AddText(font, 22.f, ImVec2(x - ts.x * 0.5f + 1.5f, top - ts.y - 6.f + 1.5f), dark, txt);
-            dl->AddText(font, 22.f, ImVec2(x - ts.x * 0.5f, top - ts.y - 6.f), col, txt);
+            const float fs = 22.f * ps;
+            const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
+            const float tx = std::clamp(cx - ts.x * 0.5f, 2.f, std::max(2.f, W - ts.x - 2.f));
+            const float ty = top - ts.y - 6.f;
+            dl->AddText(font, fs, ImVec2(tx + 1.5f, ty + 1.5f), dark, txt);
+            dl->AddText(font, fs, ImVec2(tx, ty), col, txt);
         }
         if (font && st.distance) {
             char txt[32];
             std::snprintf(txt, sizeof(txt), "%.0fm", t.distance);
-            const ImVec2 ts = font->CalcTextSizeA(20.f, FLT_MAX, 0.f, txt);
-            dl->AddText(font, 20.f, ImVec2(x - ts.x * 0.5f + 1.f, bottom + 6.f + 1.f), dark, txt);
-            dl->AddText(font, 20.f, ImVec2(x - ts.x * 0.5f, bottom + 6.f), IM_COL32(238, 243, 255, 238), txt);
+            const float fs = 19.f * ps;
+            const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
+            const float tx = std::clamp(cx - ts.x * 0.5f, 2.f, std::max(2.f, W - ts.x - 2.f));
+            dl->AddText(font, fs, ImVec2(tx + 1.f, bottom + 7.f), dark, txt);
+            dl->AddText(font, fs, ImVec2(tx, bottom + 6.f), IM_COL32(238, 243, 255, 238), txt);
         }
     }
 }
@@ -976,7 +1184,7 @@ void init_esp_imgui_common(ImGuiContext*& ctx, const char* platformName, const c
     io.LogFilename = nullptr;
     io.BackendPlatformName = platformName;
     io.BackendRendererName = rendererName;
-    io.DisplaySize = {float(kCanvasW), float(kCanvasH)};
+    io.DisplaySize = {float(kEspSize), float(kEspSize)};
     io.DisplayFramebufferScale = {1.f, 1.f};
     ImFontConfig cfg;
     cfg.SizePixels = 24.f;
@@ -985,300 +1193,335 @@ void init_esp_imgui_common(ImGuiContext*& ctx, const char* platformName, const c
 }
 
 bool ensure_esp_gl() {
-    if (g_espSwapchain && g_espImgui) return true;
+    if (g_espSwapchain[0] && g_espSwapchain[1] && g_espImgui) return true;
     if (!g_session || !g_swapchainFormat) return false;
-    XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-    sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
-    sci.format = g_swapchainFormat;
-    sci.sampleCount = 1;
-    sci.width = kCanvasW;
-    sci.height = kCanvasH;
-    sci.faceCount = 1;
-    sci.arraySize = 1;
-    sci.mipCount = 1;
-    if (!xr_ok(xrCreateSwapchain(g_session, &sci, &g_espSwapchain), "create GL ESP swapchain")) {
-        g_espSwapchain = XR_NULL_HANDLE;
-        return false;
+    for (int e = 0; e < 2; ++e) {
+        if (g_espSwapchain[e]) continue;
+        XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        sci.format = g_swapchainFormat;
+        sci.sampleCount = 1;
+        sci.width = kEspSize;
+        sci.height = kEspSize;
+        sci.faceCount = 1;
+        sci.arraySize = 1;
+        sci.mipCount = 1;
+        if (!xr_ok(xrCreateSwapchain(g_session, &sci, &g_espSwapchain[e]), "create GL ESP swapchain")) {
+            g_espSwapchain[e] = XR_NULL_HANDLE;
+            return false;
+        }
+        uint32_t count = 0;
+        if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain[e], 0, &count, nullptr), "GL ESP image count") ||
+            count < 2 || count > 16) {
+            g_error = "Unsupported GL ESP swapchain image count";
+            return false;
+        }
+        std::vector<XrSwapchainImageOpenGLESKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+        if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain[e], count, &count,
+                                              reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())),
+                   "GL ESP images"))
+            return false;
+        GLint previousFbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
+        g_espGlFrames[e].resize(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            g_espGlFrames[e][i].texture = images[i].image;
+            glGenFramebuffers(1, &g_espGlFrames[e][i].framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, g_espGlFrames[e][i].framebuffer);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_espGlFrames[e][i].texture, 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                glBindFramebuffer(GL_FRAMEBUFFER, GLuint(previousFbo));
+                g_error = "OpenGL ESP framebuffer incomplete";
+                return false;
+            }
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, GLuint(previousFbo));
     }
-    uint32_t count = 0;
-    if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain, 0, &count, nullptr), "GL ESP image count") || count < 2 ||
-        count > 16) {
-        g_error = "Unsupported GL ESP swapchain image count";
-        return false;
-    }
-    std::vector<XrSwapchainImageOpenGLESKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
-    if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain, count, &count,
-                                          reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())),
-               "GL ESP images"))
-        return false;
-    GLint previousFbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
-    g_espGlFrames.resize(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        g_espGlFrames[i].texture = images[i].image;
-        glGenFramebuffers(1, &g_espGlFrames[i].framebuffer);
-        glBindFramebuffer(GL_FRAMEBUFFER, g_espGlFrames[i].framebuffer);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_espGlFrames[i].texture, 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            glBindFramebuffer(GL_FRAMEBUFFER, GLuint(previousFbo));
-            g_error = "OpenGL ESP framebuffer incomplete";
+    if (!g_espImgui) {
+        init_esp_imgui_common(g_espImgui, "pavlov_esp_eyes", "me_pavlov_esp_eyes");
+        g_espBackend = ImGui_ImplOpenGL3_Init("#version 300 es");
+        if (!g_espBackend) {
+            g_error = "ImGui OpenGL ES ESP initialization failed";
+            ImGui::DestroyContext(g_espImgui);
+            g_espImgui = nullptr;
             return false;
         }
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, GLuint(previousFbo));
-    init_esp_imgui_common(g_espImgui, "pavlov_esp_hud", "me_pavlov_esp_hud");
-    g_espBackend = ImGui_ImplOpenGL3_Init("#version 300 es");
-    if (!g_espBackend) {
-        g_error = "ImGui OpenGL ES ESP initialization failed";
-        ImGui::DestroyContext(g_espImgui);
-        g_espImgui = nullptr;
-        return false;
-    }
-    PV_LOG("ESP OpenGL ES HUD ready (%u images)", count);
+    PV_LOG("ESP OpenGL ES per-eye HUD ready (2 swapchains)");
     return true;
 }
 
 bool ensure_esp_vk() {
-    if (g_espSwapchain && g_espImgui) return true;
+    if (g_espSwapchain[0] && g_espSwapchain[1] && g_espImgui) return true;
     if (!g_session || !g_vkDevice || !g_vkRenderPass || !g_vkCommandPool || !g_swapchainFormat) return false;
-    XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-    sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
-    sci.format = g_swapchainFormat;
-    sci.sampleCount = 1;
-    sci.width = kCanvasW;
-    sci.height = kCanvasH;
-    sci.faceCount = 1;
-    sci.arraySize = 1;
-    sci.mipCount = 1;
-    if (!xr_ok(xrCreateSwapchain(g_session, &sci, &g_espSwapchain), "create ESP VK swapchain")) {
-        g_espSwapchain = XR_NULL_HANDLE;
-        return false;
+    for (int e = 0; e < 2; ++e) {
+        if (g_espSwapchain[e]) continue;
+        XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        sci.format = g_swapchainFormat;
+        sci.sampleCount = 1;
+        sci.width = kEspSize;
+        sci.height = kEspSize;
+        sci.faceCount = 1;
+        sci.arraySize = 1;
+        sci.mipCount = 1;
+        if (!xr_ok(xrCreateSwapchain(g_session, &sci, &g_espSwapchain[e]), "create ESP VK swapchain")) {
+            g_espSwapchain[e] = XR_NULL_HANDLE;
+            return false;
+        }
+        uint32_t count = 0;
+        if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain[e], 0, &count, nullptr), "ESP VK image count") ||
+            count < 2 || count > 16) {
+            g_error = "Unsupported ESP VK swapchain image count";
+            return false;
+        }
+        std::vector<XrSwapchainImageVulkanKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
+        if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain[e], count, &count,
+                                              reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())),
+                   "ESP VK images"))
+            return false;
+        const VkFormat format = VkFormat(g_swapchainFormat);
+        g_espVkFrames[e].assign(count, {});
+        for (uint32_t i = 0; i < count; ++i) {
+            auto& f = g_espVkFrames[e][i];
+            f.image = images[i].image;
+            VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vi.image = f.image;
+            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vi.format = format;
+            vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            if (!vk_ok(vkCreateImageView(g_vkDevice, &vi, nullptr, &f.view), "ESP image view")) return false;
+            VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            fb.renderPass = g_vkRenderPass;
+            fb.attachmentCount = 1;
+            fb.pAttachments = &f.view;
+            fb.width = kEspSize;
+            fb.height = kEspSize;
+            fb.layers = 1;
+            if (!vk_ok(vkCreateFramebuffer(g_vkDevice, &fb, nullptr, &f.framebuffer), "ESP framebuffer")) return false;
+            VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            ca.commandPool = g_vkCommandPool;
+            ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            ca.commandBufferCount = 1;
+            if (!vk_ok(vkAllocateCommandBuffers(g_vkDevice, &ca, &f.cmd), "ESP commands")) return false;
+            VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            if (!vk_ok(vkCreateFence(g_vkDevice, &fi, nullptr, &f.fence), "ESP fence")) return false;
+        }
     }
-    uint32_t count = 0;
-    if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain, 0, &count, nullptr), "ESP VK image count") || count < 2 ||
-        count > 16) {
-        g_error = "Unsupported ESP VK swapchain image count";
-        return false;
+    if (!g_espImgui) {
+        init_esp_imgui_common(g_espImgui, "pavlov_esp_eyes", "me_pavlov_esp_eyes");
+        ImGui_ImplVulkan_InitInfo ii{};
+        ii.ApiVersion = VK_API_VERSION_1_0;
+        ii.Instance = g_vkInstance;
+        ii.PhysicalDevice = g_vkPhysical;
+        ii.Device = g_vkDevice;
+        ii.QueueFamily = g_vkQueueFamily;
+        ii.Queue = g_vkQueue;
+        ii.DescriptorPoolSize = 32;
+        ii.MinImageCount = 2;
+        ii.ImageCount = 2;
+        ii.RenderPass = g_vkRenderPass;
+        ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+        if (!ImGui_ImplVulkan_Init(&ii)) {
+            g_error = "ImGui Vulkan ESP initialization failed";
+            ImGui::DestroyContext(g_espImgui);
+            g_espImgui = nullptr;
+            return false;
+        }
+        g_espBackend = true;
     }
-    std::vector<XrSwapchainImageVulkanKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
-    if (!xr_ok(xrEnumerateSwapchainImages(g_espSwapchain, count, &count,
-                                          reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())),
-               "ESP VK images"))
-        return false;
-    const VkFormat format = VkFormat(g_swapchainFormat);
-    g_espVkFrames.assign(count, {});
-    for (uint32_t i = 0; i < count; ++i) {
-        auto& f = g_espVkFrames[i];
-        f.image = images[i].image;
-        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vi.image = f.image;
-        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format = format;
-        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (!vk_ok(vkCreateImageView(g_vkDevice, &vi, nullptr, &f.view), "ESP image view")) return false;
-        VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fb.renderPass = g_vkRenderPass;
-        fb.attachmentCount = 1;
-        fb.pAttachments = &f.view;
-        fb.width = kCanvasW;
-        fb.height = kCanvasH;
-        fb.layers = 1;
-        if (!vk_ok(vkCreateFramebuffer(g_vkDevice, &fb, nullptr, &f.framebuffer), "ESP framebuffer")) return false;
-        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ca.commandPool = g_vkCommandPool;
-        ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        ca.commandBufferCount = 1;
-        if (!vk_ok(vkAllocateCommandBuffers(g_vkDevice, &ca, &f.cmd), "ESP commands")) return false;
-        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if (!vk_ok(vkCreateFence(g_vkDevice, &fi, nullptr, &f.fence), "ESP fence")) return false;
-    }
-    init_esp_imgui_common(g_espImgui, "pavlov_esp_hud", "me_pavlov_esp_hud");
-    ImGui_ImplVulkan_InitInfo ii{};
-    ii.ApiVersion = VK_API_VERSION_1_0;
-    ii.Instance = g_vkInstance;
-    ii.PhysicalDevice = g_vkPhysical;
-    ii.Device = g_vkDevice;
-    ii.QueueFamily = g_vkQueueFamily;
-    ii.Queue = g_vkQueue;
-    ii.DescriptorPoolSize = 32;
-    ii.MinImageCount = 2;
-    ii.ImageCount = count;
-    ii.RenderPass = g_vkRenderPass;
-    ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
-    if (!ImGui_ImplVulkan_Init(&ii)) {
-        g_error = "ImGui Vulkan ESP initialization failed";
-        ImGui::DestroyContext(g_espImgui);
-        g_espImgui = nullptr;
-        return false;
-    }
-    g_espBackend = true;
-    PV_LOG("ESP Vulkan HUD ready (%u images, format %d)", count, int(format));
+    PV_LOG("ESP Vulkan per-eye HUD ready (2 swapchains, format %d)", int(g_swapchainFormat));
     return true;
 }
 
 bool ensure_esp_renderer() {
-    if (g_espSwapchain && g_espImgui) return true;
+    if (g_espSwapchain[0] && g_espSwapchain[1] && g_espImgui) return true;
     if (g_graphicsMode == GraphicsMode::Vulkan) return ensure_esp_vk();
     if (g_graphicsMode == GraphicsMode::OpenGLES) return ensure_esp_gl();
     return false;
 }
 
 bool render_esp_gl(XrTime time) {
-    if (!g_espImgui || !g_espSwapchain) return false;
+    if (!g_espImgui || !g_espSwapchain[0] || !g_espSwapchain[1]) return false;
     ImGui::SetCurrentContext(g_espImgui);
     auto& io = ImGui::GetIO();
     io.DeltaTime = g_lastEspTime ? std::clamp(float(time - g_lastEspTime) / 1e9f, .001f, .1f) : 1.f / 72;
     g_lastEspTime = time;
-    io.DisplaySize = {float(kCanvasW), float(kCanvasH)};
+    io.DisplaySize = {float(kEspSize), float(kEspSize)};
     io.DisplayFramebufferScale = {1.f, 1.f};
-
-    uint32_t index = 0;
-    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    XrResult r = xrAcquireSwapchainImage(g_espSwapchain, &acquire, &index);
-    if (XR_FAILED(r)) {
-        g_error = "ESP GL acquire: " + std::to_string(r);
-        return false;
+    bool allOk = true;
+    for (int eye = 0; eye < 2; ++eye) {
+        XrSwapchain sc = g_espSwapchain[eye];
+        uint32_t index = 0;
+        XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        XrResult r = xrAcquireSwapchainImage(sc, &acquire, &index);
+        if (XR_FAILED(r)) {
+            g_error = "ESP GL acquire: " + std::to_string(r);
+            allOk = false;
+            break;
+        }
+        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wait.timeout = 100000000;
+        r = xrWaitSwapchainImage(sc, &wait);
+        if (r != XR_SUCCESS) {
+            g_error = "ESP GL swapchain wait: " + std::to_string(r);
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        if (index >= g_espGlFrames[eye].size()) {
+            g_error = "Invalid ESP GL swapchain index";
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        GLint drawFbo = 0, readFbo = 0, viewport[4];
+        GLfloat clear[4];
+        GLboolean mask[4];
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFbo);
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+        glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+        const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_espGlFrames[eye][index].framebuffer);
+        glViewport(0, 0, kEspSize, kEspSize);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui::NewFrame();
+        draw_esp_eye(eye);
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        glFlush();
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(drawFbo));
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(readFbo));
+        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        glColorMask(mask[0], mask[1], mask[2], mask[3]);
+        if (scissor) glEnable(GL_SCISSOR_TEST);
+        XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        if (!xr_ok(xrReleaseSwapchainImage(sc, &release), "ESP GL release")) {
+            allOk = false;
+            break;
+        }
+        ++g_espRendered;
     }
-    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-    wait.timeout = 100000000;
-    r = xrWaitSwapchainImage(g_espSwapchain, &wait);
-    if (r != XR_SUCCESS) {
-        g_error = "ESP GL swapchain wait: " + std::to_string(r);
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    if (index >= g_espGlFrames.size()) {
-        g_error = "Invalid ESP GL swapchain index";
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    GLint drawFbo = 0, readFbo = 0, viewport[4];
-    GLfloat clear[4];
-    GLboolean mask[4];
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFbo);
-    glGetIntegerv(GL_VIEWPORT, viewport);
-    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
-    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
-    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-    glBindFramebuffer(GL_FRAMEBUFFER, g_espGlFrames[index].framebuffer);
-    glViewport(0, 0, kCanvasW, kCanvasH);
-    glDisable(GL_SCISSOR_TEST);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glClearColor(0, 0, 0, 0);
-    glClear(GL_COLOR_BUFFER_BIT);
-    ImGui_ImplOpenGL3_NewFrame();
-    ImGui::NewFrame();
-    draw_esp_hud();
-    ImGui::Render();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-    glFlush();
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(drawFbo));
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(readFbo));
-    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-    glClearColor(clear[0], clear[1], clear[2], clear[3]);
-    glColorMask(mask[0], mask[1], mask[2], mask[3]);
-    if (scissor) glEnable(GL_SCISSOR_TEST);
-    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    if (!xr_ok(xrReleaseSwapchainImage(g_espSwapchain, &release), "ESP GL release")) return false;
-    ++g_espRendered;
-    return true;
+    return allOk;
 }
 
 bool render_esp_vk(XrTime time) {
-    if (!g_espImgui || !g_vkDevice || !g_espSwapchain) return false;
+    if (!g_espImgui || !g_vkDevice || !g_espSwapchain[0] || !g_espSwapchain[1]) return false;
     ImGui::SetCurrentContext(g_espImgui);
     auto& io = ImGui::GetIO();
     io.DeltaTime = g_lastEspTime ? std::clamp(float(time - g_lastEspTime) / 1e9f, .001f, .1f) : 1.f / 72;
     g_lastEspTime = time;
-    io.DisplaySize = {float(kCanvasW), float(kCanvasH)};
+    io.DisplaySize = {float(kEspSize), float(kEspSize)};
     io.DisplayFramebufferScale = {1.f, 1.f};
-
-    uint32_t index = 0;
-    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    XrResult r = xrAcquireSwapchainImage(g_espSwapchain, &ai, &index);
-    if (XR_FAILED(r)) {
-        g_error = "ESP VK acquire: " + std::to_string(r);
-        return false;
+    bool allOk = true;
+    for (int eye = 0; eye < 2; ++eye) {
+        XrSwapchain sc = g_espSwapchain[eye];
+        uint32_t index = 0;
+        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        XrResult r = xrAcquireSwapchainImage(sc, &ai, &index);
+        if (XR_FAILED(r)) {
+            g_error = "ESP VK acquire: " + std::to_string(r);
+            allOk = false;
+            break;
+        }
+        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wi.timeout = 100000000;
+        const XrResult waited = xrWaitSwapchainImage(sc, &wi);
+        if (waited != XR_SUCCESS) {
+            g_error = "ESP VK swapchain wait: " + std::to_string(waited);
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        if (index >= g_espVkFrames[eye].size()) {
+            g_error = "Invalid ESP VK swapchain index";
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        auto& f = g_espVkFrames[eye][index];
+        if (f.submitted && !vk_ok(vkWaitForFences(g_vkDevice, 1, &f.fence, VK_TRUE, 1000000000ull), "ESP fence")) {
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        if (!vk_ok(vkResetCommandBuffer(f.cmd, 0), "ESP reset command")) {
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        ImGui_ImplVulkan_NewFrame();
+        ImGui::NewFrame();
+        draw_esp_eye(eye);
+        ImGui::Render();
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (!vk_ok(vkBeginCommandBuffer(f.cmd, &begin), "ESP begin")) {
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        VkClearValue clear{};
+        VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        rp.renderPass = g_vkRenderPass;
+        rp.framebuffer = f.framebuffer;
+        rp.renderArea.extent = {kEspSize, kEspSize};
+        rp.clearValueCount = 1;
+        rp.pClearValues = &clear;
+        vkCmdBeginRenderPass(f.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), f.cmd);
+        vkCmdEndRenderPass(f.cmd);
+        if (!vk_ok(vkEndCommandBuffer(f.cmd), "ESP end")) {
+            f.submitted = false;
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &f.cmd;
+        if (!vk_ok(vkResetFences(g_vkDevice, 1, &f.fence), "ESP reset fence")) {
+            f.submitted = false;
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        if (!vk_ok(vkQueueSubmit(g_vkQueue, 1, &submit, f.fence), "ESP queue submit")) {
+            f.submitted = false;
+            XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(sc, &rel);
+            allOk = false;
+            break;
+        }
+        f.submitted = true;
+        XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        if (!xr_ok(xrReleaseSwapchainImage(sc, &release), "ESP VK release")) {
+            allOk = false;
+            break;
+        }
+        ++g_espRendered;
     }
-    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-    wi.timeout = 100000000;
-    const XrResult waited = xrWaitSwapchainImage(g_espSwapchain, &wi);
-    if (waited != XR_SUCCESS) {
-        g_error = "ESP VK swapchain wait: " + std::to_string(waited);
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    if (index >= g_espVkFrames.size()) {
-        g_error = "Invalid ESP VK swapchain index";
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    auto& f = g_espVkFrames[index];
-    if (f.submitted && !vk_ok(vkWaitForFences(g_vkDevice, 1, &f.fence, VK_TRUE, 1000000000ull), "ESP fence")) {
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    if (!vk_ok(vkResetCommandBuffer(f.cmd, 0), "ESP reset command")) {
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    ImGui_ImplVulkan_NewFrame();
-    ImGui::NewFrame();
-    draw_esp_hud();
-    ImGui::Render();
-    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (!vk_ok(vkBeginCommandBuffer(f.cmd, &begin), "ESP begin")) {
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    VkClearValue clear{};
-    VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rp.renderPass = g_vkRenderPass;
-    rp.framebuffer = f.framebuffer;
-    rp.renderArea.extent = {kCanvasW, kCanvasH};
-    rp.clearValueCount = 1;
-    rp.pClearValues = &clear;
-    vkCmdBeginRenderPass(f.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), f.cmd);
-    vkCmdEndRenderPass(f.cmd);
-    if (!vk_ok(vkEndCommandBuffer(f.cmd), "ESP end")) {
-        f.submitted = false;
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &f.cmd;
-    if (!vk_ok(vkResetFences(g_vkDevice, 1, &f.fence), "ESP reset fence")) {
-        f.submitted = false;
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    if (!vk_ok(vkQueueSubmit(g_vkQueue, 1, &submit, f.fence), "ESP queue submit")) {
-        f.submitted = false;
-        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(g_espSwapchain, &rel);
-        return false;
-    }
-    f.submitted = true;
-    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    if (!xr_ok(xrReleaseSwapchainImage(g_espSwapchain, &release), "ESP VK release")) return false;
-    ++g_espRendered;
-    return true;
+    return allOk;
 }
 
 bool render_esp_hud(XrTime time) {
+    if (!locate_esp_views(time)) return false;
     if (g_graphicsMode == GraphicsMode::Vulkan) return render_esp_vk(time);
     if (g_graphicsMode == GraphicsMode::OpenGLES) return render_esp_gl(time);
     return false;
@@ -1808,9 +2051,14 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
     pvsdk::tick();
     const bool menuVisible = g_visible.load();
     const bool espActive = pvsdk::esp_active();
-    if (!espActive) g_espFailed = false;
+    if (!espActive) {
+        g_espFailed = false;
+        g_espViewsTime = 0;
+        g_espEyeCount = 0;
+    }
 
-    if (g_failed || !g_focused || !info->layerCount || info->layerCount >= g_maxLayers || info->layerCount >= 64)
+    const size_t layerCap = std::min<size_t>(size_t(g_maxLayers), 66);
+    if (g_failed || !g_focused || !info->layerCount || info->layerCount + 2 > layerCap)
         return xrEndFrame(s, info);
     if (g_graphicsMode == GraphicsMode::Vulkan && (!g_vkDevice || !g_vkQueue)) {
         g_error = "Waiting for Vulkan device/queue";
@@ -1833,16 +2081,16 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
     ImGui::SetCurrentContext(g_imgui);
     input_frame(info->displayTime);
 
-    // ESP HUD: rendered to its own transparent swapchain and submitted as a
-    // head-locked 90-degree quad so markers line up with the projection.
+    // ESP: two per-eye transparent swapchains rendered with the live OpenXR eye
+    // poses/FOVs and submitted as eye-specific quads. Rendering every display
+    // frame keeps markers locked to world-space targets during head motion.
     bool espLayerReady = false;
     if (espActive && !g_espFailed) {
         if (!ensure_esp_renderer()) {
             g_espFailed = true;
             PV_ERR("ESP HUD init failed: %s", g_error.c_str());
-        } else {
-            const bool espDue = !g_lastEspRenderedTime || info->displayTime - g_lastEspRenderedTime >= 25000000 ||
-                                g_espRendered.load() == 0;
+        } else if (locate_esp_views(info->displayTime)) {
+            const bool espDue = g_lastEspRenderedTime != info->displayTime || g_espRendered.load() == 0;
             if (espDue) {
                 const auto begin = std::chrono::steady_clock::now();
                 const bool okay = render_esp_hud(info->displayTime);
@@ -1851,7 +2099,7 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
                 g_espRenderMs = g_espRenderMs == 0 ? elapsed : g_espRenderMs * .95f + elapsed * .05f;
                 if (okay) g_lastEspRenderedTime = info->displayTime;
             }
-            espLayerReady = g_espRendered.load() > 0;
+            espLayerReady = g_espRendered.load() >= 2 && g_espEyeCount == 2;
         }
     }
 
@@ -1873,27 +2121,34 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
     }
     if (!menuLayerReady && !espLayerReady) return xrEndFrame(s, info);
 
-    const size_t maxLayers = std::min<size_t>(size_t(g_maxLayers), 66);
+    const size_t maxLayers = layerCap;
     const XrCompositionLayerBaseHeader* layers[68];
     size_t count = info->layerCount;
     std::copy_n(info->layers, info->layerCount, layers);
 
-    XrCompositionLayerQuad espQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    bool espQueued = false;
-    if (espLayerReady && count < maxLayers) {
-        XrPosef head{};
-        if (locate(g_viewSpace, info->displayTime, head)) {
-            espQuad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-            espQuad.space = g_localSpace;
-            espQuad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-            espQuad.subImage.swapchain = g_espSwapchain;
-            espQuad.subImage.imageRect = {{0, 0}, {int32_t(kCanvasW), int32_t(kCanvasH)}};
-            espQuad.pose.orientation = head.orientation;
-            espQuad.pose.position = v_add(head.position, v_rot(head.orientation, {0, 0, -kEspHudDistance}));
-            const float hudW = 2.f * kEspHudDistance * kEspHudTanHalfH;
-            espQuad.size = {hudW, hudW * kQuadAspect};
-            layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&espQuad);
-            espQueued = true;
+    XrCompositionLayerQuad espQuads[2] = {{XR_TYPE_COMPOSITION_LAYER_QUAD}, {XR_TYPE_COMPOSITION_LAYER_QUAD}};
+    int espQueued = 0;
+    if (espLayerReady && count + 2 <= maxLayers && g_espEyeCount == 2) {
+        for (int e = 0; e < 2; ++e) {
+            const EspEyeFrame& E = g_espEyes[e];
+            if (!E.valid) continue;
+            const float d = kEspQuadDistance;
+            const float w = d * (E.tanR - E.tanL);
+            const float h = d * (E.tanU - E.tanD);
+            const float cx = d * (E.tanL + E.tanR) * 0.5f;
+            const float cy = d * (E.tanD + E.tanU) * 0.5f;
+            XrCompositionLayerQuad& q = espQuads[e];
+            q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            q.space = g_localSpace;
+            q.eyeVisibility = e == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT;
+            q.subImage.swapchain = g_espSwapchain[e];
+            q.subImage.imageRect = {{0, 0}, {int32_t(kEspSize), int32_t(kEspSize)}};
+            q.subImage.imageArrayIndex = 0;
+            q.pose = E.pose;
+            q.pose.position = v_add(E.pose.position, v_rot(E.pose.orientation, {cx, cy, -d}));
+            q.size = {w, h};
+            layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);
+            ++espQueued;
         }
     }
 
@@ -1918,7 +2173,7 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
     const XrResult endResult = xrEndFrame(s, &copy);
     if (XR_SUCCEEDED(endResult)) {
         if (menuQueued) ++g_layersInjected;
-        if (espQueued) ++g_espLayersInjected;
+        if (espQueued > 0) g_espLayersInjected += unsigned(espQueued);
     }
     return endResult;
 }
@@ -1987,6 +2242,10 @@ bool bind_instance_locked(XrInstance inst, PFN_xrGetInstanceProcAddr gipa) {
     }
     PV_XR_FUNCTIONS(PV_LOAD_XR)
 #undef PV_LOAD_XR
+    // Optional per-eye view locator for world-space ESP projection.
+    xrLocateViews = nullptr;
+    if (XR_FAILED(gipa(inst, "xrLocateViews", reinterpret_cast<PFN_xrVoidFunction*>(&xrLocateViews))))
+        xrLocateViews = nullptr;
     xrStringToPath(inst, "/user/hand/left", &g_leftPath);
     xrStringToPath(inst, "/user/hand/right", &g_rightPath);
     return true;
@@ -2092,13 +2351,14 @@ PV_API const char* pv_debug() {
                   "mode=%s session=%d focus=%d backend=%d visible=%d pose=%d hit=%d rendered=%u clicks=%u "
                   "toggles=%u frames=%u queueSubmits=%u cpu_ms=%.2f layers=%u maxLayers=%u panel=%.2f "
                   "input=%.2f,%.2f,%.2f,%.2f rt=%.2f buttons=0x%x aOwned=%d gameA=%d ownA=%d gameRt=%.2f ownRt=%.2f "
-                  "glctx=%d esp=%d espN=%d espRendered=%u espLayers=%u espMs=%.2f error=%s sdk=%s",
+                  "glctx=%d esp=%d espN=%d espEyes=%d espRendered=%u espLayers=%u espMs=%.2f error=%s sdk=%s",
                   g_graphicsMode == GraphicsMode::Vulkan ? "vk" : g_graphicsMode == GraphicsMode::OpenGLES ? "gles" : "pending",
                   g_session != XR_NULL_HANDLE, g_focused, g_backend, g_visible.load(), g_poseValid, g_pointerHit,
                   g_rendered.load(), g_inputClicks, g_toggleCount, g_frames, g_queueSubmits.load(), g_renderMs,
                   g_layersInjected.load(), g_maxLayers, g_panelWidth, g_input.lx, g_input.ly, g_input.rx, g_input.ry, g_input.rt, g_input.buttons,
                   g_aOwned, g_dbgGameA ? 1 : 0, g_dbgOwnA ? 1 : 0, g_dbgGameRt, g_dbgOwnRt,
                   (int) (eglGetCurrentContext() == g_eglContext), pvsdk::esp_active() ? 1 : 0, pvsdk::esp_count(),
-                  g_espRendered.load(), g_espLayersInjected.load(), g_espRenderMs, g_error.c_str(), pvsdk::status());
+                  g_espEyeCount, g_espRendered.load(), g_espLayersInjected.load(), g_espRenderMs, g_error.c_str(),
+                  pvsdk::status());
     return text;
 }

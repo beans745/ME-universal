@@ -101,6 +101,9 @@ std::vector<CategoryDef> build_categories() {
             "Raises MaxStepHeight so your pawn walks over ledges and curbs without needing a jump."));
         c.mods.push_back(toggle("movement_instantstop", "Instant Stop",
             "Raises walking braking deceleration so you stop on the exact frame you release the thumbstick."));
+        c.mods.push_back(slider("movement_accel", "Acceleration",
+            "Multiplies MaxAcceleration so you reach top speed faster or drift longer after changing direction.",
+            0.25f, 5.0f, 1.0f));
         cats.push_back(std::move(c));
     }
 
@@ -116,6 +119,14 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(toggle("combat_silentaim", "Silent Aim",
             "Redirects your fired projectiles toward the nearest enemy inside the Aimbot FOV cone without moving your view or controller. Uses the same VRBullet velocity path as Aimbot.",
             "RISK", true));
+        c.mods.push_back(cycle("combat_aimbone", "Aim Bone",
+            "Chooses which body part the aimbot and silent aim curve projectiles toward using live avatar skeleton bones.",
+            {"Head", "Neck", "Chest", "Pelvis"}, 0, "RISK", true));
+        c.mods.push_back(toggle("combat_aimlead", "Aim Lead",
+            "Leads moving targets by their measured velocity and your fired bullet's current speed so projectiles intercept instead of trailing.",
+            "RISK", true));
+        c.mods.push_back(toggle("combat_skipdead", "Skip Dead Targets",
+            "Stops aimbot and silent aim from selecting dead players or targets whose health has dropped to zero."));
         c.mods.push_back(toggle("combat_oneshot", "One Shot Kill",
             "Raises the Damage field on every bullet you fire to at least 1000 so a single projectile hit is lethal.",
             "RISK", true));
@@ -138,13 +149,33 @@ std::vector<CategoryDef> build_categories() {
 
     // 4 — Weapons
     {
-        CategoryDef c{"weapons", "Weapons", "Magazine refill, recoil and accuracy modifiers for the held weapon.", {}};
+        CategoryDef c{"weapons", "Weapons", "Fire rate, reload, recoil, accuracy and magazine modifiers for the held weapon.", {}};
         c.mods.push_back(toggle("weapons_infammo", "Infinite Ammo",
             "Keeps every equipped firearm's current magazine full without depleting rounds.", "RISK", true));
         c.mods.push_back(toggle("weapons_infreserve", "Infinite Reserve",
             "Keeps your held gun's ammunition topped up when firing.", "RISK", true));
         c.mods.push_back(toggle("weapons_noreload", "No Reload Needed",
             "Automatically refills the magazine and chambers a round without playing a reload.", "RISK", true));
+        c.mods.push_back(toggle("weapons_rapidfire", "Rapid Fire",
+            "Cuts the held gun's FireRate shot interval to near-per-frame, clears FireDelay and resets FireRateTimer so automatic and semi-auto weapons fire at maximum cadence.",
+            "RISK", true));
+        c.mods.push_back(cycle("weapons_firerate", "Fire Rate",
+            "Divides the held gun's FireRate shot interval by the selected multiplier while leaving FireDelay intact.",
+            {"1x", "2x", "4x", "8x", "16x", "Max"}, 0, "RISK", true));
+        c.mods.push_back(toggle("weapons_fastreload", "Fast Reload",
+            "Shortens the held gun's ReloadCooldown and ManualReloadCooldown plus the magazine's InsertTime, MagSlideTime and NoInsertDelay.",
+            "RISK", true));
+        c.mods.push_back(toggle("weapons_hairtrigger", "Hair Trigger",
+            "Lowers the held gun's FireThreashold to almost zero so the slightest trigger pull starts firing."));
+        c.mods.push_back(slider("weapons_recoilscale", "Recoil Multiplier",
+            "Multiplies the held gun's RecoilMul by this factor (0 removes recoil entirely). Restores the original value when returned to 1x.",
+            0.0f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("weapons_spreadscale", "Spread Multiplier",
+            "Multiplies BulletSpraySpread and EvenSpread on the held gun (0 gives pinpoint accuracy). Restores the original values when returned to 1x.",
+            0.0f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(cycle("weapons_magcap", "Magazine Capacity",
+            "Multiplies the held magazine's MaxBullets by the selected factor; the original capacity is restored when set back to 1x.",
+            {"1x", "2x", "4x", "8x", "16x"}, 0, "LOCAL"));
         c.mods.push_back(toggle("weapons_tinyrecoil", "Low Recoil",
             "Scales the held gun's RecoilMul down to ten percent of its captured value while active."));
         c.mods.push_back(toggle("weapons_nospread", "Laser Accuracy",
@@ -154,9 +185,9 @@ std::vector<CategoryDef> build_categories() {
 
     // 5 — Visuals
     {
-        CategoryDef c{"visuals", "Visuals", "OpenXR ESP HUD and camera field of view.", {}};
+        CategoryDef c{"visuals", "Visuals", "Per-eye world-space ESP markers, skeleton and camera field of view.", {}};
         c.mods.push_back(toggle("visuals_esp", "Player ESP",
-            "Draws a head-locked OpenXR HUD layer with markers for other player pawns projected from their live HeadCamera transforms.",
+            "Projects world-space player markers per eye through the live OpenXR view poses and lens FOVs so boxes, names and skeletons stay attached to players instead of a head-locked HUD.",
             "RISK", true));
         c.mods.push_back(toggle("visuals_espnames", "ESP Names",
             "Shows each tracked player's display name above their marker."));
@@ -167,7 +198,10 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(toggle("visuals_espteam", "ESP Team Colors",
             "Colors markers green for teammates and red for enemies using the game's TeamId fields."));
         c.mods.push_back(toggle("visuals_espboxes", "ESP Boxes",
-            "Draws a distance-scaled box around tracked players instead of a simple dot marker."));
+            "Draws a world-anchored box from each player's head to their feet instead of a simple dot marker."));
+        c.mods.push_back(toggle("visuals_espskeleton", "ESP Skeleton",
+            "Draws a stick skeleton from the player's live avatar bone transforms using the character's own reference skeleton.",
+            "LOCAL"));
         c.mods.push_back(toggle("visuals_esplines", "ESP Tracer Lines",
             "Draws a line from the bottom center of your view toward each tracked player."));
         c.mods.push_back(slider("visuals_espdistance_limit", "ESP Max Distance",
