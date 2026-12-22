@@ -513,7 +513,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.8.0  |  " + std::to_string(n) + " mods  |  Handheld touch default + Oculus button + stealth  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.9.0  |  " + std::to_string(n) + " mods  |  High-contrast UI + reliable payload updates + stealth  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================

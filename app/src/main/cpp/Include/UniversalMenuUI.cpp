@@ -9,19 +9,23 @@ static bool SameColor(const Color& a, const Color& b) {
            std::fabs(a.b - b.b) < 0.0015f && std::fabs(a.a - b.a) < 0.0015f;
 }
 
-static const Color kColPanel{0.038f, 0.046f, 0.085f, 0.95f};
-static const Color kColSidebar{0.025f, 0.032f, 0.062f, 0.92f};
-static const Color kColBtn{0.115f, 0.14f, 0.225f, 0.96f};
-static const Color kColBtnHover{0.24f, 0.30f, 0.48f, 0.98f};
-static const Color kColCatSel{0.14f, 0.34f, 0.62f, 0.98f};
-static const Color kColOn{0.075f, 0.36f, 0.21f, 0.97f};
-static const Color kColOnHover{0.12f, 0.56f, 0.32f, 0.98f};
-static const Color kColCycle{0.11f, 0.25f, 0.45f, 0.97f};
-static const Color kColCycleHover{0.20f, 0.40f, 0.66f, 0.98f};
-static const Color kColDanger{0.44f, 0.105f, 0.11f, 0.97f};
-static const Color kColDangerHover{0.72f, 0.18f, 0.18f, 0.98f};
-static const Color kColText{0.93f, 0.96f, 1.0f, 1.f};
-static const Color kColTextDim{0.68f, 0.75f, 0.90f, 1.f};
+static inline float ColLuma(const Color& c) {
+    return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+}
+
+static const Color kColPanel{0.020f, 0.028f, 0.056f, 0.985f};
+static const Color kColSidebar{0.032f, 0.044f, 0.082f, 0.985f};
+static const Color kColBtn{0.075f, 0.100f, 0.175f, 0.99f};
+static const Color kColBtnHover{0.20f, 0.30f, 0.54f, 1.f};
+static const Color kColCatSel{0.16f, 0.36f, 0.68f, 1.f};
+static const Color kColOn{0.045f, 0.30f, 0.22f, 0.99f};
+static const Color kColOnHover{0.075f, 0.48f, 0.35f, 1.f};
+static const Color kColCycle{0.14f, 0.20f, 0.48f, 0.99f};
+static const Color kColCycleHover{0.24f, 0.34f, 0.72f, 1.f};
+static const Color kColDanger{0.42f, 0.075f, 0.10f, 0.99f};
+static const Color kColDangerHover{0.70f, 0.14f, 0.19f, 1.f};
+static const Color kColText{0.97f, 0.985f, 1.0f, 1.f};
+static const Color kColTextDim{0.78f, 0.84f, 0.95f, 1.f};
 
 struct ThemeDef { const char* name; Color a; Color b; Color on; };
 static const ThemeDef kThemes[] = {
@@ -65,28 +69,28 @@ static const char* kStyleNames[UI_STYLE_COUNT] = {
 // Style indices: 0 Galaxy, 1 Classic, 2 Rounded, 3 Glass, 4 Minimal, 5 Bold, 6 Neon Pulse, 7 Compact,
 // 8 Aurora, 9 Terminal, 10 Luxe.
 static bool IsGalaxyStyle(int st) { return st == 0; }
+// v4.9 readability pass: every style uses a tall, consistent row so mod names
+// and value pills stay legible and easy to tap in the 50%-scale handheld panel.
 static float StyleItemH(int st) {
-    if (st == 8) return 52.f;
-    if (st == 9) return 44.f;
-    if (st == 10) return 54.f;
-    return st == 7 ? 42.f : (st == 4 ? 44.f : (st == 0 ? 50.f : 48.f));
+    if (st == 7) return 50.f; // Compact
+    if (st == 9) return 52.f; // Terminal
+    return 54.f;
 }
 static float StyleCatH(int st) {
-    // 12 tabs share the sidebar rail: keep every style's tab height at 40-42px.
-    if (st == 4 || st == 7 || st == 9) return 40.f;
+    (void) st;
     return 42.f;
 }
 static float StyleItemAccentW(int st) {
     if (st == 8) return 9.f;
     if (st == 9) return 4.f;
     if (st == 10) return 10.f;
-    return st == 4 ? 3.f : (st == 5 ? 10.f : (st == 7 ? 5.f : (st == 6 ? 7.f : (st == 0 ? 8.f : 6.f))));
+    return st == 4 ? 3.f : (st == 5 ? 10.f : (st == 7 ? 5.f : (st == 6 ? 7.f : (st == 0 ? 10.f : 6.f))));
 }
 static float StyleCatAccentW(int st) {
     if (st == 8) return 6.f;
     if (st == 9) return 3.f;
     if (st == 10) return 8.f;
-    return st == 4 ? 3.f : (st == 5 ? 8.f : (st == 7 ? 4.f : (st == 0 ? 7.f : 5.f)));
+    return st == 4 ? 3.f : (st == 5 ? 8.f : (st == 7 ? 4.f : (st == 0 ? 8.f : 5.f)));
 }
 static bool StyleUsesRounded(int st) {
     return st == 0 || st == 2 || st == 3 || st == 6 || st == 7 || st == 8 || st == 10;
@@ -121,28 +125,42 @@ static std::string SliderValueText(const Mod& m) {
     return s + m.sliderUnit;
 }
 
-// ---- v3.6 layout metrics -------------------------------------------------
-static constexpr float kRowLeftInset = 38.f;   // row x0 -> label / slider track
-static constexpr float kRowRightInset = 26.f;  // row x1 -> slider track end
+// ---- v4.9 layout metrics (large, high-contrast touch targets) ------------
+static constexpr float kRowLeftInset = 40.f;   // row x0 -> slider track start
+static constexpr float kRowRightInset = 26.f;  // legacy inset (unused by new slider)
 static constexpr float kSidebarCx = -438.f;
 static constexpr float kSidebarW = 280.f;
 static constexpr float kSidebarRowX0 = -564.f, kSidebarRowX1 = -312.f;
-static constexpr float kCatTopCy = 316.f, kCatStride = 44.f;
-static constexpr float kCatRowHalfH = 21.f;
-static constexpr float kItemTopCy = 250.f, kItemStride = 56.f;
-static constexpr float kScrollTopY = 274.f, kScrollBotY = -166.f;
-static constexpr float kGrpTopY = 302.f, kGrpH = 38.f, kGrpX0 = -284.f, kGrpX1 = 560.f;
+static constexpr float kCatTopCy = 314.f, kCatStride = 46.f;
+static constexpr float kCatRowHalfH = 22.f;
+static constexpr float kItemTopCy = 248.f, kItemStride = 58.f;
+static constexpr float kItemHitHalfH = 28.f;
+static constexpr float kScrollTopY = 270.f, kScrollBotY = -182.f;
+static constexpr float kGrpTopY = 300.f, kGrpH = 40.f, kGrpX0 = -284.f, kGrpX1 = 560.f;
 static constexpr float kGrpAccentH = 5.f;
 static inline float GrpAccentCy(const Rect& gr) { return gr.y0 + 1.f + kGrpAccentH * 0.5f; }
 static inline float GrpTextCy(const Rect& gr) { return gr.cy() + 2.f; }
-static constexpr float kValPillW = 116.f;
+static constexpr float kRowContentCx = 138.f; // (x0 + x1) / 2 of every mod row
+static constexpr float kValPillW = 180.f;
+static constexpr float kValPillH = 32.f;
+static constexpr float kValPillRight = 12.f;
+static constexpr float kRowLabelX0 = -246.f;  // just right of the accent bar
+static constexpr float kRowLabelX1 = 354.f;   // 14px clear of the value pill
+static constexpr float kRowLabelCx = (kRowLabelX0 + kRowLabelX1) * 0.5f;
+static constexpr float kRowLabelW = kRowLabelX1 - kRowLabelX0;
+static constexpr float kRowLabelOffX = kRowLabelCx - kRowContentCx;
+static inline float RowValCx(const Rect& r) { return r.x1 - kValPillRight - kValPillW * 0.5f; }
 // The pointer dot floats slightly in front of the panel plane (local -z is toward
 // the viewer). Ray hits are resolved on that same plane so the visible dot lies
 // exactly on the hand ray and hover testing matches the dot, not a shifted hit.
 static constexpr float kPointerPlaneZ = -14.f;
 
 static inline float RowSliderLeft(const Rect& r) { return r.x0 + kRowLeftInset; }
-static inline float RowSliderRight(const Rect& r) { return r.x1 - kRowRightInset; }
+// v4.9: the slider rail ends before the value pill instead of running hidden
+// underneath it, so the thumb stays visible at every value.
+static inline float RowSliderRight(const Rect& r) {
+    return r.x1 - kValPillRight - kValPillW - 20.f;
+}
 
 Rect Menu::CatRect(int i) const {
     float cy = kCatTopCy - (float) i * kCatStride;
@@ -150,7 +168,7 @@ Rect Menu::CatRect(int i) const {
 }
 Rect Menu::ItemRect(int i) const {
     float cy = kItemTopCy - (float) i * kItemStride;
-    return Rect{-284.f, cy - 25.f, 560.f, cy + 25.f};
+    return Rect{-284.f, cy - kItemHitHalfH, 560.f, cy + kItemHitHalfH};
 }
 Rect Menu::GroupTabRect(int g, int count) const {
     if (count < 1) count = 1;
@@ -353,17 +371,17 @@ void Menu::CloseSearchKeyboard(bool commit) {
     Notify("Search: " + std::to_string(searchHits.size()) + " mods for \"" + q + "\"", 2.4f);
 }
 
-static Rect PrevRect() { return Rect{-284.f, -217.f, -124.f, -175.f}; }
-static Rect NextRect() { return Rect{400.f, -217.f, 560.f, -175.f}; }
-static Rect CloseRect() { return Rect{492.f, 345.f, 568.f, 379.f}; }
-static Rect HomeRect() { return Rect{-564.f, -271.f, -442.f, -237.f}; }
-static Rect BackRect() { return Rect{-434.f, -271.f, -312.f, -237.f}; }
-static Rect NotifRect() { return Rect{-284.f, 283.f, 560.f, 321.f}; } // matches the sub-tab strip slot
-static Rect SearchRect() { return Rect{158.f, 346.f, 344.f, 378.f}; }
-static Rect HandheldRect() { return Rect{58.f, 345.f, 152.f, 379.f}; }
-static Rect DescRect() { return Rect{-284.f, -336.f, 560.f, -228.f}; }
-static Rect ScrollTrackRect() { return Rect{560.f, -160.f, 590.f, 288.f}; }
-static Rect SideInfoRect() { return Rect{-564.f, -374.f, -312.f, -283.f}; }
+static Rect PrevRect() { return Rect{-284.f, -232.f, -148.f, -190.f}; }
+static Rect NextRect() { return Rect{404.f, -232.f, 560.f, -190.f}; }
+static Rect CloseRect() { return Rect{494.f, 337.f, 558.f, 377.f}; }
+static Rect HomeRect() { return Rect{-564.f, -272.f, -442.f, -234.f}; }
+static Rect BackRect() { return Rect{-434.f, -272.f, -312.f, -234.f}; }
+static Rect NotifRect() { return Rect{-284.f, 280.f, 560.f, 320.f}; } // matches the sub-tab strip slot
+static Rect SearchRect() { return Rect{156.f, 337.f, 328.f, 377.f}; }
+static Rect HandheldRect() { return Rect{34.f, 337.f, 146.f, 377.f}; }
+static Rect DescRect() { return Rect{-284.f, -346.f, 560.f, -240.f}; }
+static Rect ScrollTrackRect() { return Rect{560.f, -184.f, 594.f, 274.f}; }
+static Rect SideInfoRect() { return Rect{-564.f, -378.f, -312.f, -282.f}; }
 
 // ---- v4.1.2 dropdown popup geometry (overlays the mod list area) ----
 static Rect DdPanelRect() { return Rect{-290.f, -172.f, 564.f, 272.f}; }
@@ -903,31 +921,34 @@ void Menu::CreateUI() {
 
     int nCats = std::min((int) cats.size(), MAX_CATS);
     if (uiUseUGUI) {
-        // Back layers first; UGUI draws in creation order.
-        BuildUiImage(glowBg, "IIUniGlowBg", 0.f, 0.f, PANEL_W + 18.f, PANEL_H + 18.f);
+        // Back layers first; UGUI draws in creation order. v4.9: the ASCII galaxy
+        // now sits BEHIND the dark panel (not on top of it), so text, rows and
+        // cards always sit on calm opaque surfaces instead of busy artwork.
+        BuildUiImage(glowBg, "IIUniGlowBg", 0.f, 0.f, PANEL_W + 20.f, PANEL_H + 20.f);
+        BuildUiImage(asciiBg, "IIUniAsciiBg", 0.f, 0.f, PANEL_W - 12.f, PANEL_H - 12.f);
         BuildUiImage(panelBg, "IIUniPanelBg", 0.f, 0.f, PANEL_W, PANEL_H);
-        BuildUiImage(asciiBg, "IIUniAsciiBg", 0.f, 0.f, PANEL_W - 32.f, PANEL_H - 32.f);
         BuildUiImage(sidebarBg, "IIUniSidebarBg", kSidebarCx, 0.f, kSidebarW, PANEL_H - 28.f);
-        BuildUiImage(sidebarAccent, "IIUniSideAccent", -573.f, 0.f, 4.f, 720.f);
-        BuildUiImage(sideRule, "IIUniSideRule", -438.f, 338.f, 240.f, 2.f);
+        BuildUiImage(sidebarAccent, "IIUniSideAccent", -575.f, 0.f, 5.f, 724.f);
+        BuildUiImage(sideRule, "IIUniSideRule", -438.f, 340.f, 240.f, 2.f);
         Rect sir = SideInfoRect();
         BuildUiImage(sideInfoBg, "IIUniSideInfoBg", sir.cx(), sir.cy(), sir.w(), sir.h());
-        BuildUiImage(topBar, "IIUniTopBar", 138.f, 331.f, 856.f, 3.f);
-        BuildUiImage(brandBg, "IIUniBrandBg", -262.f, 362.f, 46.f, 46.f);
-        BuildUiImage(activeBg, "IIUniActiveBg", 412.f, 362.f, 116.f, 30.f);
-        BuildUiImage(handheldBg, "IIUniHandheldBg", 105.f, 362.f, 94.f, 34.f);
-        BuildUiImage(searchBg, "IIUniSearchBg", 251.f, 362.f, 186.f, 32.f);
+        BuildUiImage(topBar, "IIUniTopBar", 138.f, 327.f, 844.f, 3.f);
+        BuildUiImage(brandBg, "IIUniBrandBg", -252.f, 357.f, 54.f, 54.f);
+        BuildUiImage(activeBg, "IIUniActiveBg", 402.f, 357.f, 136.f, 40.f);
+        BuildUiImage(handheldBg, "IIUniHandheldBg", 90.f, 357.f, 112.f, 40.f);
+        BuildUiImage(searchBg, "IIUniSearchBg", 242.f, 357.f, 172.f, 40.f);
         Rect dr = DescRect();
         BuildUiImage(descBg, "IIUniDescBg", dr.cx(), dr.cy(), dr.w(), dr.h());
-        BuildUiImage(descAccent, "IIUniDescAccent", dr.x0 + 12.f, dr.cy(), 4.f, dr.h() - 24.f);
-        BuildUiImage(pageTrackBg, "IIUniPageTrack", 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 6.f, kScrollTopY - kScrollBotY);
-        BuildUiImage(pageThumbBg, "IIUniPageThumb", 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 12.f, 32.f);
+        BuildUiImage(descAccent, "IIUniDescAccent", dr.x0 + 18.f, dr.cy(), 5.f, dr.h() - 28.f);
+        BuildUiImage(pageTrackBg, "IIUniPageTrack", 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 8.f, kScrollTopY - kScrollBotY);
+        BuildUiImage(pageThumbBg, "IIUniPageThumb", 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 14.f, 34.f);
+        float catH = StyleCatH(uiStyleIdx);
         for (int i = 0; i < nCats; i++) {
             Rect r = CatRect(i);
-            BuildUiImage(catGlow[i], "IIUniCatGlow", r.cx(), r.cy(), r.w() + 8.f, StyleCatH(uiStyleIdx) + 8.f);
-            BuildUiImage(catBg[i], "IIUniCatBg", r.cx(), r.cy(), r.w(), StyleCatH(uiStyleIdx));
-            BuildUiImage(catAccent[i], "IIUniCatAccent", r.x0 + 8.f, r.cy(), StyleCatAccentW(uiStyleIdx), StyleCatH(uiStyleIdx) - 14.f);
-            BuildUiImage(catDot[i], "IIUniCatDot", r.x1 - 15.f, r.cy(), 7.f, 7.f);
+            BuildUiImage(catGlow[i], "IIUniCatGlow", r.cx(), r.cy(), r.w() + 8.f, catH + 4.f);
+            BuildUiImage(catBg[i], "IIUniCatBg", r.cx(), r.cy(), r.w(), catH);
+            BuildUiImage(catAccent[i], "IIUniCatAccent", r.x0 + 8.f, r.cy(), StyleCatAccentW(uiStyleIdx), catH - 14.f);
+            BuildUiImage(catDot[i], "IIUniCatDot", r.x1 - 15.f, r.cy(), 8.f, 8.f);
         }
         float itemH = StyleItemH(uiStyleIdx);
         float itemAW = StyleItemAccentW(uiStyleIdx);
@@ -935,64 +956,65 @@ void Menu::CreateUI() {
             Rect r = ItemRect(i);
             float tLeft = RowSliderLeft(r), tRight = RowSliderRight(r);
             float tCx = (tLeft + tRight) * 0.5f, tW = tRight - tLeft;
-            float tY = r.cy() - itemH * 0.5f + 9.f;
-            BuildUiImage(itemGlow[i], "IIUniItemGlow", r.cx(), r.cy(), r.w() + 8.f, itemH + 8.f);
+            float tY = r.cy() - itemH * 0.5f + 6.f;
+            float valX = RowValCx(r);
+            BuildUiImage(itemGlow[i], "IIUniItemGlow", r.cx(), r.cy(), r.w() + 8.f, itemH + 4.f);
             BuildUiImage(itemBg[i], "IIUniItemBg", r.cx(), r.cy(), r.w(), itemH);
-            BuildUiImage(itemTrack[i], "IIUniItemTrack", tCx, tY, tW, 5.f);
-            BuildUiImage(itemFill[i], "IIUniItemFill", tCx, tY, 1.f, 5.f);
-            BuildUiImage(itemThumb[i], "IIUniItemThumb", tLeft, tY, 14.f, 18.f);
-            BuildUiImage(itemAccent[i], "IIUniItemAccent", r.x0 + 12.f, r.cy(), itemAW, itemH - 16.f);
-            BuildUiImage(itemValBg[i], "IIUniItemValBg", r.x1 - 14.f - kValPillW * 0.5f, r.cy(), kValPillW, 26.f);
+            BuildUiImage(itemTrack[i], "IIUniItemTrack", tCx, tY, tW, 6.f);
+            BuildUiImage(itemFill[i], "IIUniItemFill", tCx, tY, 1.f, 6.f);
+            BuildUiImage(itemThumb[i], "IIUniItemThumb", tLeft, tY, 16.f, 20.f);
+            BuildUiImage(itemAccent[i], "IIUniItemAccent", r.x0 + 12.f + itemAW * 0.5f, r.cy(), itemAW, itemH - 18.f);
+            BuildUiImage(itemValBg[i], "IIUniItemValBg", valX, r.cy(), kValPillW, kValPillH);
         }
         for (int g = 0; g < MAX_GROUPS; g++) {
             Rect gr = GroupTabRect(g, MAX_GROUPS);
             BuildUiImage(grpBg[g], "IIUniGrpBg", gr.cx(), gr.cy(), gr.w(), kGrpH);
             BuildUiImage(grpAccent[g], "IIUniGrpAccent", gr.cx(), GrpAccentCy(gr), gr.w(), kGrpAccentH);
         }
-        BuildUiImage(prevBg, "IIUniPrevBg", -204.f, -196.f, 160.f, 42.f);
-        BuildUiImage(nextBg, "IIUniNextBg", 480.f, -196.f, 160.f, 42.f);
-        BuildUiImage(closeBg, "IIUniCloseBg", 530.f, 362.f, 76.f, 34.f);
-        BuildUiImage(homeBg, "IIUniHomeBg", -503.f, -254.f, 122.f, 34.f);
-        BuildUiImage(backBg, "IIUniBackBg", -373.f, -254.f, 122.f, 34.f);
+        BuildUiImage(prevBg, "IIUniPrevBg", -216.f, -211.f, 136.f, 42.f);
+        BuildUiImage(nextBg, "IIUniNextBg", 482.f, -211.f, 156.f, 42.f);
+        BuildUiImage(closeBg, "IIUniCloseBg", 526.f, 357.f, 64.f, 40.f);
+        BuildUiImage(homeBg, "IIUniHomeBg", -503.f, -253.f, 122.f, 38.f);
+        BuildUiImage(backBg, "IIUniBackBg", -373.f, -253.f, 122.f, 38.f);
         // Toast / hint pill is built after the sub-tab strip so it draws ABOVE the tabs.
         Rect nr = NotifRect();
         BuildUiImage(notifBg, "IIUniNotifBg", nr.cx(), nr.cy(), nr.w(), nr.h());
     }
 
-    BuildUiText(catTitleT, "IIUniCatTitle", -452.f, 356.f, 200.f, 22.f, 14, 3, true);
-    BuildUiText(brandT, "IIUniBrand", -262.f, 362.f, 44.f, 40.f, 22, 4, true);
-    BuildUiText(headerT, "IIUniHeader", -102.f, 372.f, 260.f, 28.f, 24, 3, true);
-    BuildUiText(headerSubT, "IIUniHeaderSub", -98.f, 346.f, 268.f, 20.f, 12, 3, false);
-    BuildUiText(activeT, "IIUniActive", 412.f, 362.f, 108.f, 26.f, 13, 4, true);
-    BuildUiText(handheldT, "IIUniHandheld", 105.f, 362.f, 86.f, 30.f, 10, 4, true);
-    BuildUiText(searchT, "IIUniSearch", 251.f, 362.f, 174.f, 26.f, 13, 4, true);
-    BuildUiText(pageT, "IIUniPage", 138.f, -196.f, 380.f, 36.f, 17, 4, true);
-    BuildUiText(descTitleT, "IIUniDescTitle", 134.f, -250.f, 760.f, 22.f, 15, 3, true);
-    BuildUiText(descT, "IIUniDesc", 134.f, -296.f, 760.f, 64.f, 15, 3, false);
-    BuildUiText(sideInfoT, "IIUniSideInfo", -438.f, -328.5f, 226.f, 86.f, 13, 3, false);
-    BuildUiText(footerT, "IIUniFooter", 138.f, -366.f, 856.f, 22.f, 13, 4, false);
+    BuildUiText(catTitleT, "IIUniCatTitle", -452.f, 359.f, 210.f, 24.f, 16, 3, true);
+    BuildUiText(brandT, "IIUniBrand", -252.f, 357.f, 50.f, 46.f, 27, 4, true);
+    BuildUiText(headerT, "IIUniHeader", -98.f, 371.f, 236.f, 32.f, 27, 3, true);
+    BuildUiText(headerSubT, "IIUniHeaderSub", -98.f, 341.f, 236.f, 22.f, 14, 3, false);
+    BuildUiText(activeT, "IIUniActive", 402.f, 357.f, 128.f, 34.f, 14, 4, true);
+    BuildUiText(handheldT, "IIUniHandheld", 90.f, 357.f, 104.f, 34.f, 13, 4, true);
+    BuildUiText(searchT, "IIUniSearch", 242.f, 357.f, 160.f, 34.f, 14, 4, true);
+    BuildUiText(pageT, "IIUniPage", 138.f, -211.f, 380.f, 38.f, 20, 4, true);
+    BuildUiText(descTitleT, "IIUniDescTitle", 145.f, -260.f, 790.f, 26.f, 20, 3, true);
+    BuildUiText(descT, "IIUniDesc", 145.f, -306.f, 790.f, 64.f, 17, 3, false);
+    BuildUiText(sideInfoT, "IIUniSideInfo", -438.f, -330.f, 224.f, 88.f, 14, 3, false);
+    BuildUiText(footerT, "IIUniFooter", 138.f, -367.f, 844.f, 22.f, 14, 4, false);
     for (int i = 0; i < nCats; i++) {
         Rect r = CatRect(i);
-        BuildUiText(catNumT[i], "IIUniCatNum", r.x0 + 22.f, r.cy(), 26.f, 26.f, 14, 4, true);
-        BuildUiText(catT[i], "IIUniCat", r.cx() + 12.f, r.cy(), r.w() - 72.f, 28.f, 18, 3, false);
+        BuildUiText(catNumT[i], "IIUniCatNum", r.x0 + 30.f, r.cy(), 28.f, 28.f, 15, 4, true);
+        BuildUiText(catT[i], "IIUniCat", r.cx() + 11.f, r.cy(), 178.f, 34.f, 19, 3, true);
         char nb[8];
         snprintf(nb, sizeof(nb), "%02d", i + 1);
         SetUiTextString(catNumT[i], nb);
     }
     for (int i = 0; i < ITEM_SLOTS; i++) {
         Rect r = ItemRect(i);
-        BuildUiText(itemT[i], "IIUniItem", r.cx() - 50.f, r.cy(), 668.f, StyleItemH(uiStyleIdx) - 8.f, 20, 3, false);
-        BuildUiText(itemValT[i], "IIUniItemVal", r.x1 - 14.f - kValPillW * 0.5f, r.cy(), kValPillW - 10.f, 24.f, 14, 4, true);
+        BuildUiText(itemT[i], "IIUniItem", kRowLabelCx, r.cy() + 2.f, kRowLabelW, StyleItemH(uiStyleIdx) - 12.f, 24, 3, true);
+        BuildUiText(itemValT[i], "IIUniItemVal", RowValCx(r), r.cy(), kValPillW - 14.f, 28.f, 17, 4, true);
     }
     for (int g = 0; g < MAX_GROUPS; g++) {
         Rect gr = GroupTabRect(g, MAX_GROUPS);
-        BuildUiText(grpT[g], "IIUniGrpT", gr.cx(), GrpTextCy(gr), gr.w() - 10.f, kGrpH - 8.f, 16, 4, true);
+        BuildUiText(grpT[g], "IIUniGrpT", gr.cx(), GrpTextCy(gr), gr.w() - 10.f, kGrpH - 8.f, 17, 4, true);
     }
-    BuildUiText(prevT, "IIUniPrev", -204.f, -196.f, 152.f, 38.f, 18, 4, true);
-    BuildUiText(nextT, "IIUniNext", 480.f, -196.f, 152.f, 38.f, 18, 4, true);
-    BuildUiText(closeT, "IIUniClose", 530.f, 362.f, 72.f, 32.f, 20, 4, true);
-    BuildUiText(homeT, "IIUniHome", -503.f, -254.f, 114.f, 32.f, 15, 4, true);
-    BuildUiText(backT, "IIUniBack", -373.f, -254.f, 114.f, 32.f, 15, 4, true);
+    BuildUiText(prevT, "IIUniPrev", -216.f, -211.f, 128.f, 38.f, 19, 4, true);
+    BuildUiText(nextT, "IIUniNext", 482.f, -211.f, 148.f, 38.f, 19, 4, true);
+    BuildUiText(closeT, "IIUniClose", 526.f, 357.f, 58.f, 34.f, 22, 4, true);
+    BuildUiText(homeT, "IIUniHome", -503.f, -253.f, 114.f, 34.f, 17, 4, true);
+    BuildUiText(backT, "IIUniBack", -373.f, -253.f, 114.f, 34.f, 17, 4, true);
     // Toast text after the sub-tab labels, before the dropdown popup overlay.
     {
         Rect nr = NotifRect();
@@ -1012,12 +1034,12 @@ void Menu::CreateUI() {
             BuildUiImage(ddOptAccent[j], "IIUniDdOptAccent", orc.x0 + 14.f, orc.cy(), 7.f, orc.h() - 14.f);
         }
     }
-    BuildUiText(ddTitleT, "IIUniDdTitleT", 137.f, 248.f, 812.f, 34.f, 18, 3, true);
+    BuildUiText(ddTitleT, "IIUniDdTitleT", 137.f, 248.f, 812.f, 34.f, 20, 3, true);
     for (int j = 0; j < DD_SLOTS; j++) {
         Rect orc = DdOptionRect(j);
-        BuildUiText(ddOptT[j], "IIUniDdOptT", orc.x0 + 42.f + (orc.w() - 56.f) * 0.5f, orc.cy(), orc.w() - 56.f, 32.f, 17, 3, false);
+        BuildUiText(ddOptT[j], "IIUniDdOptT", orc.x0 + 42.f + (orc.w() - 56.f) * 0.5f, orc.cy(), orc.w() - 56.f, 32.f, 19, 3, true);
     }
-    BuildUiText(ddHintT, "IIUniDdHint", 137.f, -135.f, 812.f, 24.f, 13, 4, false);
+    BuildUiText(ddHintT, "IIUniDdHint", 137.f, -135.f, 812.f, 24.f, 14, 4, false);
 
     if (uiUseUGUI) {
         auto bestFit = [](UiText& t, int mn, int mx) {
@@ -1026,30 +1048,33 @@ void Menu::CreateUI() {
             if (Text_set_resizeTextMinSize.valid()) CallI<void>(Text_set_resizeTextMinSize, t.text, mn);
             if (Text_set_resizeTextMaxSize.valid()) CallI<void>(Text_set_resizeTextMaxSize, t.text, mx);
         };
-        bestFit(notifT, 11, 16);
-        bestFit(headerSubT, 8, 13);
-        bestFit(handheldT, 8, 12);
-        bestFit(searchT, 9, 13);
+        bestFit(notifT, 12, 16);
+        bestFit(headerSubT, 10, 14);
+        bestFit(handheldT, 9, 13);
+        bestFit(searchT, 10, 14);
         for (int i = 0; i < ITEM_SLOTS; i++) {
-            bestFit(itemT[i], 12, 20);
-            bestFit(itemValT[i], 9, 14);
+            bestFit(itemT[i], 15, 24);
+            bestFit(itemValT[i], 11, 17);
         }
-        for (int g = 0; g < MAX_GROUPS; g++) bestFit(grpT[g], 10, 16);
-        bestFit(ddTitleT, 12, 18);
-        bestFit(ddHintT, 9, 13);
-        for (int j = 0; j < DD_SLOTS; j++) bestFit(ddOptT[j], 11, 17);
+        for (int i = 0; i < nCats; i++) bestFit(catT[i], 13, 19);
+        for (int g = 0; g < MAX_GROUPS; g++) bestFit(grpT[g], 12, 17);
+        bestFit(ddTitleT, 14, 20);
+        bestFit(ddHintT, 10, 14);
+        bestFit(descT, 12, 17);
+        bestFit(footerT, 10, 14);
+        for (int j = 0; j < DD_SLOTS; j++) bestFit(ddOptT[j], 13, 19);
         if (descT.text && Text_set_horizontalOverflow.valid()) CallI<void>(Text_set_horizontalOverflow, descT.text, 0);
     }
 
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
-    SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.8.0");
+    SetUiTextString(headerT, "ME UNIVERSAL");
+    SetUiTextString(headerSubT, "v4.9.0");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(handheldT, "HANDHELD ON");
     SetUiTextString(searchT, "SEARCH");
     SetUiTextString(descTitleT, "WELCOME");
-    SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
+    SetUiTextString(descT, "Touch or point at a category, mod or button to see what it does. Trigger / touch: select or drag. R-Stick: pages. L-Stick: tabs. B: close.");
     SetUiTextString(pageT, "PAGE 1 / 1");
     SetUiTextString(prevT, "< PREV");
     SetUiTextString(nextT, "NEXT >");
@@ -1345,16 +1370,16 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.8.0";
+    sub += "v4.9.0";
     SetUiTextString(headerSubT, sub);
-    SetUiTextString(headerT, "ME universal");
+    SetUiTextString(headerT, "ME UNIVERSAL");
     SetUiTextString(handheldT, uiAnchorMode >= 3 ? "HANDHELD ON" : "HANDHELD OFF");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");
     {
         std::string sl = "SEARCH";
         if (searchActive) {
             std::string q = searchQuery;
-            if (q.size() > 18) q = q.substr(0, 17) + "~";
+            if (q.size() > 12) q = q.substr(0, 11) + "~";
             sl = "SEARCH: " + q;
         }
         SetUiTextString(searchT, sl);
@@ -1368,7 +1393,7 @@ void Menu::RefreshTexts() {
     } else if (notifications && !notif.empty() && realNow < notifUntil) {
         ntext = notif;
     } else if (showHints && !topTabStrip) {
-        ntext = "Trigger: select / drag  |  R-Stick: page  |  L-Stick: tab  |  B: close menu  |  Player: " +
+        ntext = "Trigger / touch: select  |  R-Stick: pages  |  L-Stick: tabs  |  B: close  |  Player: " +
                 (playerGO && IsAlive(playerGO) ? NameOf(playerGO) : std::string("not set"));
     } else {
         ntext = "";
@@ -1461,7 +1486,7 @@ void Menu::RefreshTexts() {
         dtitle = "BACK";
         dbody = "Returns to the previous tab, sub-tab or page (up to 24 steps of history). Home also saves your spot so Back can return to it.";
     } else {
-        dtitle = "ME universal  /  " + (cats.empty() ? std::string("MENU") : cats[catIndex].name);
+        dtitle = "ME UNIVERSAL  /  " + (cats.empty() ? std::string("MENU") : cats[catIndex].name);
         dbody = (uiAnchorMode >= 3
                     ? "Touch a category, mod or button with your free hand to select it. Hold on a slider and move your hand to drag. "
                     : "Point at a category, mod or button to see what it does. Trigger selects and drags sliders. ")
@@ -1568,7 +1593,7 @@ void Menu::RefreshTexts() {
         float vis = std::max(1.f, (float) ITEM_SLOTS / (float) nMods);
         float thumbH = std::max(28.f, trackH * std::min(1.f, vis));
         float cy = kScrollTopY - thumbH * 0.5f - frac * (trackH - thumbH);
-        PositionUiImage(pageThumbBg, 574.f, cy, 12.f, thumbH);
+        PositionUiImage(pageThumbBg, 574.f, cy, 14.f, thumbH);
     }
     uiDirtyText = false;
 }
@@ -1587,14 +1612,14 @@ void Menu::PositionSliderSlot(int i, float rowX, float rowY, float scale) {
     float rowH = StyleItemH(uiStyleIdx);
     float trackLeft = RowSliderLeft(r), trackRight = RowSliderRight(r);
     float trackW = std::max(1.f, trackRight - trackLeft);
-    float trackYOff = rowY - rowH * 0.5f + 9.f;
+    float trackYOff = rowY - rowH * 0.5f + 6.f;
     float frac = SliderFrac(m);
-    float thumbW = 14.f;
+    float thumbW = 16.f;
     float thumbX = trackLeft + frac * trackW;
     float fillW = std::max(1.f, thumbX - trackLeft);
-    PositionUiImage(itemTrack[i], rowX + ((trackLeft + trackRight) * 0.5f - r.cx()), trackYOff, trackW, 5.f);
-    PositionUiImage(itemFill[i], rowX + ((trackLeft + 0.5f * fillW) - r.cx()), trackYOff, fillW, 5.f);
-    PositionUiImage(itemThumb[i], rowX + (thumbX - r.cx()), trackYOff, thumbW, 18.f);
+    PositionUiImage(itemTrack[i], rowX + ((trackLeft + trackRight) * 0.5f - r.cx()), trackYOff, trackW, 6.f);
+    PositionUiImage(itemFill[i], rowX + ((trackLeft + 0.5f * fillW) - r.cx()), trackYOff, fillW, 6.f);
+    PositionUiImage(itemThumb[i], rowX + (thumbX - r.cx()), trackYOff, thumbW, 20.f);
     ScaleUiImage(itemTrack[i], scale, scale);
     ScaleUiImage(itemFill[i], scale, scale);
     ScaleUiImage(itemThumb[i], scale, scale);
@@ -1697,8 +1722,9 @@ void Menu::SelectDropdownOption(int absIdx) {
 void Menu::RefreshColors(bool force) {
     if (!uiCreated) return;
     // v4.3.2: non-forced color refreshes are throttled (~12.5 Hz, ~9 Hz with Reduce Motion).
-    // Every color setter already skips unchanged values, and interactions/theme changes
-    // force an immediate refresh, so visuals stay identical while idle CPU cost drops.
+    // v4.9: rewritten high-contrast visual system. Every row, card and control is
+    // opaque (or near-opaque) with pure-white text and a strong focus ring, so the
+    // 50%-scale handheld panel stays readable over any game background.
     const float colorPeriod = reduceMotion ? 0.11f : 0.08f;
     if (!force) {
         if (realNow < uiNextColorRefresh) return;
@@ -1709,145 +1735,162 @@ void Menu::RefreshColors(bool force) {
     int st = uiStyleIdx;
     bool galaxy = IsGalaxyStyle(st);
     bool rounded = st == 2, glass = st == 3, minimal = st == 4, bold = st == 5, neon = st == 6;
+    bool compact = st == 7, aurora = st == 8, terminal = st == 9, luxe = st == 10;
+    (void) rounded; (void) compact; (void) aurora; (void) luxe;
     float pulse = reduceMotion ? 0.f : std::sin(uiAccentPhase * 2.1f);
     float pulse2 = reduceMotion ? 0.f : std::sin(uiAccentPhase * 3.0f);
     float p1 = 0.5f + 0.5f * pulse, p2 = 0.5f + 0.5f * pulse2;
     float np = (neon && !reduceMotion) ? (0.5f + 0.5f * std::sin(uiAccentPhase * 4.7f)) : 0.f;
     float np2 = (neon && !reduceMotion) ? (0.5f + 0.5f * std::sin(uiAccentPhase * 6.3f)) : 0.f;
 
-    // ---- outer halo + panel + sidebar shell
-    if (minimal) {
-        SetUiImageColor(glowBg, Color(acc.r, acc.g, acc.b, 0.f), force);
-    } else if (galaxy) {
-        Color gc = ColLerp(acc, acc2, 0.28f + 0.30f * p2);
-        SetUiImageColor(glowBg, Color(gc.r, gc.g, gc.b, (0.20f + 0.12f * p1) * op), force);
-    } else {
-        float ga = neon ? (0.22f + 0.36f * np)
-                        : (glass ? 0.26f + 0.10f * p1 : (bold ? 0.22f + 0.14f * p1 : 0.20f + 0.16f * p1));
-        SetUiImageColor(glowBg, Color(acc.r, acc.g, acc.b, ga * op), force);
+    Color accMix = ColLerp(acc, acc2, galaxy ? 0.34f + 0.14f * p2 : 0.28f + 0.12f * p2);
+    const Color kWhite(0.985f, 0.995f, 1.0f, 1.f);
+    const Color kSoft(0.82f, 0.89f, 1.0f, 1.f);
+    const Color kDarkInk(0.022f, 0.030f, 0.062f, 1.f);
+    const Color kRowNeutral(0.095f, 0.135f, 0.260f, 1.f);
+    const Color kRowHover(0.190f, 0.300f, 0.575f, 1.f);
+
+    // ---- outer halo + panel + sidebar shell --------------------------------
+    {
+        float ga = minimal ? 0.30f + 0.08f * p1
+                 : neon ? 0.42f + 0.22f * np
+                 : galaxy ? 0.46f + 0.14f * p2
+                 : bold ? 0.48f + 0.10f * p1 : 0.40f + 0.12f * p1;
+        Color gc = galaxy ? ColLerp(acc, acc2, 0.30f + 0.25f * p2) : acc;
+        SetUiImageColor(glowBg, Color(gc.r, gc.g, gc.b, ga * op), force);
     }
-    if (galaxy) {
-        SetUiImageColor(panelBg, Color(0.014f + acc.r * 0.014f, 0.016f + acc.g * 0.010f,
-                                       0.044f + acc.b * 0.020f, 0.985f * op), force);
-        SetUiImageColor(asciiBg, Color(1.f, 1.f, 1.f, op), force);
-    } else {
-        float panelA = glass ? 0.56f : (minimal ? 0.985f : (bold ? 0.985f : 0.95f));
-        Color panelCol = minimal ? Color(0.026f, 0.030f, 0.042f, panelA * op)
-                       : bold ? Color(0.020f + acc.r * 0.055f, 0.024f + acc.g * 0.055f,
-                                      0.045f + acc.b * 0.075f, panelA * op)
-                       : glass ? Color(0.030f + acc.r * 0.030f, 0.040f + acc.g * 0.030f,
-                                       0.080f + acc.b * 0.040f, panelA * op)
-                       : Color(0.032f + acc.r * 0.022f, 0.042f + acc.g * 0.022f,
-                               0.082f + acc.b * 0.028f, panelA * op);
-        SetUiImageColor(panelBg, panelCol, force);
+    {
+        // Galaxy art is drawn behind the panel; keep it dim so it reads as a
+        // subtle backdrop texture rather than competing with UI text.
+        Color asciiCol(1.f, 1.f, 1.f, (galaxy && asciiBgOn) ? (0.86f + 0.08f * p2) * op : 0.f);
+        SetUiImageColor(asciiBg, asciiCol, force);
     }
-    if (galaxy) {
-        SetUiImageColor(sidebarBg, Color(0.024f + acc.r * 0.014f, 0.028f + acc.g * 0.012f,
-                                         0.072f + acc.b * 0.024f, 0.66f * op), force);
-    } else {
-        float sideA = glass ? 0.38f : (minimal ? 0.94f : (bold ? 0.96f : 0.93f));
-        SetUiImageColor(sidebarBg, bold ? Color(0.012f + acc.r * 0.018f, 0.016f + acc.g * 0.018f,
-                                                0.034f + acc.b * 0.025f, sideA * op)
-                                        : Color(0.020f, 0.026f, 0.052f, sideA * op), force);
-    }
-    float saA = galaxy ? (0.74f + 0.26f * p2)
-             : minimal ? 0.55f : neon ? (0.68f + 0.32f * np2)
-             : glass ? (0.66f + 0.20f * p2) : bold ? (0.86f + 0.14f * p2) : (0.62f + 0.26f * p2);
-    Color saCol = galaxy ? ColLerp(acc2, Color(0.45f, 0.85f, 1.0f, 1.f), 0.25f + 0.25f * p1)
-                         : Color(acc2.r, acc2.g, acc2.b, 1.f);
+    Color panelBase = Color(0.030f + acc.r * 0.010f, 0.043f + acc.g * 0.010f,
+                            0.086f + acc.b * 0.016f, 1.f);
+    if (minimal) panelBase = Color(0.028f, 0.033f, 0.046f, 1.f);
+    else if (bold) panelBase = Color(0.040f + acc.r * 0.040f, 0.050f + acc.g * 0.040f,
+                                     0.080f + acc.b * 0.050f, 1.f);
+    else if (glass) panelBase = Color(0.042f + acc.r * 0.028f, 0.058f + acc.g * 0.028f,
+                                      0.110f + acc.b * 0.038f, 1.f);
+    else if (terminal) panelBase = Color(0.018f, 0.044f, 0.034f, 1.f);
+    else if (aurora) panelBase = Color(0.028f + acc.r * 0.018f, 0.048f + acc.g * 0.022f,
+                                       0.095f + acc.b * 0.025f, 1.f);
+    float panelA = galaxy ? (asciiBgOn ? 0.86f : 0.965f)
+                  : glass ? 0.94f
+                  : minimal ? 0.992f : 0.986f;
+    panelBase.a = panelA * op;
+    SetUiImageColor(panelBg, panelBase, force);
+
+    Color sideBase = terminal ? Color(0.020f, 0.052f, 0.038f, 1.f)
+                   : minimal ? Color(0.040f, 0.046f, 0.062f, 1.f)
+                   : Color(0.045f + acc.r * 0.014f, 0.064f + acc.g * 0.014f,
+                           0.122f + acc.b * 0.020f, 1.f);
+    sideBase.a = (glass ? 0.92f : 0.985f) * op;
+    SetUiImageColor(sidebarBg, sideBase, force);
+
+    float saA = galaxy ? (0.90f + 0.08f * p2)
+             : minimal ? 0.70f : neon ? (0.72f + 0.26f * np2) : 0.94f;
+    Color saCol = galaxy ? ColLerp(acc2, Color(0.60f, 0.88f, 1.0f, 1.f), 0.22f + 0.18f * p1)
+                         : ColLerp(acc2, acc, 0.20f);
     SetUiImageColor(sidebarAccent, Color(saCol.r, saCol.g, saCol.b, saA * op), force);
-    float tbA = galaxy ? (0.78f + 0.22f * p1)
-             : minimal ? 0.72f : neon ? (0.66f + 0.34f * np)
-             : bold ? (0.86f + 0.14f * p1) : (0.78f + 0.20f * p1);
-    Color tbCol = galaxy ? ColLerp(acc, acc2, 0.35f + 0.35f * p2) : Color(acc.r, acc.g, acc.b, 1.f);
+
+    float tbA = minimal ? 0.76f : neon ? (0.72f + 0.28f * np) : 0.96f;
+    Color tbCol = galaxy ? ColLerp(acc, acc2, 0.34f + 0.28f * p2) : ColLerp(acc, acc2, 0.18f);
     SetUiImageColor(topBar, Color(tbCol.r, tbCol.g, tbCol.b, tbA * op), force);
 
-    // ---- sidebar divider + controls/status card
-    SetUiImageColor(sideRule, Color(acc.r, acc.g, acc.b, 0.30f * op), force);
-    float cardPanelA = glass ? 0.34f : (minimal ? 0.88f : (bold ? 0.72f : 0.56f));
-    SetUiImageColor(sideInfoBg, Color(0.020f + acc.r * 0.020f, 0.028f + acc.g * 0.020f,
-                                      0.060f + acc.b * 0.040f, cardPanelA * op), force);
-    SetUiTextColor(catTitleT, Color(acc2.r, acc2.g, acc2.b, 0.88f * op), force);
-
-    // ---- header: brand tile, title/subtitle, active chip
+    // ---- sidebar divider + controls/status card -----------------------------
+    SetUiImageColor(sideRule, Color(acc.r, acc.g, acc.b, 0.55f * op), force);
     {
-        Color bc = ColLerp(acc, acc2, 0.30f + 0.25f * p1);
-        SetUiImageColor(brandBg, Color(bc.r, bc.g, bc.b, 0.94f * op), force);
-        SetUiTextColor(brandT, Color(1.f, 1.f, 1.f, op), force);
-        float hdrBlend = galaxy ? (0.26f + 0.20f * p1) : minimal ? 0.20f : (neon ? 0.20f + 0.34f * np : 0.20f + 0.20f * p1);
-        Color hdr = ColLerp(Color(1, 1, 1, 1), galaxy ? ColLerp(acc2, Color(0.50f, 0.86f, 1.f, 1.f), 0.30f + 0.30f * p2) : acc2, hdrBlend);
-        hdr = ColLerp(hdr, acc, galaxy ? 0.10f : 0.14f);
-        hdr.a = op;
-        SetUiTextColor(headerT, hdr, force);
-        SetUiTextColor(headerSubT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.92f * op), force);
+        Color card = Color(0.060f + acc.r * 0.018f, 0.086f + acc.g * 0.018f,
+                           0.158f + acc.b * 0.026f, 1.f);
+        if (minimal) card = Color(0.058f, 0.066f, 0.090f, 1.f);
+        else if (terminal) card = Color(0.025f, 0.080f, 0.050f, 1.f);
+        card.a = (glass ? 0.88f : 0.97f) * op;
+        SetUiImageColor(sideInfoBg, card, force);
+    }
+    SetUiTextColor(catTitleT, Color(ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.35f).r,
+                                    ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.35f).g,
+                                    ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.35f).b, op), force);
+
+    // ---- header: brand tile, title/subtitle, chips --------------------------
+    {
+        Color brandFill = ColLerp(ColScale(accMix, 0.78f), accMix, 0.58f);
+        brandFill.a = op;
+        SetUiImageColor(brandBg, brandFill, force);
+        Color brandInk = ColLuma(brandFill) > 0.50f ? kDarkInk : Color(1.f, 1.f, 1.f, 1.f);
+        brandInk.a = op;
+        SetUiTextColor(brandT, brandInk, force);
+
+        SetUiTextColor(headerT, Color(kWhite.r, kWhite.g, kWhite.b, op), force);
+        SetUiTextColor(headerSubT, Color(kSoft.r, kSoft.g, kSoft.b, 0.96f * op), force);
+
         bool hasActive = !activeT.last.empty() && activeT.last[0] != '0';
         if (hasActive) {
-            float ap = galaxy ? (0.86f + 0.12f * p2) : 0.92f;
-            SetUiImageColor(activeBg, Color(0.055f, 0.25f + acc.g * 0.05f, 0.18f + acc.b * 0.04f, ap * op), force);
-            SetUiTextColor(activeT, Color(0.72f, 1.f, 0.86f, op), force);
+            SetUiImageColor(activeBg, Color(0.050f, 0.390f, 0.255f, 0.995f * op), force);
+            SetUiTextColor(activeT, Color(0.92f, 1.f, 0.95f, op), force);
         } else {
-            SetUiImageColor(activeBg, Color(0.07f + acc.r * 0.03f, 0.09f + acc.g * 0.03f,
-                                            0.17f + acc.b * 0.04f, 0.72f * op), force);
-            SetUiTextColor(activeT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.88f * op), force);
+            SetUiImageColor(activeBg, Color(0.115f, 0.165f, 0.310f, 0.97f * op), force);
+            SetUiTextColor(activeT, Color(0.80f, 0.88f, 1.f, 0.96f * op), force);
         }
+
         if (searchActive || searchTyping) {
-            SetUiImageColor(searchBg, Color(0.055f + acc.r * 0.06f, 0.24f + acc.g * 0.06f,
-                                            0.30f + acc.b * 0.06f, 0.96f * op), force);
-            SetUiTextColor(searchT, Color(0.78f, 0.98f, 1.f, op), force);
+            SetUiImageColor(searchBg, Color(0.060f, 0.360f, 0.430f, 0.995f * op), force);
+            SetUiTextColor(searchT, Color(0.95f, 1.f, 1.f, op), force);
         } else {
-            SetUiImageColor(searchBg, Color(0.06f + acc.r * 0.03f, 0.08f + acc.g * 0.03f,
-                                            0.16f + acc.b * 0.04f, 0.78f * op), force);
-            SetUiTextColor(searchT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.92f * op), force);
+            SetUiImageColor(searchBg, Color(0.115f, 0.165f, 0.310f, 0.97f * op), force);
+            SetUiTextColor(searchT, Color(0.88f, 0.93f, 1.f, 0.98f * op), force);
         }
     }
 
-    // ---- toast / notification pill (same slot as the sub-tab strip, drawn above it)
+    // ---- toast / notification pill (same slot as the sub-tab strip) ---------
     bool notifToast = pendingBind || (notifications && !notif.empty() && realNow < notifUntil);
     bool notifTabStrip = !cats.empty() && GroupNames(catIndex).size() > 1;
     bool notifHint = !notifToast && showHints && !notifTabStrip;
-    auto luma = [](const Color& c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b; };
     if (notifToast) {
         if (pendingBind) {
-            SetUiImageColor(notifBg, Color(1.0f, 0.74f, 0.22f, 0.97f * op), force);
-            SetUiTextColor(notifT, Color(0.07f, 0.045f, 0.01f, op), force);
+            SetUiImageColor(notifBg, Color(1.0f, 0.76f, 0.22f, 1.f * op), force);
+            SetUiTextColor(notifT, Color(0.060f, 0.040f, 0.010f, op), force);
         } else {
-            Color nbg = galaxy ? ColLerp(acc, acc2, 0.30f + 0.20f * p2) : acc;
-            Color fill = ColLerp(Color(0.040f, 0.055f, 0.120f, 1.f), nbg, 0.38f);
-            Color fg = luma(fill) > 0.30f ? Color(0.035f, 0.045f, 0.085f, 1.f) : Color(1.f, 0.99f, 0.96f, 1.f);
-            float fillA = 0.985f * op;
-            SetUiImageColor(notifBg, Color(fill.r, fill.g, fill.b, fillA), force);
-            fg.a = op;
-            SetUiTextColor(notifT, fg, force);
+            Color nbg = ColLerp(ColScale(ColLerp(acc, acc2, 0.30f), 0.74f), ColLerp(acc, acc2, 0.30f), 0.56f);
+            nbg.a = 0.995f * op;
+            SetUiImageColor(notifBg, nbg, force);
+            Color nfg = ColLuma(nbg) > 0.50f ? kDarkInk : Color(1.f, 1.f, 1.f, 1.f);
+            nfg.a = op;
+            SetUiTextColor(notifT, nfg, force);
         }
     } else if (notifHint) {
-        Color hb = galaxy ? ColLerp(acc, acc2, 0.35f) : acc;
-        SetUiImageColor(notifBg, Color(hb.r, hb.g, hb.b, 0.12f * op), force);
-        SetUiTextColor(notifT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.90f * op), force);
+        SetUiImageColor(notifBg, Color(0.075f, 0.110f, 0.220f, 0.95f * op), force);
+        SetUiTextColor(notifT, Color(0.88f, 0.93f, 1.f, 0.96f * op), force);
     } else {
         SetUiImageColor(notifBg, Color(0, 0, 0, 0), force);
         SetUiTextColor(notifT, Color(0, 0, 0, 0), force);
     }
 
-    // ---- description card
-    float descA = glass ? 0.44f : (minimal ? 0.92f : (bold ? 0.82f : 0.72f));
-    SetUiImageColor(descBg, Color(0.026f + acc.r * 0.020f, 0.032f + acc.g * 0.020f,
-                                  0.070f + acc.b * 0.032f, descA * op), force);
-    Color da = ColLerp(acc, acc2, 0.35f + 0.25f * p1);
-    SetUiImageColor(descAccent, Color(da.r, da.g, da.b, 0.95f * op), force);
-    Color dtc = ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.30f + 0.15f * p1);
-    dtc.a = op;
-    SetUiTextColor(descTitleT, dtc, force);
-    SetUiTextColor(descT, Color(kColText.r * 0.92f, kColText.g * 0.95f, kColText.b, 0.96f * op), force);
-    SetUiTextColor(sideInfoT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.94f * op), force);
-
-    // ---- scrollbar
-    SetUiImageColor(pageTrackBg, Color(1.f, 1.f, 1.f, 0.09f * op), force);
+    // ---- description card ----------------------------------------------------
     {
-        Color tc = ColLerp(acc, acc2, 0.30f + 0.30f * p1);
-        SetUiImageColor(pageThumbBg, Color(tc.r, tc.g, tc.b, (0.78f + 0.16f * p1) * op), force);
+        Color descFill = terminal ? Color(0.024f, 0.072f, 0.048f, 1.f)
+                       : minimal ? Color(0.055f, 0.062f, 0.082f, 1.f)
+                       : Color(0.055f + acc.r * 0.020f, 0.080f + acc.g * 0.020f,
+                               0.152f + acc.b * 0.028f, 1.f);
+        descFill.a = (glass ? 0.90f : 0.975f) * op;
+        SetUiImageColor(descBg, descFill, force);
+        Color da = ColLerp(acc, acc2, 0.35f + 0.18f * p1);
+        SetUiImageColor(descAccent, Color(da.r, da.g, da.b, 0.98f * op), force);
+        Color dtc = ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.38f + 0.10f * p1);
+        dtc.a = op;
+        SetUiTextColor(descTitleT, dtc, force);
+        SetUiTextColor(descT, Color(0.94f, 0.97f, 1.0f, 0.99f * op), force);
+        SetUiTextColor(sideInfoT, Color(0.84f, 0.90f, 1.0f, 0.96f * op), force);
     }
 
-    // ---- sidebar category rail
+    // ---- scrollbar -----------------------------------------------------------
+    SetUiImageColor(pageTrackBg, Color(1.f, 1.f, 1.f, 0.14f * op), force);
+    {
+        Color tc = ColLerp(acc, acc2, 0.28f + 0.20f * p1);
+        SetUiImageColor(pageThumbBg, Color(tc.r, tc.g, tc.b, 0.96f * op), force);
+    }
+
+    // ---- sidebar category rail ---------------------------------------------
     int nCats = std::min((int) cats.size(), MAX_CATS);
     for (int i = 0; i < nCats; i++) {
         float h = uiHoverT[i], p = uiPressT[i];
@@ -1859,152 +1902,100 @@ void Menu::RefreshColors(bool force) {
                 break;
             }
         }
-        Color base, hov;
-        if (galaxy) {
-            base = sel ? ColLerp(ColScale(acc, 0.46f), acc, 0.32f) : Color(0.050f, 0.066f, 0.165f, 1.f);
-            hov = sel ? ColLerp(ColScale(acc, 0.70f), ColLerp(acc, acc2, 0.35f), 0.58f)
-                      : Color(0.12f, 0.16f, 0.38f, 1.f);
-        } else if (minimal) {
-            base = sel ? ColLerp(Color(0.075f, 0.085f, 0.11f, 1.f), acc, 0.10f)
-                       : Color(0.046f, 0.052f, 0.068f, 1.f);
-            hov = sel ? ColLerp(Color(0.11f, 0.13f, 0.17f, 1.f), acc, 0.20f)
-                      : Color(0.085f, 0.10f, 0.135f, 1.f);
-        } else if (bold) {
-            base = sel ? ColLerp(ColScale(acc, 0.55f), acc, 0.36f) : ColLerp(kColBtn, Color(1, 1, 1, 1), 0.05f);
-            hov = sel ? ColLerp(ColScale(acc, 0.75f), acc, 0.70f) : ColLerp(kColBtnHover, acc, 0.26f);
-        } else if (neon) {
-            base = sel ? ColLerp(ColScale(acc, 0.34f), acc, 0.20f + 0.18f * np)
-                       : ColLerp(kColBtn, acc, 0.05f);
-            hov = sel ? ColLerp(ColScale(acc, 0.58f), acc, 0.45f + 0.25f * np)
-                      : ColLerp(kColBtnHover, acc, 0.22f + 0.12f * np);
-        } else if (glass) {
-            base = sel ? ColLerp(ColScale(acc, 0.42f), acc, 0.24f) : ColLerp(kColBtn, kColSidebar, 0.45f);
-            hov = sel ? ColLerp(ColScale(acc, 0.66f), acc, 0.60f) : ColLerp(kColBtnHover, acc, 0.22f);
-        } else {
-            base = sel ? ColLerp(ColScale(acc, 0.42f), acc, 0.24f) : ColLerp(kColBtn, Color(1, 1, 1, 1), 0.025f);
-            hov = sel ? ColLerp(ColScale(acc, 0.66f), acc, 0.58f) : ColLerp(kColBtnHover, acc, 0.20f);
-        }
+        Color unselBase = Color(0.100f, 0.140f, 0.260f, 1.f);
+        Color unselHover = ColLerp(Color(0.190f, 0.290f, 0.555f, 1.f), acc, 0.18f);
+        if (minimal) { unselBase = Color(0.095f, 0.110f, 0.150f, 1.f); unselHover = Color(0.170f, 0.205f, 0.290f, 1.f); }
+        else if (terminal) { unselBase = Color(0.035f, 0.090f, 0.058f, 1.f); unselHover = Color(0.070f, 0.190f, 0.115f, 1.f); }
+        Color selBase = ColLerp(ColScale(accMix, 0.72f), accMix, 0.55f);
+        if (minimal) selBase = ColLerp(Color(0.155f, 0.185f, 0.270f, 1.f), acc, 0.28f);
+        else if (terminal) selBase = Color(0.040f, 0.300f, 0.165f, 1.f);
+        else if (bold) selBase = ColLerp(ColScale(accMix, 0.82f), accMix, 0.66f);
+        Color selHover = ColLerp(selBase, Color(1.f, 1.f, 1.f, 1.f), 0.15f);
+        Color base = sel ? selBase : unselBase;
+        Color hov = sel ? selHover : unselHover;
         Color c = ColLerp(base, hov, h);
-        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.55f), p * 0.7f);
-        c.a = (galaxy ? (sel ? 0.90f : 0.58f) + 0.16f * h
-                      : glass ? (sel ? 0.72f : 0.50f) + 0.14f * h
-                      : (minimal ? (sel ? 0.97f : 0.93f) : (sel ? 0.98f : 0.95f))) * op;
+        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.62f), p * 0.65f);
+        c.a = (glass ? 0.95f : 0.99f) * op;
         SetUiImageColor(catBg[i], c, force);
 
-        // Soft halo behind the selected or hovered tab.
-        Color glowC = ColLerp(acc, acc2, 0.35f + 0.25f * p1);
-        float glowA = sel ? (0.30f + 0.14f * p2) : (h * 0.22f);
+        Color glowC = ColLerp(acc, acc2, 0.35f + 0.20f * p1);
+        float glowA = sel ? (0.68f + 0.14f * p2) : (h * 0.40f);
         if (p > 0.f) glowA += p * 0.12f;
         SetUiImageColor(catGlow[i], Color(glowC.r, glowC.g, glowC.b, glowA * op), force);
 
-        Color ca;
-        Color gca = sel ? (galaxy ? ColLerp(acc2, Color(1.f, 0.78f, 0.95f, 1.f), 0.25f) : Color(acc2.r, acc2.g, acc2.b, 1.f))
-                        : (galaxy ? ColLerp(acc2, Color(0.45f, 0.85f, 1.0f, 1.f), 0.20f + 0.25f * p2)
-                                  : Color(acc.r, acc.g, acc.b, 1.f));
-        if (sel) {
-            float caA = galaxy ? 0.88f + 0.12f * p2
-                      : minimal ? 0.95f : neon ? 0.68f + 0.32f * np2
-                      : glass ? 0.82f + 0.16f * p2 : 0.82f + 0.18f * p2;
-            ca = Color(gca.r, gca.g, gca.b, caA * op);
-        } else {
-            float caA = galaxy ? 0.14f + 0.68f * h
-                      : minimal ? 0.14f + 0.60f * h : bold ? 0.16f + 0.66f * h
-                      : neon ? (0.12f + 0.72f * h) * (0.62f + 0.38f * np2) : 0.08f + 0.62f * h;
-            ca = Color(gca.r, gca.g, gca.b, caA * op);
-        }
-        SetUiImageColor(catAccent[i], ca, force);
+        Color gca = sel ? ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.40f)
+                        : ColLerp(acc, acc2, 0.35f);
+        float caA = sel ? 0.98f : (0.42f + 0.58f * h);
+        if (minimal && !sel) caA = 0.28f + 0.62f * h;
+        SetUiImageColor(catAccent[i], Color(gca.r, gca.g, gca.b, caA * op), force);
 
-        Color nc = sel ? Color(ColLerp(acc2, Color(1, 1, 1, 1), 0.35f).r,
-                               ColLerp(acc2, Color(1, 1, 1, 1), 0.35f).g,
-                               ColLerp(acc2, Color(1, 1, 1, 1), 0.35f).b, 0.94f * op)
-                       : Color(acc2.r, acc2.g, acc2.b, (0.42f + 0.42f * h) * op);
-        SetUiTextColor(catNumT[i], nc, force);
-        Color tc = sel ? Color(1, 1, 1, op)
-                       : Color(kColText.r, kColText.g, kColText.b,
-                               (galaxy ? 0.90f : (glass ? 0.95f : 0.84f)) * op + 0.14f * h * op);
-        SetUiTextColor(catT[i], tc, force);
+        Color ink = ColLuma(c) > 0.50f ? kDarkInk : Color(1.f, 1.f, 1.f, 1.f);
+        SetUiTextColor(catNumT[i], sel ? Color(ink.r, ink.g, ink.b, 0.94f * op)
+                                       : Color(0.66f, 0.78f, 1.f, (0.80f + 0.18f * h) * op), force);
+        SetUiTextColor(catT[i], sel ? Color(ink.r, ink.g, ink.b, op)
+                                    : Color(0.95f, 0.97f, 1.f, (0.95f + 0.05f * h) * op), force);
+
         Color dotC;
         float dotA;
         if (sel) {
-            dotC = ColLerp(acc2, Color(1, 1, 1, 1), 0.35f);
-            dotA = 0.92f;
+            dotC = ink;
+            dotA = 0.90f;
         } else if (hasActive) {
             dotC = Color(0.36f, 1.0f, 0.62f, 1.f);
-            dotA = 0.82f + 0.16f * p2;
+            dotA = 0.92f + 0.08f * p2;
         } else {
-            dotC = gca;
-            dotA = 0.16f + 0.28f * h;
+            dotC = Color(0.60f, 0.72f, 1.0f, 1.f);
+            dotA = 0.35f + 0.35f * h;
         }
         SetUiImageColor(catDot[i], Color(dotC.r, dotC.g, dotC.b, dotA * op), force);
     }
 
-    // ---- sub-tab strip (per-category mod groups) - high-contrast pill buttons
+    // ---- sub-tab strip (per-category mod groups) ----------------------------
     {
         const auto& gnames = GroupNames(catIndex);
         int nGroups = (int) gnames.size();
         int selG = catGroup[catIndex];
-        auto luma = [](const Color& c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b; };
         for (int g = 0; g < MAX_GROUPS; g++) {
             bool active = nGroups > 1 && g < nGroups && g == selG;
             bool vis = nGroups > 1 && g < nGroups;
-            if (!vis) { SetUiImageColor(grpBg[g], Color(0, 0, 0, 0), force); continue; }
+            if (!vis) {
+                SetUiImageColor(grpBg[g], Color(0, 0, 0, 0), force);
+                SetUiImageColor(grpAccent[g], Color(0, 0, 0, 0), force);
+                SetUiTextColor(grpT[g], Color(0, 0, 0, 0), force);
+                continue;
+            }
             float h = uiGrpHoverT[g], p = uiGrpPressT[g];
             Color base, hov;
-            if (galaxy) {
-                base = active ? ColLerp(ColScale(ColLerp(acc, acc2, 0.20f), 0.72f), ColLerp(acc, acc2, 0.20f), 0.42f)
-                              : ColLerp(Color(0.135f, 0.165f, 0.360f, 1.f), ColLerp(acc, acc2, 0.4f), 0.20f);
-                hov = active ? ColLerp(ColScale(ColLerp(acc, acc2, 0.30f), 0.92f), ColLerp(acc, acc2, 0.30f), 0.62f)
-                             : ColLerp(Color(0.230f, 0.280f, 0.560f, 1.f), ColLerp(acc, acc2, 0.4f), 0.30f);
-            } else if (minimal) {
-                base = active ? ColLerp(ColScale(acc, 0.62f), acc, 0.34f)
-                              : ColLerp(Color(0.120f, 0.140f, 0.195f, 1.f), acc, 0.12f);
-                hov = active ? ColLerp(ColScale(acc, 0.82f), acc, 0.52f)
-                             : ColLerp(Color(0.190f, 0.220f, 0.300f, 1.f), acc, 0.22f);
-            } else if (bold) {
-                base = active ? ColLerp(ColScale(acc, 0.74f), acc, 0.46f)
-                              : ColLerp(kColBtnHover, acc, 0.16f);
-                hov = active ? ColLerp(ColScale(acc, 0.94f), acc, 0.66f)
-                             : ColLerp(kColBtnHover, Color(1, 1, 1, 1), 0.14f);
-            } else if (neon) {
-                base = active ? ColLerp(ColScale(acc, 0.62f), acc, 0.36f + 0.22f * np)
-                              : ColLerp(kColBtnHover, acc, 0.18f + 0.10f * np);
-                hov = active ? ColLerp(ColScale(acc, 0.84f), acc, 0.58f + 0.26f * np)
-                             : ColLerp(kColBtnHover, acc, 0.40f + 0.18f * np);
-            } else if (glass) {
-                base = active ? ColLerp(ColScale(acc, 0.72f), acc, 0.46f)
-                              : ColLerp(kColBtnHover, kColSidebar, 0.18f);
-                hov = active ? ColLerp(ColScale(acc, 0.92f), acc, 0.68f)
-                             : ColLerp(kColBtnHover, acc, 0.36f);
+            if (active) {
+                base = ColLerp(ColScale(accMix, 0.80f), accMix, 0.62f);
+                if (minimal) base = ColLerp(Color(0.17f, 0.20f, 0.29f, 1.f), acc, 0.30f);
+                else if (terminal) base = Color(0.045f, 0.330f, 0.180f, 1.f);
+                else if (bold) base = ColLerp(ColScale(accMix, 0.88f), accMix, 0.72f);
+                hov = ColLerp(base, Color(1.f, 1.f, 1.f, 1.f), 0.16f);
             } else {
-                base = active ? ColLerp(ColScale(acc, 0.74f), acc, 0.48f)
-                              : ColLerp(kColBtnHover, kColSidebar, 0.22f);
-                hov = active ? ColLerp(ColScale(acc, 0.94f), acc, 0.68f)
-                             : ColLerp(kColBtnHover, acc, 0.38f);
+                base = Color(0.110f, 0.160f, 0.310f, 1.f);
+                hov = ColLerp(Color(0.200f, 0.310f, 0.580f, 1.f), acc, 0.18f);
+                if (minimal) { base = Color(0.095f, 0.112f, 0.155f, 1.f); hov = Color(0.175f, 0.210f, 0.300f, 1.f); }
+                else if (terminal) { base = Color(0.038f, 0.095f, 0.062f, 1.f); hov = Color(0.070f, 0.190f, 0.115f, 1.f); }
             }
             Color c = ColLerp(base, hov, h);
-            if (p > 0.f) c = ColLerp(c, ColScale(c, 0.55f), p * 0.7f);
-            c.a = (active ? 0.98f : (minimal ? 0.95f : 0.93f) + 0.05f * h) * op;
+            if (p > 0.f) c = ColLerp(c, ColScale(c, 0.60f), p * 0.65f);
+            c.a = 0.995f * op;
             SetUiImageColor(grpBg[g], c, force);
-            // Thick, bright underline on every tab; active gets a glowing near-white tip.
-            Color gacc = galaxy ? ColLerp(acc, acc2, 0.30f) : Color(acc.r, acc.g, acc.b, 1.f);
-            Color ac = active ? ColLerp(gacc, Color(1.f, 1.f, 1.f, 1.f), 0.45f + 0.10f * p2)
-                              : ColLerp(gacc, Color(1.f, 1.f, 1.f, 1.f), 0.15f);
-            float acA = active ? 1.f : 0.82f + 0.18f * h;
-            SetUiImageColor(grpAccent[g], Color(ac.r, ac.g, ac.b, acA * op), force);
-            Color tc;
-            if (active) {
-                Color tdark = Color(0.030f, 0.040f, 0.075f, 1.f);
-                Color tlight = Color(1.f, 1.f, 1.f, 1.f);
-                tc = ColLerp(tlight, tdark, luma(c) > 0.30f ? 0.94f : 0.f);
-                tc.a = op;
-            } else {
-                tc = Color(0.93f, 0.96f, 1.f, (0.94f + 0.06f * h) * op);
-            }
+
+            Color gacc = active ? ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.55f)
+                                : ColLerp(acc, acc2, 0.35f);
+            float acA = active ? 1.f : (0.45f + 0.55f * h);
+            SetUiImageColor(grpAccent[g], Color(gacc.r, gacc.g, gacc.b, acA * op), force);
+
+            Color tc = active ? (ColLuma(c) > 0.50f ? kDarkInk : Color(1.f, 1.f, 1.f, 1.f))
+                              : Color(0.95f, 0.97f, 1.f, (0.95f + 0.05f * h) * op);
+            tc.a = op;
             SetUiTextColor(grpT[g], tc, force);
         }
     }
 
-    // ---- content rows
+    // ---- content rows --------------------------------------------------------
     for (int i = 0; i < ITEM_SLOTS; i++) {
         const Mod* mp = VisibleModAt(catIndex, page * ITEM_SLOTS + i);
         if (!mp) continue;
@@ -2016,210 +2007,181 @@ void Menu::RefreshColors(bool force) {
         bool isSlider = m.type == ModType::Slider;
         bool cyc = m.type == ModType::Cycle && m.cycleIndex > 0;
         bool activeKind = on || cyc;
-        Color base = kColBtn, hov = ColLerp(kColBtnHover, acc, 0.16f);
-        if (on) { base = kColOn; hov = ColLerp(kColOnHover, acc, 0.12f); }
-        else if (isSlider) { base = ColLerp(kColCycle, kColBtn, 0.35f); hov = ColLerp(kColCycleHover, kColBtnHover, 0.25f); }
-        else if (cyc) { base = kColCycle; hov = ColLerp(kColCycleHover, acc, 0.18f); }
-        else if (m.danger) { base = kColDanger; hov = kColDangerHover; }
-        if (galaxy) {
-            if (on) { base = Color(0.028f, 0.225f, 0.235f, 1.f); hov = Color(0.050f, 0.395f, 0.360f, 1.f); }
-            else if (isSlider) { base = Color(0.060f, 0.090f, 0.285f, 1.f); hov = Color(0.130f, 0.190f, 0.500f, 1.f); }
-            else if (cyc) { base = Color(0.110f, 0.130f, 0.400f, 1.f); hov = Color(0.190f, 0.230f, 0.620f, 1.f); }
-            else if (m.danger) { base = Color(0.320f, 0.068f, 0.185f, 1.f); hov = Color(0.530f, 0.120f, 0.285f, 1.f); }
-            else { base = Color(0.040f, 0.056f, 0.155f, 1.f); hov = Color(0.115f, 0.165f, 0.400f, 1.f); }
-        } else if (minimal) {
-            Color nb = on ? Color(0.058f, 0.09f, 0.075f, 1.f)
-                      : cyc ? Color(0.055f, 0.070f, 0.10f, 1.f)
-                      : m.danger ? Color(0.17f, 0.045f, 0.045f, 1.f)
-                      : Color(0.048f, 0.054f, 0.068f, 1.f);
-            base = nb;
-            hov = ColLerp(nb, on ? Color(0.10f, 0.18f, 0.135f, 1.f) : Color(0.11f, 0.13f, 0.175f, 1.f), 1.f);
+
+        Color base = kRowNeutral, hov = kRowHover;
+        if (on) { base = Color(0.055f, 0.315f, 0.235f, 1.f); hov = Color(0.075f, 0.475f, 0.355f, 1.f); }
+        else if (isSlider) { base = Color(0.105f, 0.160f, 0.385f, 1.f); hov = Color(0.185f, 0.285f, 0.620f, 1.f); }
+        else if (cyc) { base = Color(0.145f, 0.220f, 0.520f, 1.f); hov = Color(0.235f, 0.355f, 0.760f, 1.f); }
+        else if (m.danger) { base = Color(0.430f, 0.085f, 0.130f, 1.f); hov = Color(0.690f, 0.150f, 0.215f, 1.f); }
+
+        if (minimal) {
+            base = ColLerp(base, Color(0.075f, 0.090f, 0.125f, 1.f), 0.52f);
+            hov = ColLerp(hov, Color(0.165f, 0.205f, 0.295f, 1.f), 0.46f);
+        } else if (glass) {
+            base = ColLerp(base, Color(0.085f, 0.125f, 0.215f, 1.f), 0.18f);
         } else if (bold) {
             base = ColLerp(base, acc, 0.12f);
-            hov = ColLerp(hov, acc2, 0.15f);
+            hov = ColLerp(hov, acc2, 0.12f);
         } else if (neon) {
-            base = ColLerp(base, Color(0.02f, 0.02f, 0.05f, 1.f), 0.32f);
-            base = ColLerp(base, acc, 0.08f + 0.12f * np);
-            hov = ColLerp(hov, acc, 0.18f + 0.26f * np);
-        } else if (glass) {
-            base = ColLerp(base, Color(0.08f, 0.10f, 0.16f, 1.f), 0.25f);
-            hov = ColLerp(hov, Color(0.16f, 0.20f, 0.30f, 1.f), 0.25f);
-        } else if (rounded) {
-            base = ColLerp(base, Color(1, 1, 1, 1), 0.035f);
-            hov = ColLerp(hov, Color(1, 1, 1, 1), 0.05f);
+            base = ColLerp(base, acc, 0.04f + 0.07f * np);
+            hov = ColLerp(hov, acc, 0.14f + 0.16f * np);
+        } else if (terminal) {
+            base = ColLerp(base, Color(0.025f, 0.100f, 0.055f, 1.f), 0.22f);
         }
+        if (i % 2 == 1) base = ColLerp(base, Color(1.f, 1.f, 1.f, 1.f), 0.025f);
+
         Color c = ColLerp(base, hov, h);
-        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.60f), p * 0.75f);
-        c.a = (galaxy ? (isSlider ? 0.68f : (activeKind ? 0.78f : 0.60f)) + 0.16f * h
-                     : glass ? (activeKind ? 0.62f : 0.50f) + 0.18f * h
-                     : (minimal ? 0.94f + 0.04f * h : (activeKind ? 0.97f : 0.95f))) * op;
+        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.66f), p * 0.65f);
+        c.a = (glass ? 0.955f : 0.995f) * op;
         SetUiImageColor(itemBg[i], c, force);
 
-        // Halo behind the row for hover / active / press feedback.
-        Color glowC = m.danger ? Color(1.f, 0.30f, 0.30f, 1.f)
-                    : on ? Color(0.30f, 1.f, 0.72f, 1.f)
-                    : (isSlider || cyc) ? ColLerp(acc, acc2, 0.42f + 0.20f * p1)
-                    : ColLerp(acc, acc2, 0.15f + 0.20f * p1);
-        float glowA = h * 0.30f + fl * 0.28f + p * 0.16f;
-        if (activeKind || isSlider) glowA += 0.08f + 0.05f * p1;
+        // Strong focus ring behind the hovered/touched/active row. At 50% handheld
+        // scale this is the main cue for "which mod will I press?".
+        Color glowC = m.danger ? Color(1.f, 0.38f, 0.42f, 1.f)
+                    : on ? Color(0.36f, 1.f, 0.76f, 1.f)
+                    : (isSlider || cyc) ? ColLerp(acc, acc2, 0.35f + 0.20f * p1)
+                    : ColLerp(acc, acc2, 0.20f + 0.18f * p1);
+        float glowA = h * 0.80f + fl * 0.52f + p * 0.26f;
+        if (activeKind || isSlider) glowA = std::max(glowA, 0.18f + 0.05f * p1);
         if (galaxy && !(activeKind || isSlider || h > 0.01f || fl > 0.01f)) glowA = 0.f;
-        SetUiImageColor(itemGlow[i], Color(glowC.r, glowC.g, glowC.b, glowA * op), force);
+        SetUiImageColor(itemGlow[i], Color(glowC.r, glowC.g, glowC.b, std::min(1.f, glowA) * op), force);
 
-        // Left accent bar.
-        Color barCol = m.danger ? Color(1.0f, 0.38f, 0.42f, 1.f)
-                     : on ? Color(0.34f, 1.0f, 0.76f, 1.f)
+        Color barCol = m.danger ? Color(1.0f, 0.42f, 0.45f, 1.f)
+                     : on ? Color(0.36f, 1.0f, 0.76f, 1.f)
                      : isSlider ? ColLerp(acc2, Color(0.55f, 0.92f, 1.f, 1.f), 0.35f)
-                     : cyc ? ColLerp(acc, Color(0.45f, 0.90f, 1.0f, 1.f), 0.30f + 0.25f * p2)
-                     : ColLerp(acc2, acc, 0.40f + 0.30f * p1);
-        float barA = (activeKind || isSlider || isSlider) ? (0.80f + 0.20f * p2) : (0.18f + 0.66f * h);
-        if (m.type == ModType::Action && !m.danger) barA = std::max(barA, 0.30f + 0.55f * h);
-        if (cyc) barA = 0.82f + 0.18f * p2;
-        if (minimal) barA = (m.danger || activeKind || isSlider) ? 0.90f : 0.14f + 0.72f * h;
-        else if (bold) barA = (m.danger || activeKind || isSlider) ? 0.96f : 0.18f + 0.65f * h;
-        else if (neon) barA = (m.danger || activeKind || isSlider) ? (0.58f + 0.42f * np2) : (0.12f + 0.75f * h) * (0.65f + 0.35f * np2);
+                     : cyc ? ColLerp(acc, Color(0.50f, 0.90f, 1.f, 1.f), 0.40f)
+                     : ColLerp(acc2, acc, 0.45f + 0.20f * p1);
+        float barA = (m.danger || activeKind || isSlider) ? 1.0f : (0.58f + 0.42f * h);
+        if (minimal) barA = (m.danger || activeKind || isSlider) ? 0.96f : (0.42f + 0.58f * h);
         SetUiImageColor(itemAccent[i], Color(barCol.r, barCol.g, barCol.b, barA * op), force);
 
-        // Right-hand value / state pill.
+        // Right-hand value / state pill: semantic, bright and opaque.
         Color pill;
         if (m.type == ModType::Toggle) {
-            pill = on ? Color(0.055f, 0.285f, 0.205f, 0.94f) : Color(0.055f, 0.070f, 0.13f, 0.78f);
+            pill = on ? Color(0.045f, 0.400f, 0.270f, 1.f) : Color(0.145f, 0.205f, 0.375f, 1.f);
         } else if (m.type == ModType::Cycle) {
             bool strong = cyc || m.IsDropdown();
-            pill = strong ? Color(0.13f, 0.20f, 0.50f, 0.92f) : Color(0.070f, 0.090f, 0.175f, 0.78f);
-            if (galaxy && strong) pill = Color(0.14f, 0.22f, 0.52f, 0.88f);
+            pill = strong ? ColLerp(Color(0.180f, 0.300f, 0.680f, 1.f), acc, 0.18f)
+                          : Color(0.130f, 0.190f, 0.380f, 1.f);
         } else if (m.type == ModType::Slider) {
-            pill = Color(0.095f, 0.125f, 0.32f, 0.88f);
-            if (galaxy) pill = Color(0.10f, 0.14f, 0.36f, 0.84f);
+            pill = Color(0.160f, 0.250f, 0.560f, 1.f);
         } else {
-            pill = m.danger ? Color(0.34f, 0.075f, 0.085f, 0.92f) : Color(0.070f, 0.095f, 0.205f, 0.86f);
+            pill = m.danger ? Color(0.550f, 0.120f, 0.160f, 1.f) : Color(0.160f, 0.255f, 0.500f, 1.f);
         }
-        if (h > 0.f) pill = ColLerp(pill, Color(1.f, 1.f, 1.f, 1.f), h * 0.12f);
-        if (p > 0.f) pill = ColLerp(pill, ColScale(pill, 0.55f), p * 0.5f);
-        pill.a = op * (0.86f + 0.10f * h);
+        if (h > 0.f) pill = ColLerp(pill, Color(1.f, 1.f, 1.f, 1.f), h * 0.10f);
+        if (p > 0.f) pill = ColLerp(pill, ColScale(pill, 0.62f), p * 0.50f);
+        pill.a = (glass ? 0.96f : 0.995f) * op;
         SetUiImageColor(itemValBg[i], pill, force);
 
-        Color vtc;
-        if (m.type == ModType::Toggle) {
-            vtc = on ? Color(0.72f, 1.f, 0.86f, 1.f) : Color(0.68f, 0.75f, 0.90f, 1.f);
-        } else if (m.type == ModType::Cycle) {
-            vtc = (cyc || m.IsDropdown()) ? Color(0.88f, 0.94f, 1.f, 1.f) : Color(0.74f, 0.80f, 0.94f, 1.f);
-        } else if (m.type == ModType::Slider) {
-            vtc = Color(0.84f, 0.95f, 1.f, 1.f);
-        } else {
-            vtc = m.danger ? Color(1.f, 0.82f, 0.80f, 1.f) : Color(0.86f, 0.92f, 1.f, 1.f);
-        }
-        vtc = ColLerp(vtc, Color(1, 1, 1, 1), h * 0.5f);
+        Color vtc = ColLuma(pill) > 0.50f ? kDarkInk : Color(1.f, 1.f, 1.f, 1.f);
         vtc.a = op;
         SetUiTextColor(itemValT[i], vtc, force);
 
-        // Main label.
-        Color tc = kColText;
-        if (m.type == ModType::Toggle && on) tc = Color(0.88f, 1.f, 0.93f, 1.f);
-        else if (m.danger) tc = Color(1.f, 0.88f, 0.86f, 1.f);
-        else if (isSlider) tc = Color(0.93f, 0.96f, 1.f, 1.f);
-        tc = ColLerp(tc, Color(1, 1, 1, 1), h * 0.6f);
-        if (p > 0.f) tc = ColLerp(tc, ColScale(tc, 0.75f), p * 0.45f);
+        // Main label: pure white on opaque rows, warm white for danger rows.
+        Color tc = m.danger ? Color(1.f, 0.91f, 0.89f, 1.f)
+                 : on ? Color(0.92f, 1.f, 0.95f, 1.f)
+                 : kWhite;
+        if (p > 0.f) tc = ColLerp(tc, ColScale(tc, 0.82f), p * 0.40f);
         tc.a = op;
         SetUiTextColor(itemT[i], tc, force);
 
         if (isSlider) {
-            Color trackC = Color(1.f, 1.f, 1.f, (0.10f + 0.05f * h) * op);
+            Color trackC = Color(1.f, 1.f, 1.f, (0.20f + 0.08f * h) * op);
             SetUiImageColor(itemTrack[i], trackC, force);
-            Color fc = ColLerp(acc, acc2, 0.25f + 0.30f * (neon ? np : p1));
-            fc.a = (glass ? 0.72f : 0.88f) * op;
+            Color fc = ColLerp(acc, acc2, 0.25f + 0.25f * p1);
+            fc.a = (glass ? 0.90f : 1.f) * op;
             SetUiImageColor(itemFill[i], fc, force);
-            Color thc = ColLerp(Color(1.f, 1.f, 1.f, 1.f), acc, neon ? 0.24f + 0.52f * np : 0.20f + 0.30f * fl);
-            thc.a = (0.88f + 0.12f * h) * op;
+            Color thc = ColLerp(Color(1.f, 1.f, 1.f, 1.f), acc, 0.14f);
+            thc.a = 1.f * op;
             SetUiImageColor(itemThumb[i], thc, force);
         }
     }
 
-    // ---- bottom navigation + close buttons
+    // ---- bottom navigation + close + handheld buttons -----------------------
     auto btnColor = [&](int ai, Color base, Color hov) {
         float h = uiHoverT[ai], p = uiPressT[ai];
-        if (galaxy) {
-            if (base.r > base.g + 0.15f) {
-                base = Color(0.38f, 0.08f, 0.20f, 1.f);
-                hov = Color(0.62f, 0.14f, 0.32f, 1.f);
-            } else {
-                base = Color(0.055f, 0.075f, 0.21f, 1.f);
-                hov = ColLerp(Color(0.16f, 0.21f, 0.50f, 1.f), acc, 0.28f);
-            }
-        } else if (minimal) {
-            Color nb = base.r > base.g + 0.15f ? Color(0.19f, 0.045f, 0.05f, 1.f) : Color(0.048f, 0.054f, 0.07f, 1.f);
-            Color nh = base.r > base.g + 0.15f ? Color(0.32f, 0.085f, 0.09f, 1.f) : Color(0.10f, 0.12f, 0.16f, 1.f);
-            base = nb; hov = nh;
+        if (minimal) {
+            base = ColLerp(base, Color(0.085f, 0.100f, 0.140f, 1.f), 0.55f);
+            hov = ColLerp(hov, Color(0.170f, 0.205f, 0.295f, 1.f), 0.50f);
+        } else if (galaxy) {
+            base = ColLerp(base, Color(0.060f, 0.090f, 0.205f, 1.f), 0.16f);
+            hov = ColLerp(hov, acc, 0.16f);
         } else if (neon) {
-            hov = ColLerp(hov, acc2, 0.18f + 0.18f * np);
+            hov = ColLerp(hov, acc2, 0.16f + 0.14f * np);
+        } else if (terminal) {
+            base = ColLerp(base, Color(0.030f, 0.090f, 0.058f, 1.f), 0.35f);
+            hov = ColLerp(hov, Color(0.070f, 0.220f, 0.130f, 1.f), 0.35f);
         }
         Color c = ColLerp(base, hov, h);
-        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.6f), p * 0.75f);
-        c.a = ((galaxy ? (0.64f + 0.22f * h) : glass ? 0.56f + 0.18f * h : 0.97f) * op);
+        if (p > 0.f) c = ColLerp(c, ColScale(c, 0.62f), p * 0.70f);
+        c.a = 0.995f * op;
         return c;
     };
+    Color btnBase(0.115f, 0.165f, 0.320f, 1.f), btnHover(0.225f, 0.345f, 0.660f, 1.f);
+    Color dangerBase(0.490f, 0.090f, 0.140f, 1.f), dangerHover(0.750f, 0.160f, 0.240f, 1.f);
     int bPrev = MAX_CATS + ITEM_SLOTS, bNext = bPrev + 1, bClose = bPrev + 2;
     int bHome = bPrev + 3, bBack = bPrev + 4, bHandheld = bPrev + 5;
     bool handheldOn = uiAnchorMode >= 3;
-    SetUiImageColor(prevBg, btnColor(bPrev, kColBtn, kColBtnHover), force);
-    SetUiImageColor(nextBg, btnColor(bNext, kColBtn, kColBtnHover), force);
-    SetUiImageColor(closeBg, btnColor(bClose, kColDanger, kColDangerHover), force);
-    SetUiImageColor(homeBg, btnColor(bHome, kColBtn, kColBtnHover), force);
-    SetUiImageColor(backBg, btnColor(bBack, kColBtn, kColBtnHover), force);
+    SetUiImageColor(prevBg, btnColor(bPrev, btnBase, btnHover), force);
+    SetUiImageColor(nextBg, btnColor(bNext, btnBase, btnHover), force);
+    SetUiImageColor(closeBg, btnColor(bClose, dangerBase, dangerHover), force);
+    SetUiImageColor(homeBg, btnColor(bHome, btnBase, btnHover), force);
+    SetUiImageColor(backBg, btnColor(bBack, btnBase, btnHover), force);
     {
-        Color hc = btnColor(bHandheld, handheldOn ? kColOn : kColBtn,
-                            handheldOn ? kColOnHover : kColBtnHover);
-        if (handheldOn) hc = ColLerp(hc, Color(0.10f, 0.62f, 0.34f, 1.f), 0.42f);
+        Color onBase(0.050f, 0.360f, 0.250f, 1.f), onHover(0.075f, 0.510f, 0.365f, 1.f);
+        Color hc = btnColor(bHandheld, handheldOn ? onBase : btnBase, handheldOn ? onHover : btnHover);
         SetUiImageColor(handheldBg, hc, force);
     }
-    SetUiTextColor(prevT, Color(kColText.r, kColText.g, kColText.b, op), force);
-    SetUiTextColor(nextT, Color(kColText.r, kColText.g, kColText.b, op), force);
-    SetUiTextColor(closeT, Color(1, 1, 1, op), force);
-    SetUiTextColor(homeT, Color(kColText.r, kColText.g, kColText.b, op), force);
-    SetUiTextColor(backT, Color(kColText.r, kColText.g, kColText.b, op), force);
-    SetUiTextColor(handheldT, handheldOn ? Color(0.84f, 1.f, 0.90f, op)
-                                        : Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.94f * op), force);
-    SetUiTextColor(pageT, Color(kColText.r, kColText.g, kColText.b, 0.86f * op), force);
-    SetUiTextColor(footerT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.72f * op), force);
+    SetUiTextColor(prevT, Color(kWhite.r, kWhite.g, kWhite.b, op), force);
+    SetUiTextColor(nextT, Color(kWhite.r, kWhite.g, kWhite.b, op), force);
+    SetUiTextColor(closeT, Color(1.f, 1.f, 1.f, op), force);
+    SetUiTextColor(homeT, Color(kWhite.r, kWhite.g, kWhite.b, op), force);
+    SetUiTextColor(backT, Color(kWhite.r, kWhite.g, kWhite.b, op), force);
+    SetUiTextColor(handheldT, handheldOn ? Color(0.92f, 1.f, 0.95f, op)
+                                         : Color(0.86f, 0.92f, 1.f, 0.98f * op), force);
+    SetUiTextColor(pageT, Color(0.95f, 0.98f, 1.f, 0.98f * op), force);
+    SetUiTextColor(footerT, Color(0.76f, 0.85f, 1.0f, 0.92f * op), force);
 
-    // ---- dropdown popup overlay
+    // ---- dropdown popup overlay ---------------------------------------------
     if (ddOpenSlot >= 0) {
         const Mod* dm = DropdownMod();
         if (dm) {
             int ddN = (int) dm->values.size();
             int sel = dm->cycleIndex;
-            float panelA = glass ? 0.88f : 0.975f;
-            Color pcol = galaxy ? Color(0.016f + acc.r * 0.022f, 0.020f + acc.g * 0.018f, 0.052f + acc.b * 0.034f, panelA * op)
-                        : minimal ? Color(0.026f, 0.030f, 0.042f, panelA * op)
-                        : Color(0.028f + acc.r * 0.026f, 0.036f + acc.g * 0.026f, 0.070f + acc.b * 0.036f, panelA * op);
+            Color pcol = terminal ? Color(0.018f, 0.055f, 0.038f, 0.995f * op)
+                        : minimal ? Color(0.040f, 0.046f, 0.064f, 0.995f * op)
+                        : Color(0.050f + acc.r * 0.020f, 0.072f + acc.g * 0.020f,
+                                0.140f + acc.b * 0.028f, 0.995f * op);
             SetUiImageColor(ddPanelBg, pcol, force);
-            Color tbg = ColLerp(ColScale(acc, 0.34f), Color(0.045f, 0.060f, 0.15f, 1.f), 0.35f);
-            tbg.a = 0.90f * op;
+            Color tbg = ColLerp(ColScale(accMix, 0.76f), accMix, 0.54f);
+            tbg.a = 0.995f * op;
             SetUiImageColor(ddTitleBg, tbg, force);
-            Color ttc = ColLerp(acc2, Color(1.f, 1.f, 1.f, 1.f), 0.35f);
-            SetUiTextColor(ddTitleT, Color(ttc.r, ttc.g, ttc.b, op), force);
-            SetUiTextColor(ddHintT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.86f * op), force);
+            Color ttc = ColLuma(tbg) > 0.50f ? kDarkInk : Color(1.f, 1.f, 1.f, 1.f);
+            ttc.a = op;
+            SetUiTextColor(ddTitleT, ttc, force);
+            SetUiTextColor(ddHintT, Color(0.80f, 0.88f, 1.f, 0.92f * op), force);
             for (int j = 0; j < DD_SLOTS; j++) {
                 int abs = ddScroll + j;
                 bool vis = abs < ddN;
                 bool selected = vis && abs == sel;
                 bool hovered = vis && ddHoverOpt == abs;
-                Color base = selected ? (galaxy ? Color(0.028f, 0.225f, 0.235f, 1.f) : ColLerp(kColCycle, kColOn, 0.55f))
-                                      : (galaxy ? Color(0.040f, 0.056f, 0.155f, 1.f) : kColBtn);
-                Color hov = galaxy ? Color(0.115f, 0.165f, 0.400f, 1.f) : ColLerp(kColBtnHover, acc, 0.18f);
-                Color c = hovered ? ColLerp(base, hov, 0.88f) : base;
-                c.a = (galaxy ? (selected ? 0.88f : 0.74f) : (selected ? 0.98f : 0.94f)) * op;
+                Color base = selected ? Color(0.050f, 0.340f, 0.265f, 1.f)
+                                      : Color(0.115f, 0.170f, 0.325f, 1.f);
+                Color hov = ColLerp(Color(0.220f, 0.345f, 0.650f, 1.f), acc, 0.16f);
+                Color c = hovered ? ColLerp(base, hov, 0.86f) : base;
+                c.a = 0.995f * op;
                 SetUiImageColor(ddOptBg[j], c, force);
-                Color ac = selected ? Color(0.34f, 1.0f, 0.76f, 1.f) : ColLerp(acc, acc2, 0.35f + 0.25f * p1);
-                float acA = selected ? 0.95f : (hovered ? 0.88f : 0.34f);
+                Color ac = selected ? Color(0.36f, 1.0f, 0.76f, 1.f) : ColLerp(acc, acc2, 0.35f + 0.20f * p1);
+                float acA = selected ? 1.f : (hovered ? 0.95f : 0.50f);
                 SetUiImageColor(ddOptAccent[j], Color(ac.r, ac.g, ac.b, acA * op), force);
-                Color tc = selected ? Color(0.88f, 1.f, 0.93f, op)
-                                    : Color(kColText.r, kColText.g, kColText.b, (hovered ? 1.f : 0.90f) * op);
+                Color tc = selected ? Color(0.93f, 1.f, 0.96f, op)
+                                    : Color(0.97f, 0.985f, 1.f, op);
                 SetUiTextColor(ddOptT[j], tc, force);
             }
             if (ddN > DD_SLOTS) {
-                SetUiImageColor(ddScrollTrack, Color(1.f, 1.f, 1.f, 0.10f * op), force);
-                Color stc = ColLerp(acc, acc2, 0.30f + 0.30f * p1);
-                SetUiImageColor(ddScrollThumb, Color(stc.r, stc.g, stc.b, 0.88f * op), force);
+                SetUiImageColor(ddScrollTrack, Color(1.f, 1.f, 1.f, 0.14f * op), force);
+                Color stc = ColLerp(acc, acc2, 0.30f + 0.25f * p1);
+                SetUiImageColor(ddScrollThumb, Color(stc.r, stc.g, stc.b, 0.95f * op), force);
             }
         }
     }
@@ -2850,7 +2812,7 @@ void Menu::ApplyUiStyle(int idx) {
     if (topBar.rt) {
         float topH = st == 5 ? 8.f : (st == 4 ? 2.f : (st == 7 ? 3.f : (st == 8 ? 5.f : (st == 9 ? 2.f :
                      (st == 10 ? 6.f : (st == 0 ? 3.f : 4.f))))));
-        PositionUiImage(topBar, 138.f, 331.f, 856.f, topH);
+        PositionUiImage(topBar, 138.f, 327.f, 844.f, topH);
     }
     if (sidebarBg.rt) {
         PositionUiImage(sidebarBg, kSidebarCx, 0.f, kSidebarW, PANEL_H - 28.f);
@@ -2858,7 +2820,7 @@ void Menu::ApplyUiStyle(int idx) {
     if (sidebarAccent.rt) {
         float sw = st == 5 ? 8.f : (st == 4 ? 2.f : (st == 3 ? 3.f : (st == 8 ? 5.f : (st == 9 ? 2.f :
                    (st == 10 ? 6.f : 4.f)))));
-        PositionUiImage(sidebarAccent, -578.f + sw * 0.5f, 0.f, sw, 720.f);
+        PositionUiImage(sidebarAccent, -578.f + sw * 0.5f, 0.f, sw, 724.f);
     }
     RefreshAsciiVisibility();
     if (uiRootTr && IsAlive(uiRootTr)) ApplyUiScale();
@@ -3327,38 +3289,40 @@ void Menu::ResetAnimatedPositions() {
     // AnimateUI/RefreshKeyboard writes stay in sync with what is actually applied.
     auto scale1 = [](auto& e) { ScaleUiOne(e); };
 
-    // ---- header / brand / chip / close / sidebar chrome
+    // ---- header / brand / chips / close / sidebar chrome (v4.9 layout grid)
     scale1(glowBg); scale1(topBar); scale1(sidebarAccent); scale1(sidebarBg);
-    PositionUiImage(brandBg, -262.f, 362.f, 46.f, 46.f);
-    PositionUiText(brandT, -262.f, 362.f, 44.f, 40.f);
-    PositionUiText(headerT, -102.f, 372.f, 260.f, 28.f);
-    PositionUiText(headerSubT, -98.f, 346.f, 268.f, 20.f);
-    PositionUiImage(activeBg, 412.f, 362.f, 116.f, 30.f);
-    PositionUiText(activeT, 412.f, 362.f, 108.f, 26.f);
-    PositionUiImage(handheldBg, 105.f, 362.f, 94.f, 34.f);
-    PositionUiText(handheldT, 105.f, 362.f, 86.f, 30.f);
-    PositionUiImage(searchBg, 251.f, 362.f, 186.f, 32.f);
-    PositionUiText(searchT, 251.f, 362.f, 174.f, 26.f);
-    PositionUiImage(closeBg, 530.f, 362.f, 76.f, 34.f);
-    PositionUiText(closeT, 530.f, 362.f, 72.f, 32.f);
-    PositionUiImage(sideRule, -438.f, 338.f, 240.f, 2.f);
-    PositionUiText(catTitleT, -452.f, 356.f, 200.f, 22.f);
+    PositionUiImage(brandBg, -252.f, 357.f, 54.f, 54.f);
+    PositionUiText(brandT, -252.f, 357.f, 50.f, 46.f);
+    PositionUiText(headerT, -98.f, 371.f, 236.f, 32.f);
+    PositionUiText(headerSubT, -98.f, 341.f, 236.f, 22.f);
+    PositionUiImage(activeBg, 402.f, 357.f, 136.f, 40.f);
+    PositionUiText(activeT, 402.f, 357.f, 128.f, 34.f);
+    PositionUiImage(handheldBg, 90.f, 357.f, 112.f, 40.f);
+    PositionUiText(handheldT, 90.f, 357.f, 104.f, 34.f);
+    PositionUiImage(searchBg, 242.f, 357.f, 172.f, 40.f);
+    PositionUiText(searchT, 242.f, 357.f, 160.f, 34.f);
+    PositionUiImage(closeBg, 526.f, 357.f, 64.f, 40.f);
+    PositionUiText(closeT, 526.f, 357.f, 58.f, 34.f);
+    PositionUiImage(sideRule, -438.f, 340.f, 240.f, 2.f);
+    PositionUiText(catTitleT, -452.f, 359.f, 210.f, 24.f);
     Rect sir = SideInfoRect();
     PositionUiImage(sideInfoBg, sir.cx(), sir.cy(), sir.w(), sir.h());
-    PositionUiText(sideInfoT, -438.f, -328.5f, 226.f, 86.f);
+    PositionUiText(sideInfoT, -438.f, -330.f, 224.f, 88.f);
     scale1(brandBg); scale1(activeBg); scale1(handheldBg); scale1(closeBg);
     scale1(searchBg); scale1(searchT);
     scale1(brandT); scale1(activeT); scale1(handheldT); scale1(closeT);
+    scale1(headerT); scale1(headerSubT); scale1(catTitleT); scale1(sideRule);
+    scale1(sideInfoBg); scale1(sideInfoT);
 
     // ---- category rail
     for (int i = 0; i < nCats; i++) {
         Rect r = CatRect(i);
-        PositionUiImage(catGlow[i], r.cx(), r.cy(), r.w() + 8.f, catH + 8.f);
+        PositionUiImage(catGlow[i], r.cx(), r.cy(), r.w() + 8.f, catH + 4.f);
         PositionUiImage(catBg[i], r.cx(), r.cy(), r.w(), catH);
         PositionUiImage(catAccent[i], r.x0 + 8.f + catAW * 0.5f, r.cy(), catAW, catH - 14.f);
-        PositionUiImage(catDot[i], r.x1 - 15.f, r.cy(), 7.f, 7.f);
-        PositionUiText(catNumT[i], r.x0 + 22.f, r.cy(), 26.f, 26.f);
-        PositionUiText(catT[i], r.cx() + 12.f, r.cy(), r.w() - 72.f, 28.f);
+        PositionUiImage(catDot[i], r.x1 - 15.f, r.cy(), 8.f, 8.f);
+        PositionUiText(catNumT[i], r.x0 + 30.f, r.cy(), 28.f, 28.f);
+        PositionUiText(catT[i], r.cx() + 11.f, r.cy(), 178.f, 34.f);
         scale1(catGlow[i]); scale1(catBg[i]); scale1(catAccent[i]);
         scale1(catDot[i]); scale1(catNumT[i]); scale1(catT[i]);
     }
@@ -3383,13 +3347,13 @@ void Menu::ResetAnimatedPositions() {
     // ---- mod rows + sliders
     for (int i = 0; i < ITEM_SLOTS; i++) {
         Rect r = ItemRect(i);
-        float valX = r.x1 - 14.f - kValPillW * 0.5f;
-        PositionUiImage(itemGlow[i], r.cx(), r.cy(), r.w() + 8.f, itemH + 8.f);
+        float valX = RowValCx(r);
+        PositionUiImage(itemGlow[i], r.cx(), r.cy(), r.w() + 8.f, itemH + 4.f);
         PositionUiImage(itemBg[i], r.cx(), r.cy(), r.w(), itemH);
-        PositionUiImage(itemAccent[i], r.x0 + 12.f + itemAW * 0.5f, r.cy(), itemAW, itemH - 16.f);
-        PositionUiText(itemT[i], r.cx() - 50.f, r.cy(), 668.f, itemH - 8.f);
-        PositionUiImage(itemValBg[i], valX, r.cy(), kValPillW, 26.f);
-        PositionUiText(itemValT[i], valX, r.cy(), kValPillW - 10.f, 24.f);
+        PositionUiImage(itemAccent[i], r.x0 + 12.f + itemAW * 0.5f, r.cy(), itemAW, itemH - 18.f);
+        PositionUiText(itemT[i], kRowLabelCx, r.cy() + 2.f, kRowLabelW, itemH - 12.f);
+        PositionUiImage(itemValBg[i], valX, r.cy(), kValPillW, kValPillH);
+        PositionUiText(itemValT[i], valX, r.cy(), kValPillW - 14.f, 28.f);
         scale1(itemGlow[i]); scale1(itemBg[i]); scale1(itemAccent[i]);
         scale1(itemT[i]); scale1(itemValBg[i]); scale1(itemValT[i]);
         scale1(itemTrack[i]); scale1(itemFill[i]); scale1(itemThumb[i]);
@@ -3406,14 +3370,15 @@ void Menu::ResetAnimatedPositions() {
     // ---- description card + footer
     Rect dr = DescRect();
     PositionUiImage(descBg, dr.cx(), dr.cy(), dr.w(), dr.h());
-    PositionUiImage(descAccent, dr.x0 + 12.f, dr.cy(), 4.f, dr.h() - 24.f);
-    PositionUiText(descTitleT, 134.f, -250.f, 760.f, 22.f);
-    PositionUiText(descT, 134.f, -296.f, 760.f, 64.f);
-    PositionUiText(footerT, 138.f, -366.f, 856.f, 22.f);
+    PositionUiImage(descAccent, dr.x0 + 18.f, dr.cy(), 5.f, dr.h() - 28.f);
+    PositionUiText(descTitleT, 145.f, -260.f, 790.f, 26.f);
+    PositionUiText(descT, 145.f, -306.f, 790.f, 64.f);
+    PositionUiText(footerT, 138.f, -367.f, 844.f, 22.f);
+    scale1(descBg); scale1(descAccent); scale1(descTitleT); scale1(descT); scale1(footerT);
 
     // ---- page nav + scrollbar
-    PositionUiText(pageT, 138.f, -196.f, 380.f, 36.f);
-    Rect pr = PrevRect(), nx = NextRect(), cr = CloseRect();
+    PositionUiText(pageT, 138.f, -211.f, 380.f, 38.f);
+    Rect pr = PrevRect(), nx = NextRect();
     PositionUiImage(prevBg, pr.cx(), pr.cy(), pr.w(), pr.h());
     PositionUiImage(nextBg, nx.cx(), nx.cy(), nx.w(), nx.h());
     PositionUiText(prevT, pr.cx(), pr.cy(), pr.w() - 8.f, 38.f);
@@ -3422,18 +3387,20 @@ void Menu::ResetAnimatedPositions() {
     Rect hr = HomeRect(), br = BackRect();
     PositionUiImage(homeBg, hr.cx(), hr.cy(), hr.w(), hr.h());
     PositionUiImage(backBg, br.cx(), br.cy(), br.w(), br.h());
-    PositionUiText(homeT, hr.cx(), hr.cy(), hr.w() - 8.f, 32.f);
-    PositionUiText(backT, br.cx(), br.cy(), br.w() - 8.f, 32.f);
+    PositionUiText(homeT, hr.cx(), hr.cy(), hr.w() - 8.f, 34.f);
+    PositionUiText(backT, br.cx(), br.cy(), br.w() - 8.f, 34.f);
     scale1(homeBg); scale1(backBg); scale1(homeT); scale1(backT);
-    PositionUiImage(pageTrackBg, 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 6.f, kScrollTopY - kScrollBotY);
+    scale1(pageT);
+    PositionUiImage(pageTrackBg, 574.f, (kScrollTopY + kScrollBotY) * 0.5f, 8.f, kScrollTopY - kScrollBotY);
     {
         float trackH = kScrollTopY - kScrollBotY;
         float frac = pages > 1 ? (float) page / (float) (pages - 1) : 0.f;
         float vis = std::max(1.f, (float) ITEM_SLOTS / (float) std::max(1, nMods));
         float th = std::max(28.f, trackH * std::min(1.f, vis));
         float cy = kScrollTopY - th * 0.5f - frac * (trackH - th);
-        PositionUiImage(pageThumbBg, 574.f, cy, 12.f, th);
+        PositionUiImage(pageThumbBg, 574.f, cy, 14.f, th);
     }
+    scale1(pageTrackBg);
     scale1(pageThumbBg);
 
     // ---- dropdown popup overlay (built last, drawn above the rows)
@@ -3622,12 +3589,12 @@ void Menu::AnimateUI(float rd) {
             float st = easeOut((uiOpenT - i * 0.022f) / catDen);
             float ox = -(1.f - st) * 16.f;
             float sc = 1.f + (i == catIndex ? 0.045f * uiCatPulse : 0.f);
-            PositionUiImage(catGlow[i], r.cx() + ox, r.cy(), r.w() + 8.f, catH + 8.f);
+            PositionUiImage(catGlow[i], r.cx() + ox, r.cy(), r.w() + 8.f, catH + 4.f);
             PositionUiImage(catBg[i], r.cx() + ox, r.cy(), r.w(), catH);
             PositionUiImage(catAccent[i], r.x0 + 8.f + catAW * 0.5f + ox, r.cy(), catAW, catH - 14.f);
-            PositionUiImage(catDot[i], r.x1 - 15.f + ox, r.cy(), 7.f, 7.f);
-            PositionUiText(catNumT[i], r.x0 + 22.f + ox, r.cy(), 26.f, 26.f);
-            PositionUiText(catT[i], r.cx() + 12.f + ox, r.cy(), r.w() - 72.f, 28.f);
+            PositionUiImage(catDot[i], r.x1 - 15.f + ox, r.cy(), 8.f, 8.f);
+            PositionUiText(catNumT[i], r.x0 + 30.f + ox, r.cy(), 28.f, 28.f);
+            PositionUiText(catT[i], r.cx() + 11.f + ox, r.cy(), 178.f, 34.f);
             ScaleUiImage(catGlow[i], sc, sc);
             ScaleUiImage(catBg[i], sc, sc);
             ScaleUiImage(catAccent[i], sc, sc);
@@ -3679,13 +3646,13 @@ void Menu::AnimateUI(float rd) {
                             (active ? 1.5f + 1.5f * (0.5f + 0.5f * std::sin(uiAccentPhase * 3.f)) : 0.f);
             float x = r.cx() + slide;
             float y = r.cy() - oy;
-            float valX = r.x1 - 14.f - kValPillW * 0.5f + slide;
-            PositionUiImage(itemGlow[i], x, y, r.w() + 8.f, itemH + 8.f);
+            float valX = RowValCx(r) + slide;
+            PositionUiImage(itemGlow[i], x, y, r.w() + 8.f, itemH + 4.f);
             PositionUiImage(itemBg[i], x, y, r.w(), itemH);
-            PositionUiImage(itemAccent[i], r.x0 + 12.f + accentW * 0.5f + slide, y, accentW, itemH - 16.f);
-            PositionUiText(itemT[i], x - 50.f, y, 668.f, itemH - 8.f);
-            PositionUiImage(itemValBg[i], valX, y, kValPillW, 26.f);
-            PositionUiText(itemValT[i], valX, y, kValPillW - 10.f, 24.f);
+            PositionUiImage(itemAccent[i], r.x0 + 12.f + accentW * 0.5f + slide, y, accentW, itemH - 18.f);
+            PositionUiText(itemT[i], kRowLabelCx + slide, y + 2.f, kRowLabelW, itemH - 12.f);
+            PositionUiImage(itemValBg[i], valX, y, kValPillW, kValPillH);
+            PositionUiText(itemValT[i], valX, y, kValPillW - 14.f, 28.f);
             ScaleUiImage(itemGlow[i], sc, sc);
             ScaleUiImage(itemBg[i], sc, sc);
             ScaleUiImage(itemAccent[i], sc, sc);
@@ -3710,8 +3677,8 @@ void Menu::AnimateUI(float rd) {
             Rect br[6] = {PrevRect(), NextRect(), CloseRect(), HomeRect(), BackRect(), HandheldRect()};
             UiImage* bi[6] = {&prevBg, &nextBg, &closeBg, &homeBg, &backBg, &handheldBg};
             UiText* bt[6] = {&prevT, &nextT, &closeT, &homeT, &backT, &handheldT};
-            float bh[6] = {38.f, 38.f, 32.f, 32.f, 32.f, 30.f};
-            float bpad[6] = {8.f, 8.f, 4.f, 6.f, 6.f, 8.f};
+            float bh[6] = {38.f, 38.f, 34.f, 34.f, 34.f, 34.f};
+            float bpad[6] = {8.f, 8.f, 6.f, 8.f, 8.f, 8.f};
             float bounce = uiPageBounce > 0.f ? std::sin(uiPageBounce * 3.14159265f) * 9.f : 0.f;
             for (int b = 0; b < 6; b++) {
                 int ai = bBase + b;
@@ -3768,13 +3735,13 @@ void Menu::BuildKeyboardUI() {
 
     BuildUiImage(kbPanel, "IIUniKbPanel", 136.f, -41.f, 860.f, 654.f);
     BuildUiImage(kbPreviewBg, "IIUniKbPreviewBg", 136.f, 236.f, 832.f, 58.f);
-    BuildUiText(kbPreviewT, "IIUniKbPreviewT", 136.f, 236.f, 800.f, 46.f, 19, 3, false);
+    BuildUiText(kbPreviewT, "IIUniKbPreviewT", 136.f, 236.f, 800.f, 46.f, 20, 3, true);
     if (kbPreviewT.text) {
         if (Text_set_resizeTextForBestFit.valid()) CallI<void>(Text_set_resizeTextForBestFit, kbPreviewT.text, true);
-        if (Text_set_resizeTextMinSize.valid()) CallI<void>(Text_set_resizeTextMinSize, kbPreviewT.text, 11);
-        if (Text_set_resizeTextMaxSize.valid()) CallI<void>(Text_set_resizeTextMaxSize, kbPreviewT.text, 19);
+        if (Text_set_resizeTextMinSize.valid()) CallI<void>(Text_set_resizeTextMinSize, kbPreviewT.text, 12);
+        if (Text_set_resizeTextMaxSize.valid()) CallI<void>(Text_set_resizeTextMaxSize, kbPreviewT.text, 20);
     }
-    BuildUiText(kbHintT, "IIUniKbHintT", 136.f, -272.f, 800.f, 28.f, 13, 4, false);
+    BuildUiText(kbHintT, "IIUniKbHintT", 136.f, -272.f, 800.f, 28.f, 14, 4, false);
 
     auto addKey = [&](float x0, float x1, float cy, const char* label, const char* out, int action, int fontSize) {
         KbKey k;
@@ -3890,10 +3857,10 @@ void Menu::SetKeyboardUiVisible(bool on) {
         kbHoverT.assign(kbKeys.size(), 0.f);
         kbPressT.assign(kbKeys.size(), 0.f);
         HideNormalContentForKeyboard();
-        SetUiImageColor(kbPanel, Color(0.030f, 0.040f, 0.075f, 0.985f), true);
-        SetUiImageColor(kbPreviewBg, Color(0.050f, 0.070f, 0.130f, 0.98f), true);
-        SetUiTextColor(kbPreviewT, Color(0.92f, 0.97f, 1.f, 1.f), true);
-        SetUiTextColor(kbHintT, Color(0.62f, 0.72f, 0.88f, 1.f), true);
+        SetUiImageColor(kbPanel, Color(0.030f, 0.042f, 0.082f, 0.995f), true);
+        SetUiImageColor(kbPreviewBg, Color(0.070f, 0.100f, 0.195f, 0.995f), true);
+        SetUiTextColor(kbPreviewT, Color(0.98f, 0.99f, 1.f, 1.f), true);
+        SetUiTextColor(kbHintT, Color(0.82f, 0.89f, 1.f, 1.f), true);
         SetGoActive(kbPanel.go, true);
         SetGoActive(kbPreviewBg.go, true);
         SetGoActive(kbPreviewT.go, true);
@@ -3937,8 +3904,8 @@ int Menu::HitTestKeyboard(float px, float py) const {
 void Menu::RefreshKeyboard(float rd) {
     if (!kbUiShown || !uiCreated || kbKeys.empty()) return;
     Color acc = Accent(1.f);
-    SetUiImageColor(kbPanel, Color(0.030f, 0.040f, 0.075f, 0.985f));
-    SetUiImageColor(kbPreviewBg, Color(0.050f, 0.070f, 0.130f, 0.98f));
+    SetUiImageColor(kbPanel, Color(0.030f, 0.042f, 0.082f, 0.995f));
+    SetUiImageColor(kbPreviewBg, Color(0.070f, 0.100f, 0.195f, 0.995f));
 
     std::string typed = searchTyping ? searchDraft : SB::TypedTtsText();
     std::string pv;

@@ -126,6 +126,63 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.9.0 "High-contrast readable menu redesign + reliable payload updates"
+------------------------------------------------------------------------------------
+  - Whole menu redesign focused on readability and easier mod picking:
+      * Floating/world-locked and handheld panels now use near-opaque dark
+        navy surfaces (0.965-0.992 alpha, 0.86 only for Galaxy when the ASCII
+        background is on), pure-white main labels and high-contrast semantic
+        value pills instead of text washing out over the animated background.
+      * Larger, bolder typography throughout: 24px bold row labels in a wide
+        600px label column, 17px bold value text in 180x32 value pills, 20px
+        description titles / 17px description body, larger header title and
+        subtitle, larger category/tab text, larger footer/page text and a
+        brighter, bolder in-panel keyboard preview.
+      * Taller 54px mod rows on a 58px stride (8 slots per page), 42px
+        category tabs on a 46px stride, and 56px-tall row hit targets so rows
+        are much easier to pick and activate. Header chips, HOME/BACK,
+        PREV/NEXT and CLOSE buttons all have larger hit rectangles.
+      * Cleaner visual hierarchy: stronger hover/focus/selected glow, bright
+        blue hover fills, semantic opaque ON/OFF/cycle value pills, automatic
+        dark/white ink on filled selections, wider accent bars, larger page
+        scrollbar track/thumb, and the Galaxy ASCII art layer moved behind the
+        main panel so it can never sit behind row text.
+      * Same 12 categories, 8-slot pages, styles/themes, sub-tabs, dropdowns,
+        search keyboard, web GUI and mod set; layout/animation updates in
+        ResetAnimatedPositions/AnimateUI/ApplyUiStyle match the new geometry.
+  - Reliable Quest payload updates for existing users:
+      * ME-Injector.apk now extracts assets/me-device.zip in Java into its
+        private app cache and verifies the bundle MD5, VERSION, LIB_MD5,
+        FRIDA_MD5, library/engine MD5s and loader files before asking for
+        root. The root shell copies the verified files into
+        /data/local/tmp/me with standard toybox cp/mv, so updates no longer
+        depend on unzip, busybox or GitHub access on the headset.
+      * The bootstrap verifies the installed me.sh manifest lines and both
+        binary hashes, requires matching .bundle.md5/.menu.version/.payload.ok
+        markers, removes stale markers before replacing files, re-verifies
+        the installed payload, writes fresh markers only after success, and
+        refuses to launch a stale build. APK asset extraction and pinned
+        GitHub download remain as secondary fallbacks.
+      * ondevice/me.sh extract_bundle/refresh_payload now validate staged
+        version, LIB_SIZE/FRIDA_SIZE and hashes, reject older bundles, drop
+        the payload sentinel before replacement, replace me.sh atomically,
+        and verify the installed files before publishing markers.
+  - Bundle/versions updated to v4.9.0:
+      * ME-Injector.apk v4.9.0 (versionCode 490), md5
+        ecc6d7d0c3c66d2ab299afae75c65bdb (40083809 bytes).
+      * ondevice/me-device.zip md5 4412ad51db11e4aaf1f228bff9a5fd11
+        (40040034 bytes), libIIUniversalMenu.so md5
+        334f39299556addc0014d590244cf40a (14146552 bytes).
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Build/static verification only for this update: library stripped and
+    APK rebuilt, shell/Python/Java/JS syntax and bootstrap-shell harness
+    checks, ELF64 arm64 export/string and APK bundle/hash checks; no headset
+    contact, injection or VR play test was performed.
+  - Preserved: authenticated dev.vrfrida untouched, two-stage stealth
+    injection, TDiB block, hidden sensorhub/45129 untouched, private/offline
+    lobbies only, existing UI styles/web GUI/mod set.
+
 ME universal v4.8.0 "Handheld touch menu ON by default + top-bar button"
 -------------------------------------------------------------------------
   - Handheld Gorilla Tag-style menu is now the default and is touch-driven:
@@ -808,7 +865,7 @@ What is in this folder
                            installed on the headset and NOT needed for
                            injection. For the standalone on-device root
                            injector use android-injector\ME-Injector.apk
-                           (v4.8.0, bundles the same payload as me-device.zip).
+                           (v4.9.0, bundles the same payload as me-device.zip).
   android-injector\        Standalone root-wrapper APK project + signed
                            ME-Injector.apk (root/su required, no PC needed).
   ondevice\                On-device arm64 stealth bundle (me-device.zip,

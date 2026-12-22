@@ -14,9 +14,9 @@ import subprocess
 import sys
 import zipfile
 
-VERSION_NAME = "4.8.0"
-VERSION_CODE = 480
-MENU_VERSION = "4.8.0"
+VERSION_NAME = "4.9.0"
+VERSION_CODE = 490
+MENU_VERSION = "4.9.0"
 BUNDLE_URL = (
     "https://raw.githubusercontent.com/beans745/ME-universal/"
     "main/ondevice/me-device.zip"
@@ -138,12 +138,29 @@ def main():
     bundle_md5 = md5_file(bundle)
     script_version = read_me_sh_var("VERSION")
     lib_md5 = read_me_sh_var("LIB_MD5")
+    frida_md5 = read_me_sh_var("FRIDA_MD5")
     if script_version != MENU_VERSION:
         die("menu version mismatch: build.py %s vs ondevice/me.sh %s" % (MENU_VERSION, script_version))
     if not lib_md5:
         die("could not read LIB_MD5 from ondevice/me.sh")
+    if not frida_md5:
+        die("could not read FRIDA_MD5 from ondevice/me.sh")
+    me_sh_path = os.path.join(REPO, "ondevice", "me.sh")
+    with open(me_sh_path, "rb") as f:
+        me_sh_bytes = f.read()
+    with zipfile.ZipFile(bundle) as z:
+        if "me.sh" not in z.namelist():
+            die("bundle is missing me.sh")
+        if z.read("me.sh") != me_sh_bytes:
+            die("bundle me.sh is stale; rebuild ondevice/me-device.zip first")
+        got_lib = hashlib.md5(z.read("libIIUniversalMenu.so")).hexdigest()
+        got_frida = hashlib.md5(z.read("frida-inject")).hexdigest()
+        if got_lib != lib_md5:
+            die("bundle libIIUniversalMenu.so md5 mismatch (%s != %s)" % (got_lib, lib_md5))
+        if got_frida != frida_md5:
+            die("bundle frida-inject md5 mismatch (%s != %s)" % (got_frida, frida_md5))
     print("payload bundle:", bundle, os.path.getsize(bundle), "bytes md5", bundle_md5)
-    print("payload library md5:", lib_md5, "menu version", script_version)
+    print("payload library md5:", lib_md5, "frida md5:", frida_md5, "menu version", script_version)
 
     sdk = find_sdk()
     bt = find_build_tools(sdk)
@@ -188,7 +205,8 @@ def main():
             "    static final String MENU_VERSION = \"%s\";\n"
             "    static final String APP_VERSION = \"%s\";\n"
             "    static final String LIB_MD5 = \"%s\";\n"
-            "}\n" % (PACKAGE, bundle_md5, BUNDLE_URL, MENU_VERSION, VERSION_NAME, lib_md5)
+            "    static final String FRIDA_MD5 = \"%s\";\n"
+            "}\n" % (PACKAGE, bundle_md5, BUNDLE_URL, MENU_VERSION, VERSION_NAME, lib_md5, frida_md5)
         )
 
     gen = os.path.join(BUILD, "gen")

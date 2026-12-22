@@ -1,16 +1,16 @@
 #!/system/bin/sh
-# ME Universal Menu v4.8.0 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.9.0 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.8.0"
+VERSION="4.9.0"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="d2566e6bc69c75a42066560b5ade2f10"
+LIB_MD5="334f39299556addc0014d590244cf40a"
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14156616
+LIB_SIZE=14146552
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -244,9 +244,9 @@ extract_bundle() {
       "$bb" unzip -oq "$ZIP" -d "$STAGE" >/dev/null 2>&1 && _unpacked=1
     fi
   fi
-  if [ "$_unpacked" = 0 ] || [ ! -f "$STAGE/me.sh" ] || [ ! -f "$STAGE/frida-inject" ] || \
-     [ ! -f "$STAGE/libIIUniversalMenu.so" ] || [ ! -f "$STAGE/me_dlopen.js.in" ] || \
-     [ ! -f "$STAGE/me_onload.js.in" ]; then
+  if [ "$_unpacked" = 0 ] || [ ! -s "$STAGE/me.sh" ] || [ ! -s "$STAGE/frida-inject" ] || \
+     [ ! -s "$STAGE/libIIUniversalMenu.so" ] || [ ! -s "$STAGE/me_dlopen.js.in" ] || \
+     [ ! -s "$STAGE/me_onload.js.in" ]; then
     rm -rf "$STAGE" 2>/dev/null || true
     return 1
   fi
@@ -258,33 +258,66 @@ extract_bundle() {
   _staged_ver="$(grep '^VERSION=' "$STAGE/me.sh" 2>/dev/null | head -n 1 | cut -d'"' -f2)"
   _staged_lib="$(grep '^LIB_MD5=' "$STAGE/me.sh" 2>/dev/null | head -n 1 | cut -d'"' -f2)"
   _staged_frida="$(grep '^FRIDA_MD5=' "$STAGE/me.sh" 2>/dev/null | head -n 1 | cut -d'"' -f2)"
+  _staged_libsize="$(grep '^LIB_SIZE=' "$STAGE/me.sh" 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '"')"
+  _staged_fridasize="$(grep '^FRIDA_SIZE=' "$STAGE/me.sh" 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '"')"
   _stage_lib_actual="$(md5sum "$STAGE/libIIUniversalMenu.so" 2>/dev/null | awk '{print $1}')"
   _stage_frida_actual="$(md5sum "$STAGE/frida-inject" 2>/dev/null | awk '{print $1}')"
-  if [ -z "$_staged_ver" ] || [ "$_staged_lib" != "$_stage_lib_actual" ] || \
-     [ "$_staged_frida" != "$_stage_frida_actual" ] || version_lt "$_staged_ver" "$VERSION"; then
+  _stage_lib_size="$(stat -c %s "$STAGE/libIIUniversalMenu.so" 2>/dev/null || true)"
+  _stage_frida_size="$(stat -c %s "$STAGE/frida-inject" 2>/dev/null || true)"
+  if [ -z "$_staged_ver" ] || [ -z "$_staged_lib" ] || [ -z "$_staged_frida" ] || \
+     [ -z "$_staged_libsize" ] || [ -z "$_staged_fridasize" ] || \
+     [ "$_staged_lib" != "$_stage_lib_actual" ] || \
+     [ "$_staged_frida" != "$_stage_frida_actual" ] || \
+     [ "$_staged_libsize" != "$_stage_lib_size" ] || \
+     [ "$_staged_fridasize" != "$_stage_frida_size" ] || version_lt "$_staged_ver" "$VERSION"; then
     rm -rf "$STAGE" 2>/dev/null || true
     return 1
   fi
 
-  # Install the new script atomically too.  Older me.sh builds never replaced
+  # Drop the verification sentinel before replacing anything, so an
+  # interrupted install can never leave a stale ".payload.ok" behind.
+  rm -f "$DIR/.payload.ok" 2>/dev/null || true
+
+  # Install the new script atomically too. Older me.sh builds never replaced
   # themselves, which is how a Quest could keep running an old 4.3.1 payload
   # forever even after the bundle and library had been updated.
   chmod 700 "$STAGE/me.sh" 2>/dev/null || true
   _new_md5="$(md5sum "$STAGE/me.sh" 2>/dev/null | awk '{print $1}')"
   _old_md5="$(md5sum "$SELF" 2>/dev/null | awk '{print $1}')"
-  if mv -f "$STAGE/me.sh" "$SELF" 2>/dev/null; then
-    chmod 700 "$SELF" 2>/dev/null || true
-    if [ -n "$_new_md5" ] && [ "$_new_md5" != "$_old_md5" ]; then
-      SCRIPT_UPDATED=1
-    fi
+  if ! mv -f "$STAGE/me.sh" "$SELF" 2>/dev/null; then
+    rm -rf "$STAGE" 2>/dev/null || true
+    return 1
+  fi
+  chmod 700 "$SELF" 2>/dev/null || true
+  if [ -n "$_new_md5" ] && [ "$_new_md5" != "$_old_md5" ]; then
+    SCRIPT_UPDATED=1
   fi
 
+  _install_ok=1
   for _f in frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt; do
-    [ -f "$STAGE/$_f" ] && mv -f "$STAGE/$_f" "$DIR/$_f" 2>/dev/null || true
+    if [ -f "$STAGE/$_f" ]; then
+      mv -f "$STAGE/$_f" "$DIR/$_f" 2>/dev/null || { _install_ok=0; break; }
+    fi
   done
   rm -rf "$STAGE" 2>/dev/null || true
+  if [ "$_install_ok" != 1 ]; then
+    rm -f "$DIR/.payload.ok" "$DIR/.menu.version" "$DIR/.bundle.md5" 2>/dev/null || true
+    return 1
+  fi
+  chmod 700 "$DIR/frida-inject" 2>/dev/null || true
+  chmod 700 "$SELF" 2>/dev/null || true
+  chmod 600 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" "$DIR/README.txt" 2>/dev/null || true
+
+  # Verify what actually landed in $DIR before publishing the sentinels.
+  _inst_lib="$(md5sum "$DIR/libIIUniversalMenu.so" 2>/dev/null | awk '{print $1}')"
+  _inst_frida="$(md5sum "$DIR/frida-inject" 2>/dev/null | awk '{print $1}')"
+  if [ "$_inst_lib" != "$_staged_lib" ] || [ "$_inst_frida" != "$_staged_frida" ]; then
+    rm -f "$DIR/.payload.ok" "$DIR/.menu.version" "$DIR/.bundle.md5" 2>/dev/null || true
+    return 1
+  fi
   printf '%s\n' "$_staged_ver" > "$DIR/.menu.version" 2>/dev/null || true
   md5sum "$ZIP" 2>/dev/null | awk '{print $1}' > "$DIR/.bundle.md5" 2>/dev/null || true
+  printf '%s' "$_staged_ver:$_staged_lib:$_staged_frida" > "$DIR/.payload.ok" 2>/dev/null || true
   return 0
 }
 
@@ -367,6 +400,11 @@ refresh_payload() {
       say "Payload refreshed."
       return 0
     fi
+  fi
+  if verify_payload_deep; then
+    harden_payload_dir
+  else
+    rm -f "$DIR/.payload.ok" 2>/dev/null || true
   fi
   warn "Payload refresh failed; existing payload was left in place if intact."
   return 1

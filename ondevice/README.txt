@@ -1,4 +1,4 @@
-ME Universal Menu v4.8.0 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.9.0 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.8.0
-                         (md5 d2566e6bc69c75a42066560b5ade2f10,
-                         14156616 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.9.0
+                         (md5 334f39299556addc0014d590244cf40a,
+                         14146552 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
@@ -30,10 +30,18 @@ Stealth:
   - The payload directory is root-only (0700).
 
 Updating the payload:
-  - `sh me.sh refresh` (or menu option `u`) downloads the latest bundle,
-    validates the staged library/Frida hashes and atomically replaces
-    me.sh itself as well as libIIUniversalMenu.so.  It rejects older
-    bundles so a stale zip cannot downgrade the injector.
+  - ME-Injector.apk now extracts assets/me-device.zip in Java, verifies the
+    bundle MD5 plus the me.sh version, library MD5, Frida MD5 and loader
+    files, then the root shell copies the verified files into this
+    directory and publishes fresh .bundle.md5/.menu.version/.payload.ok
+    markers.  Existing Quest installs therefore update without needing
+    unzip, busybox or GitHub access.
+  - `sh me.sh refresh` (or menu option `u`) still downloads the latest
+    bundle over the network, validates the staged version, sizes and
+    hashes, drops the payload sentinel before replacing files, atomically
+    replaces me.sh itself and re-verifies the installed files before
+    publishing markers.  It rejects older bundles so a stale zip cannot
+    downgrade the injector.
   - `sh me.sh status` shows the active menu version.
 
 Handheld menu toggle (injector + in-game):

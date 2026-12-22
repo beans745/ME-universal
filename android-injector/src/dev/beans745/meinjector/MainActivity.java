@@ -26,17 +26,25 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
- * ME Universal Menu v4.8.0 - on-device root wrapper.
+ * ME Universal Menu v4.9.0 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled
@@ -116,6 +124,14 @@ public class MainActivity extends Activity {
     private Writer rootWriter;
     private volatile boolean rootReady = false;
     private volatile boolean destroyed = false;
+    private volatile boolean rootPrepRunning = false;
+    private volatile String payloadPrepError = "";
+
+    private static final String[] BUNDLED_PAYLOAD_FILES = new String[]{
+            "me.sh", "frida-inject", "libIIUniversalMenu.so",
+            "me_dlopen.js.in", "me_onload.js.in", "README.txt"
+    };
+    private static final long MAX_PAYLOAD_ENTRY_BYTES = 128L * 1024L * 1024L;
     private UiState uiState = UiState.NOT_STARTED;
 
     // Last characters of output, used to detect prompts split across reads.
@@ -539,15 +555,237 @@ public class MainActivity extends Activity {
         return "'" + s.replace("'", "'\\''") + "'";
     }
 
-    private String buildBootstrapCommand() {
+    private static void deleteRecursively(File f) {
+        if (f == null || !f.exists()) {
+            return;
+        }
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) {
+                for (File k : kids) {
+                    deleteRecursively(k);
+                }
+            }
+        }
+        f.delete();
+    }
+
+    private static String hex(byte[] data) {
+        StringBuilder sb = new StringBuilder(data.length * 2);
+        for (byte b : data) {
+            sb.append(String.format("%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private static String md5Hex(File file) throws IOException {
+        MessageDigest md;
+        try {
+            md = MessageDigest.getInstance("MD5");
+        } catch (Exception e) {
+            throw new IOException("MD5 unavailable");
+        }
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                md.update(buf, 0, n);
+            }
+        }
+        return hex(md.digest());
+    }
+
+    private static String readSmallText(File file, int maxBytes) throws IOException {
+        if (!file.isFile() || file.length() > maxBytes) {
+            return null;
+        }
+        byte[] data = new byte[(int) file.length()];
+        try (InputStream in = new FileInputStream(file)) {
+            int off = 0;
+            while (off < data.length) {
+                int n = in.read(data, off, data.length - off);
+                if (n < 0) {
+                    break;
+                }
+                off += n;
+            }
+            if (off != data.length) {
+                return null;
+            }
+        }
+        return new String(data, StandardCharsets.UTF_8);
+    }
+
+    private static boolean meShHasAssignment(String script, String key, String expected) {
+        if (script == null || expected == null || expected.isEmpty()) {
+            return false;
+        }
+        String wanted = key + "=\"" + expected + "\"";
+        for (String raw : script.split("\n", -1)) {
+            if (raw.trim().equals(wanted)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean verifyPreparedDir(File dir) {
+        if (dir == null || !dir.isDirectory()) {
+            return false;
+        }
+        try {
+            String script = readSmallText(new File(dir, "me.sh"), 512 * 1024);
+            if (script == null
+                    || !meShHasAssignment(script, "VERSION", BuildConfig.MENU_VERSION)
+                    || !meShHasAssignment(script, "LIB_MD5", BuildConfig.LIB_MD5)
+                    || !meShHasAssignment(script, "FRIDA_MD5", BuildConfig.FRIDA_MD5)) {
+                return false;
+            }
+            File lib = new File(dir, "libIIUniversalMenu.so");
+            File frida = new File(dir, "frida-inject");
+            if (!lib.isFile() || !frida.isFile()) {
+                return false;
+            }
+            if (!BuildConfig.LIB_MD5.equalsIgnoreCase(md5Hex(lib))) {
+                return false;
+            }
+            if (!BuildConfig.FRIDA_MD5.equalsIgnoreCase(md5Hex(frida))) {
+                return false;
+            }
+            for (String name : new String[]{"me_dlopen.js.in", "me_onload.js.in"}) {
+                File f = new File(dir, name);
+                if (!f.isFile() || f.length() <= 0) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static void extractBundleZip(File zipFile, File outDir) throws IOException {
+        int count = 0;
+        try (ZipInputStream zin = new ZipInputStream(
+                new BufferedInputStream(new FileInputStream(zipFile)))) {
+            ZipEntry entry;
+            while ((entry = zin.getNextEntry()) != null) {
+                String name = entry.getName();
+                if (entry.isDirectory()) {
+                    zin.closeEntry();
+                    continue;
+                }
+                boolean allowed = false;
+                for (String want : BUNDLED_PAYLOAD_FILES) {
+                    if (want.equals(name)) {
+                        allowed = true;
+                        break;
+                    }
+                }
+                if (!allowed) {
+                    zin.closeEntry();
+                    continue;
+                }
+                File out = new File(outDir, name);
+                long total = 0;
+                try (OutputStream os = new FileOutputStream(out)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = zin.read(buf)) != -1) {
+                        total += n;
+                        if (total > MAX_PAYLOAD_ENTRY_BYTES) {
+                            throw new IOException("payload entry too large: " + name);
+                        }
+                        os.write(buf, 0, n);
+                    }
+                }
+                zin.closeEntry();
+                count++;
+            }
+        }
+        if (count < 5) {
+            throw new IOException("payload archive is incomplete");
+        }
+    }
+
+    private File prepareBundledPayload() {
+        File cacheBase = new File(getCacheDir(), "bundled-payload");
+        File target = new File(cacheBase, BuildConfig.BUNDLE_MD5);
+        if (verifyPreparedDir(target)) {
+            payloadPrepError = "";
+            return target;
+        }
+        if (!cacheBase.isDirectory() && !cacheBase.mkdirs()) {
+            payloadPrepError = "cannot create app cache directory";
+            return null;
+        }
+        File[] old = cacheBase.listFiles();
+        if (old != null) {
+            for (File f : old) {
+                deleteRecursively(f);
+            }
+        }
+        File tmp = new File(cacheBase, "tmp-" + System.nanoTime());
+        if (!tmp.mkdirs()) {
+            payloadPrepError = "cannot create payload staging directory";
+            return null;
+        }
+        File zipFile = new File(tmp, "me-device.zip");
+        try {
+            MessageDigest md;
+            try {
+                md = MessageDigest.getInstance("MD5");
+            } catch (Exception e) {
+                throw new IOException("MD5 unavailable");
+            }
+            try (InputStream in = new BufferedInputStream(getAssets().open("me-device.zip"));
+                 OutputStream out = new FileOutputStream(zipFile)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    md.update(buf, 0, n);
+                    out.write(buf, 0, n);
+                }
+            }
+            String gotBundle = hex(md.digest());
+            if (!BuildConfig.BUNDLE_MD5.equalsIgnoreCase(gotBundle)) {
+                payloadPrepError = "bundled asset checksum mismatch";
+                deleteRecursively(tmp);
+                return null;
+            }
+            extractBundleZip(zipFile, tmp);
+            zipFile.delete();
+            if (!verifyPreparedDir(tmp)) {
+                payloadPrepError = "extracted payload failed verification";
+                deleteRecursively(tmp);
+                return null;
+            }
+            deleteRecursively(target);
+            if (!tmp.renameTo(target)) {
+                payloadPrepError = "could not finalize extracted payload";
+                deleteRecursively(tmp);
+                return null;
+            }
+            payloadPrepError = "";
+            return target;
+        } catch (Exception e) {
+            payloadPrepError = e.getMessage() == null ? e.toString() : e.getMessage();
+            deleteRecursively(tmp);
+            return null;
+        }
+    }
+
+    private String buildBootstrapCommand(File payloadDir) {
         String apkPath = "";
         ApplicationInfo ai = getApplicationInfo();
         if (ai != null && ai.sourceDir != null) {
             apkPath = ai.sourceDir;
         }
         String apk = shellSingleQuote(apkPath);
+        String stage = shellSingleQuote(payloadDir == null ? "" : payloadDir.getAbsolutePath());
         String md5 = BuildConfig.BUNDLE_MD5;
         String libMd5 = BuildConfig.LIB_MD5;
+        String fridaMd5 = BuildConfig.FRIDA_MD5;
         String menuVersion = BuildConfig.MENU_VERSION;
         String anchorMode = handheldMenuOn ? "3" : "0";
         String url = shellSingleQuote(BuildConfig.BUNDLE_URL);
@@ -555,8 +793,10 @@ public class MainActivity extends Activity {
         return ""
                 + "APK=" + apk + "; "
                 + "D=/data/local/tmp/me; "
+                + "S=" + stage + "; "
                 + "M=" + md5 + "; "
                 + "L=" + libMd5 + "; "
+                + "F=" + fridaMd5 + "; "
                 + "V=" + menuVersion + "; "
                 + "A=" + anchorMode + "; "
                 + "U=" + url + "; "
@@ -565,71 +805,97 @@ public class MainActivity extends Activity {
                 +   "[ -n \"$BB\" ] && break; "
                 +   "[ -x \"$X\" ] && BB=\"$X\"; "
                 + "done; "
-                + "if command -v unzip >/dev/null 2>&1; then UNZ_SYS=1; else UNZ_SYS=0; fi; "
-                + "do_unzip() { if [ \"$UNZ_SYS\" = 1 ]; then unzip \"$@\"; else \"$BB\" unzip \"$@\"; fi; }; "
+                + "md5of() { if command -v md5sum >/dev/null 2>&1; then md5sum \"$1\" 2>/dev/null | cut -d' ' -f1; "
+                +   "elif [ -n \"$BB\" ] && [ -x \"$BB\" ]; then \"$BB\" md5sum \"$1\" 2>/dev/null | cut -d' ' -f1; fi; }; "
+                + "installed_ok() { "
+                +   "[ -f \"$D/me.sh\" ] && [ -f \"$D/frida-inject\" ] && [ -f \"$D/libIIUniversalMenu.so\" ] && "
+                +   "[ -s \"$D/me_dlopen.js.in\" ] && [ -s \"$D/me_onload.js.in\" ] && "
+                +   "grep -q \"^VERSION=\\\"$V\\\"\" \"$D/me.sh\" 2>/dev/null && "
+                +   "grep -q \"^LIB_MD5=\\\"$L\\\"\" \"$D/me.sh\" 2>/dev/null && "
+                +   "grep -q \"^FRIDA_MD5=\\\"$F\\\"\" \"$D/me.sh\" 2>/dev/null && "
+                +   "[ \"$(md5of \"$D/libIIUniversalMenu.so\")\" = \"$L\" ] && "
+                +   "[ \"$(md5of \"$D/frida-inject\")\" = \"$F\" ]; }; "
+                + "write_markers() { "
+                +   "printf '%s\\n' \"$M\" > \"$D/.bundle.md5\" && "
+                +   "printf '%s\\n' \"$V\" > \"$D/.menu.version\" && "
+                +   "printf '%s' \"$V:$L:$F\" > \"$D/.payload.ok\" && "
+                +   "chmod 600 \"$D/.bundle.md5\" \"$D/.menu.version\" \"$D/.payload.ok\" 2>/dev/null; }; "
+                + "install_from_dir() { "
+                +   "SRC=\"$1\"; [ -n \"$SRC\" ] && [ -d \"$SRC\" ] || return 1; "
+                +   "for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in; do [ -s \"$SRC/$f\" ] || return 1; done; "
+                +   "grep -q \"^VERSION=\\\"$V\\\"\" \"$SRC/me.sh\" 2>/dev/null || return 1; "
+                +   "grep -q \"^LIB_MD5=\\\"$L\\\"\" \"$SRC/me.sh\" 2>/dev/null || return 1; "
+                +   "grep -q \"^FRIDA_MD5=\\\"$F\\\"\" \"$SRC/me.sh\" 2>/dev/null || return 1; "
+                +   "[ \"$(md5of \"$SRC/libIIUniversalMenu.so\")\" = \"$L\" ] || return 1; "
+                +   "[ \"$(md5of \"$SRC/frida-inject\")\" = \"$F\" ] || return 1; "
+                +   "ST=\"$D/.stage.$$\"; rm -rf \"$ST\" 2>/dev/null; mkdir -p \"$ST\" 2>/dev/null || return 1; "
+                +   "for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt; do "
+                +     "if [ -f \"$SRC/$f\" ]; then "
+                +       "cp -f \"$SRC/$f\" \"$ST/$f\" 2>/dev/null || cat \"$SRC/$f\" > \"$ST/$f\" 2>/dev/null || { rm -rf \"$ST\"; return 1; }; "
+                +     "fi; "
+                +   "done; "
+                +   "grep -q \"^VERSION=\\\"$V\\\"\" \"$ST/me.sh\" 2>/dev/null || { rm -rf \"$ST\"; return 1; }; "
+                +   "grep -q \"^LIB_MD5=\\\"$L\\\"\" \"$ST/me.sh\" 2>/dev/null || { rm -rf \"$ST\"; return 1; }; "
+                +   "grep -q \"^FRIDA_MD5=\\\"$F\\\"\" \"$ST/me.sh\" 2>/dev/null || { rm -rf \"$ST\"; return 1; }; "
+                +   "[ \"$(md5of \"$ST/libIIUniversalMenu.so\")\" = \"$L\" ] || { rm -rf \"$ST\"; return 1; }; "
+                +   "[ \"$(md5of \"$ST/frida-inject\")\" = \"$F\" ] || { rm -rf \"$ST\"; return 1; }; "
+                +   "rm -f \"$D/.payload.ok\" \"$D/.menu.version\" \"$D/.bundle.md5\" 2>/dev/null; "
+                +   "for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt; do "
+                +     "if [ -f \"$ST/$f\" ]; then mv -f \"$ST/$f\" \"$D/$f\" 2>/dev/null || { rm -rf \"$ST\"; rm -f \"$D/.payload.ok\" \"$D/.menu.version\" \"$D/.bundle.md5\" 2>/dev/null; return 1; }; fi; "
+                +   "done; "
+                +   "rm -rf \"$ST\" 2>/dev/null; "
+                +   "chmod 700 \"$D/me.sh\" \"$D/frida-inject\" 2>/dev/null; "
+                +   "chmod 600 \"$D/libIIUniversalMenu.so\" \"$D/me_dlopen.js.in\" \"$D/me_onload.js.in\" \"$D/README.txt\" 2>/dev/null; "
+                +   "installed_ok || { rm -f \"$D/.payload.ok\" \"$D/.menu.version\" \"$D/.bundle.md5\" 2>/dev/null; return 1; }; "
+                +   "if [ -f \"$D/me-device.zip\" ] && [ \"$(md5of \"$D/me-device.zip\")\" != \"$M\" ]; then rm -f \"$D/me-device.zip\" 2>/dev/null; fi; "
+                +   "write_markers || return 1; "
+                +   "chmod 700 \"$D\" 2>/dev/null; chown 0:0 \"$D\" 2>/dev/null; "
+                +   "return 0; }; "
+                + "unpack_zip() { "
+                +   "Z=\"$1\"; O=\"$2\"; rm -rf \"$O\" 2>/dev/null; mkdir -p \"$O\" 2>/dev/null || return 1; "
+                +   "if command -v unzip >/dev/null 2>&1; then unzip -oq \"$Z\" -d \"$O\" >/dev/null 2>&1 && return 0; fi; "
+                +   "if [ -n \"$BB\" ] && [ -x \"$BB\" ]; then \"$BB\" unzip -oq \"$Z\" -d \"$O\" >/dev/null 2>&1 && return 0; fi; "
+                +   "return 1; }; "
                 + "echo \"[app] Root granted (uid $(id -u)).\"; "
                 + "NEED=0; "
-                + "[ \"$(cat \"$D/.bundle.md5\" 2>/dev/null)\" != \"$M\" ] && NEED=1; "
-                + "[ \"$(cat \"$D/.menu.version\" 2>/dev/null)\" != \"$V\" ] && NEED=1; "
-                + "[ ! -f \"$D/me.sh\" ] && NEED=1; "
-                + "[ ! -f \"$D/libIIUniversalMenu.so\" ] && NEED=1; "
-                + "if [ -f \"$D/me.sh\" ] && ! grep -q \"^VERSION=\\\"$V\\\"\" \"$D/me.sh\" 2>/dev/null; then NEED=1; fi; "
-                + "if [ -f \"$D/libIIUniversalMenu.so\" ] && [ \"$(md5sum \"$D/libIIUniversalMenu.so\" 2>/dev/null | cut -d' ' -f1)\" != \"$L\" ]; then NEED=1; fi; "
-                + "if [ \"$NEED\" = 1 ]; then "
+                + "[ \"$(cat \"$D/.bundle.md5\" 2>/dev/null)\" = \"$M\" ] || NEED=1; "
+                + "[ \"$(cat \"$D/.menu.version\" 2>/dev/null)\" = \"$V\" ] || NEED=1; "
+                + "[ \"$(cat \"$D/.payload.ok\" 2>/dev/null)\" = \"$V:$L:$F\" ] || NEED=1; "
+                + "installed_ok || NEED=1; "
+                + "if [ \"$NEED\" = 0 ]; then "
+                +   "echo \"[app] Payload v$V already installed and verified.\"; "
+                + "else "
                 +   "mkdir -p \"$D\" || { echo \"[app] ERROR: cannot create $D\"; exit 1; }; "
                 +   "echo \"[app] Installing bundled ME Universal payload v$V (~40 MB)...\"; "
-                +   "STAGE=\"$D/.stage.$$\"; rm -rf \"$STAGE\" 2>/dev/null; mkdir -p \"$STAGE\" || { echo \"[app] ERROR: cannot create staging directory.\"; exit 1; }; "
-                +   "rm -f \"$D/.me-device.zip\" 2>/dev/null; "
-                +   "do_unzip -p \"$APK\" assets/me-device.zip > \"$D/.me-device.zip\" 2>/dev/null; "
-                +   "if [ \"$(md5sum \"$D/.me-device.zip\" 2>/dev/null | cut -d' ' -f1)\" != \"$M\" ]; then "
-                +     "echo \"[app] Bundled asset read failed; downloading payload from GitHub...\"; "
-                +     "rm -f \"$D/.me-device.zip\" 2>/dev/null; "
-                +     "if command -v curl >/dev/null 2>&1; then "
-                +       "curl -fL --connect-timeout 15 --max-time 600 -o \"$D/.me-device.zip\" \"$U\"; "
-                +     "elif [ -n \"$BB\" ] && [ -x \"$BB\" ]; then "
-                +       "\"$BB\" wget -q -T 30 -O \"$D/.me-device.zip\" \"$U\"; "
-                +     "elif command -v wget >/dev/null 2>&1; then "
-                +       "wget -q -T 30 -O \"$D/.me-device.zip\" \"$U\"; "
-                +     "else "
-                +       "echo \"[app] ERROR: no curl, wget, or busybox available.\"; "
+                +   "if install_from_dir \"$S\"; then "
+                +     "echo \"[app] Payload v$V installed from bundled APK assets.\"; "
+                +   "else "
+                +     "echo \"[app] App-extracted payload unavailable; trying APK asset read...\"; "
+                +     "FB=\"$D/.fallback.$$\"; rm -rf \"$FB\" 2>/dev/null; mkdir -p \"$FB\" 2>/dev/null; "
+                +     "TZ=\"$FB/me-device.zip\"; got=0; "
+                +     "if command -v unzip >/dev/null 2>&1; then unzip -p \"$APK\" assets/me-device.zip > \"$TZ\" 2>/dev/null && got=1; "
+                +     "elif [ -n \"$BB\" ] && [ -x \"$BB\" ]; then \"$BB\" unzip -p \"$APK\" assets/me-device.zip > \"$TZ\" 2>/dev/null && got=1; fi; "
+                +     "if [ \"$got\" != 1 ] || [ \"$(md5of \"$TZ\")\" != \"$M\" ]; then "
+                +       "echo \"[app] Bundled asset read failed; downloading payload from GitHub...\"; "
+                +       "rm -f \"$TZ\" 2>/dev/null; "
+                +       "if command -v curl >/dev/null 2>&1; then curl -fL --connect-timeout 15 --max-time 600 -o \"$TZ\" \"$U\"; "
+                +       "elif [ -n \"$BB\" ] && [ -x \"$BB\" ]; then \"$BB\" wget -q -T 30 -O \"$TZ\" \"$U\"; "
+                +       "elif command -v wget >/dev/null 2>&1; then wget -q -T 30 -O \"$TZ\" \"$U\"; "
+                +       "else echo \"[app] ERROR: no curl, wget, or busybox available.\"; fi; "
                 +     "fi; "
-                +   "fi; "
-                +   "if [ \"$(md5sum \"$D/.me-device.zip\" 2>/dev/null | cut -d' ' -f1)\" = \"$M\" ]; then "
-                +     "if do_unzip -oq \"$D/.me-device.zip\" -d \"$STAGE\" >/dev/null 2>&1; then "
-                +       "if [ -f \"$STAGE/me.sh\" ] && grep -q \"^VERSION=\\\"$V\\\"\" \"$STAGE/me.sh\" 2>/dev/null && "
-                +          "[ \"$(md5sum \"$STAGE/libIIUniversalMenu.so\" 2>/dev/null | cut -d' ' -f1)\" = \"$L\" ]; then "
-                +         "for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt; do "
-                +           "[ -f \"$STAGE/$f\" ] && mv -f \"$STAGE/$f\" \"$D/$f\" 2>/dev/null; "
-                +         "done; "
-                +         "mv -f \"$D/.me-device.zip\" \"$D/me-device.zip\" 2>/dev/null; "
-                +         "echo \"$M\" > \"$D/.bundle.md5\"; "
-                +         "echo \"$V\" > \"$D/.menu.version\"; "
-                +         "chmod 700 \"$D/me.sh\" \"$D/frida-inject\" 2>/dev/null; "
-                +         "rm -rf \"$STAGE\" 2>/dev/null; "
-                +         "echo \"[app] Payload v$V installed to $D.\"; "
-                +       "else "
-                +         "rm -rf \"$STAGE\" 2>/dev/null; "
-                +         "echo \"[app] ERROR: bundled payload is not v$V (script/library check failed).\"; "
-                +         "rm -f \"$D/.menu.version\" 2>/dev/null; "
-                +         "exit 1; "
-                +       "fi; "
+                +     "if [ \"$(md5of \"$TZ\")\" = \"$M\" ] && unpack_zip \"$TZ\" \"$FB/unpacked\" && install_from_dir \"$FB/unpacked\"; then "
+                +       "echo \"[app] Payload v$V installed.\"; "
                 +     "else "
-                +       "rm -rf \"$STAGE\" 2>/dev/null; "
-                +       "echo \"[app] ERROR: bundle extraction failed.\"; "
-                +       "rm -f \"$D/.menu.version\" 2>/dev/null; "
+                +       "rm -rf \"$FB\" 2>/dev/null; "
+                +       "rm -f \"$D/.payload.ok\" \"$D/.menu.version\" \"$D/.bundle.md5\" 2>/dev/null; "
+                +       "echo \"[app] ERROR: payload v$V could not be installed (app cache, APK asset extraction and GitHub download all failed).\"; "
+                +       "echo \"[app] Check Quest free storage and reinstall ME-Injector.apk v$V, then press START again.\"; "
                 +       "exit 1; "
                 +     "fi; "
-                +   "else "
-                +     "rm -rf \"$STAGE\" 2>/dev/null; "
-                +     "echo \"[app] ERROR: payload download failed or checksum mismatch.\"; "
-                +     "rm -f \"$D/.menu.version\" 2>/dev/null; "
-                +     "exit 1; "
+                +     "rm -rf \"$FB\" 2>/dev/null; "
                 +   "fi; "
-                + "else "
-                +   "echo \"[app] Payload v$V already installed.\"; "
                 + "fi; "
-                + "if [ -f \"$D/me.sh\" ] && grep -q \"^VERSION=\\\"$V\\\"\" \"$D/me.sh\" 2>/dev/null && "
-                +    "[ \"$(md5sum \"$D/libIIUniversalMenu.so\" 2>/dev/null | cut -d' ' -f1)\" = \"$L\" ]; then "
+                + "if [ \"$(cat \"$D/.bundle.md5\" 2>/dev/null)\" = \"$M\" ] && [ \"$(cat \"$D/.menu.version\" 2>/dev/null)\" = \"$V\" ] && installed_ok; then "
                 +   "printf '%s\\n' \"$A\" > \"$D/.anchor_mode\" 2>/dev/null; chmod 600 \"$D/.anchor_mode\" 2>/dev/null; "
                 +   "exec sh \"$D/me.sh\"; "
                 + "else "
@@ -682,13 +948,47 @@ public class MainActivity extends Activity {
     }
 
     private void startRootSession() {
-        if (rootProc != null) {
+        if (rootProc != null || rootPrepRunning) {
             return;
         }
+        rootPrepRunning = true;
         setUiState(UiState.WAITING_ROOT);
+        appendTerminal("\n[app] Preparing bundled payload v" + BuildConfig.MENU_VERSION + " ...\n");
+        Thread prep = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final File dir = prepareBundledPayload();
+                final String err = payloadPrepError;
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        rootPrepRunning = false;
+                        if (destroyed) {
+                            return;
+                        }
+                        if (dir == null) {
+                            rootReady = false;
+                            appendTerminal("[app] ERROR: could not prepare bundled payload v"
+                                    + BuildConfig.MENU_VERSION + " (" + err + ").\n");
+                            appendTerminal("[app] Reinstall ME-Injector.apk and make sure the Quest has free storage, then press START again.\n");
+                            setUiState(UiState.ENDED);
+                            return;
+                        }
+                        launchRootSession(dir);
+                    }
+                });
+            }
+        }, "me-payload-prep");
+        prep.setDaemon(true);
+        prep.start();
+    }
+
+    private void launchRootSession(File payloadDir) {
+        setUiState(UiState.WAITING_ROOT);
+        appendTerminal("[app] Bundled payload v" + BuildConfig.MENU_VERSION + " verified in app cache.\n");
         appendTerminal("\n[app] Requesting root (su). Approve the superuser prompt on your headset if shown...\n");
 
-        String command = buildBootstrapCommand();
+        String command = buildBootstrapCommand(payloadDir);
         Process process = null;
         IOException lastError = null;
         for (String su : SU_CANDIDATES) {
