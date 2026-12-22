@@ -1,0 +1,1511 @@
+// Pavlov Shack OpenXR in-VR overlay backend for the II Universal Menu port.
+//
+// The overlay mirrors the game's own OpenXR action set and action spaces (it
+// does not attach a second action set, which OpenXR forbids after session
+// start) and appends a single world-locked quad composition layer in xrEndFrame.
+// Rendering supports both OpenGL ES (the RHI Pavlov's Unreal build links) and
+// Vulkan, selected automatically from the graphics binding passed to
+// xrCreateSession.
+//
+// The OpenXR entry points are substituted by the Frida spawn script through
+// pv_xr_wrapper(); no game or system library is patched on disk.
+
+#define XR_USE_GRAPHICS_API_VULKAN
+#define XR_USE_GRAPHICS_API_OPENGL_ES
+#define XR_USE_PLATFORM_ANDROID
+#define XR_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <jni.h>
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#include "imgui.h"
+#include "imgui_impl_vulkan.h"
+#include "imgui_impl_opengl3.h"
+#include "menu_ui.hpp"
+#include "ue_sdk.hpp"
+
+#include <android/log.h>
+#include <algorithm>
+#include <atomic>
+#include <cfloat>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#define PV_LOG_TAG "IIPavlovMenu"
+#define PV_LOG(...) __android_log_print(ANDROID_LOG_INFO, PV_LOG_TAG, __VA_ARGS__)
+#define PV_ERR(...) __android_log_print(ANDROID_LOG_ERROR, PV_LOG_TAG, __VA_ARGS__)
+#define PV_API extern "C" __attribute__((visibility("default")))
+
+namespace {
+
+std::recursive_mutex g_queueMutex, g_stateMutex;
+std::atomic<bool> g_enabled{true};
+std::atomic<bool> g_visible{false};   // menu starts closed; press right A to open
+std::atomic<unsigned> g_rendered{0}, g_queueSubmits{0}, g_layersInjected{0};
+std::string g_error = "Waiting for OpenXR session";
+
+XrInstance g_instance = XR_NULL_HANDLE;
+XrSession g_session = XR_NULL_HANDLE;
+XrSpace g_localSpace = XR_NULL_HANDLE, g_viewSpace = XR_NULL_HANDLE;
+XrSpace g_leftGripSpace = XR_NULL_HANDLE, g_leftAimSpace = XR_NULL_HANDLE;
+XrSpace g_rightGripSpace = XR_NULL_HANDLE, g_rightAimSpace = XR_NULL_HANDLE;
+XrSpace g_ownLeftGripSpace = XR_NULL_HANDLE, g_ownLeftAimSpace = XR_NULL_HANDLE;
+XrSpace g_ownRightGripSpace = XR_NULL_HANDLE, g_ownRightAimSpace = XR_NULL_HANDLE;
+XrSwapchain g_swapchain = XR_NULL_HANDLE;
+XrPath g_leftPath = 0, g_rightPath = 0;
+
+struct Binding {
+    XrAction action = XR_NULL_HANDLE;
+    XrPath hand = 0;
+};
+Binding g_leftGrip, g_leftAim, g_rightGrip, g_rightAim;
+Binding g_leftTrigger, g_rightTrigger, g_leftGripValue, g_rightGripValue;
+Binding g_leftX, g_leftY, g_rightA, g_rightB, g_leftMenu, g_rightMenu;
+Binding g_leftStick, g_rightStick;
+
+// Private action set created by the overlay inside xrGetInstanceProcAddr.
+// Mirroring the game's action set is kept as a fallback, but the game may
+// share one action between both hands or hide its action spaces, so the menu
+// owns a small action set for look/aim and controller buttons.
+XrAction g_ownLeftGripPose = XR_NULL_HANDLE, g_ownLeftAimPose = XR_NULL_HANDLE;
+XrAction g_ownRightGripPose = XR_NULL_HANDLE, g_ownRightAimPose = XR_NULL_HANDLE;
+Binding g_ownLeftTrigger, g_ownRightTrigger, g_ownLeftSqueeze, g_ownRightSqueeze;
+Binding g_ownLeftStick, g_ownRightStick;
+Binding g_ownLeftX, g_ownLeftY, g_ownRightA, g_ownRightB, g_ownLeftMenu, g_ownRightMenu;
+XrActionSet g_ownSet = XR_NULL_HANDLE;
+bool g_ownAttached = false;
+bool g_ownSuggestLogged = false;
+
+bool g_focused = false, g_backend = false, g_failed = false;
+bool g_poseValid = false, g_pointerHit = false, g_clickArmed = false;
+
+struct InputSample {
+    float lx = 0, ly = 0, rx = 0, ry = 0;
+    float lt = 0, rt = 0, lg = 0, rg = 0;
+    unsigned buttons = 0;
+} g_input;
+bool g_aOwned = false;  // A press was consumed by the menu; keep suppressing until release
+
+std::unordered_map<XrAction, std::vector<XrPath>> g_actionPaths;
+
+enum class GraphicsMode { None, Vulkan, OpenGLES };
+GraphicsMode g_graphicsMode = GraphicsMode::None;
+
+EGLDisplay g_eglDisplay = EGL_NO_DISPLAY;
+EGLContext g_eglContext = EGL_NO_CONTEXT;
+struct GLFrame { GLuint texture = 0, framebuffer = 0; };
+std::vector<GLFrame> g_glFrames;
+
+VkInstance g_vkInstance = VK_NULL_HANDLE;
+VkPhysicalDevice g_vkPhysical = VK_NULL_HANDLE;
+VkDevice g_vkDevice = VK_NULL_HANDLE;
+VkQueue g_vkQueue = VK_NULL_HANDLE;
+uint32_t g_vkQueueFamily = 0, g_vkQueueIndex = 0;
+VkRenderPass g_vkRenderPass = VK_NULL_HANDLE;
+VkCommandPool g_vkCommandPool = VK_NULL_HANDLE;
+struct VkFrame {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    bool submitted = false;
+};
+std::vector<VkFrame> g_vkFrames;
+
+ImGuiContext* g_imgui = nullptr;
+constexpr uint32_t kCanvasW = 1600, kCanvasH = 960;
+constexpr float kQuadAspect = float(kCanvasH) / float(kCanvasW);
+uint32_t g_maxLayers = 16;
+XrTime g_lastTime = 0, g_lastRenderedTime = 0;
+XrPosef g_panelPose{{0, 0, 0, 1}, {0, 0, 0}};
+float g_panelWidth = 1.10f, g_renderMs = 0;
+float g_scrollAccum = 0;
+unsigned g_inputClicks = 0, g_toggleCount = 0, g_frames = 0;
+std::chrono::steady_clock::time_point g_lastInputPoll{};
+
+#define PV_XR_FUNCTIONS(X) \
+    X(GetSystemProperties) X(CreateSession) X(DestroySession) X(DestroyInstance) X(EndFrame) X(PollEvent) \
+    X(SuggestInteractionProfileBindings) X(CreateAction) X(CreateActionSet) X(DestroyActionSet) \
+    X(AttachSessionActionSets) X(SyncActions) \
+    X(CreateReferenceSpace) X(CreateActionSpace) X(DestroySpace) X(LocateSpace) X(StringToPath) X(PathToString) \
+    X(EnumerateSwapchainFormats) X(CreateSwapchain) X(DestroySwapchain) X(EnumerateSwapchainImages) \
+    X(AcquireSwapchainImage) X(WaitSwapchainImage) X(ReleaseSwapchainImage) \
+    X(GetActionStateFloat) X(GetActionStateBoolean) X(GetActionStatePose) X(GetActionStateVector2f)
+
+#define PV_DECLARE_XR(n) PFN_xr##n xr##n = nullptr;
+PV_XR_FUNCTIONS(PV_DECLARE_XR)
+#undef PV_DECLARE_XR
+
+PFN_vkQueueSubmit g_realQueueSubmit = nullptr;
+PFN_vkQueueSubmit2 g_realQueueSubmit2 = nullptr;
+PFN_vkQueueWaitIdle g_realQueueWaitIdle = nullptr;
+PFN_vkQueueBindSparse g_realQueueBindSparse = nullptr;
+PFN_vkQueuePresentKHR g_realQueuePresent = nullptr;
+
+bool xr_ok(XrResult r, const char* op) {
+    if (XR_SUCCEEDED(r)) return true;
+    g_error = std::string(op) + ": " + std::to_string(r);
+    PV_ERR("%s", g_error.c_str());
+    return false;
+}
+
+XrPosef identity_pose() { return {{0, 0, 0, 1}, {0, 0, 0}}; }
+
+XrVector3f v_add(XrVector3f a, XrVector3f b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+XrVector3f v_sub(XrVector3f a, XrVector3f b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+XrVector3f v_rot(XrQuaternionf q, XrVector3f v) {
+    const XrVector3f t{2 * (q.y * v.z - q.z * v.y), 2 * (q.z * v.x - q.x * v.z),
+                       2 * (q.x * v.y - q.y * v.x)};
+    return {v.x + q.w * t.x + q.y * t.z - q.z * t.y,
+            v.y + q.w * t.y + q.z * t.x - q.x * t.z,
+            v.z + q.w * t.z + q.x * t.y - q.y * t.x};
+}
+
+void clear_own_action_fields() {
+    g_ownSet = XR_NULL_HANDLE;
+    g_ownAttached = false;
+    g_ownSuggestLogged = false;
+    g_ownLeftGripPose = g_ownLeftAimPose = g_ownRightGripPose = g_ownRightAimPose = XR_NULL_HANDLE;
+    g_ownLeftTrigger = g_ownRightTrigger = g_ownLeftSqueeze = g_ownRightSqueeze = {};
+    g_ownLeftStick = g_ownRightStick = {};
+    g_ownLeftX = g_ownLeftY = g_ownRightA = g_ownRightB = g_ownLeftMenu = g_ownRightMenu = {};
+}
+
+void destroy_own_actions_locked() {
+    if (g_ownSet && xrDestroyActionSet) {
+        const XrResult r = xrDestroyActionSet(g_ownSet);
+        if (XR_FAILED(r)) PV_LOG("own action set destroy: %d", int(r));
+    }
+    clear_own_action_fields();
+}
+
+void cleanup() {
+    std::lock_guard<std::recursive_mutex> guard(g_queueMutex);
+    if (g_vkDevice) {
+        for (auto& f : g_vkFrames) {
+            if (f.submitted) {
+                VkResult unused = vkWaitForFences(g_vkDevice, 1, &f.fence, VK_TRUE, 1000000000ull);
+                (void) unused;
+            }
+        }
+    }
+    if (g_imgui) {
+        ImGui::SetCurrentContext(g_imgui);
+        if (g_backend) {
+            if (g_graphicsMode == GraphicsMode::Vulkan) ImGui_ImplVulkan_Shutdown();
+            else if (g_graphicsMode == GraphicsMode::OpenGLES) ImGui_ImplOpenGL3_Shutdown();
+        }
+        pvui::shutdown();
+        g_imgui = nullptr;
+        g_backend = false;
+    }
+    if (g_vkDevice) {
+        for (auto& f : g_vkFrames) {
+            if (f.fence) vkDestroyFence(g_vkDevice, f.fence, nullptr);
+            if (f.framebuffer) vkDestroyFramebuffer(g_vkDevice, f.framebuffer, nullptr);
+            if (f.view) vkDestroyImageView(g_vkDevice, f.view, nullptr);
+        }
+        if (g_vkCommandPool) vkDestroyCommandPool(g_vkDevice, g_vkCommandPool, nullptr);
+        if (g_vkRenderPass) vkDestroyRenderPass(g_vkDevice, g_vkRenderPass, nullptr);
+    }
+    if (g_graphicsMode == GraphicsMode::OpenGLES && g_eglContext != EGL_NO_CONTEXT &&
+        eglGetCurrentContext() == g_eglContext) {
+        for (auto& f : g_glFrames) if (f.framebuffer) glDeleteFramebuffers(1, &f.framebuffer);
+    }
+    g_vkFrames.clear();
+    g_glFrames.clear();
+    g_vkCommandPool = VK_NULL_HANDLE;
+    g_vkRenderPass = VK_NULL_HANDLE;
+    g_vkDevice = VK_NULL_HANDLE;
+    g_vkQueue = VK_NULL_HANDLE;
+    if (g_swapchain) xrDestroySwapchain(g_swapchain);
+    g_swapchain = XR_NULL_HANDLE;
+    // Only the overlay owns its own action spaces; game spaces belong to the
+    // game/session and are merely forgotten here so we never double-destroy.
+    for (XrSpace* space : {&g_ownLeftGripSpace, &g_ownLeftAimSpace, &g_ownRightGripSpace, &g_ownRightAimSpace,
+                           &g_viewSpace, &g_localSpace}) {
+        if (*space && xrDestroySpace) xrDestroySpace(*space);
+        *space = XR_NULL_HANDLE;
+    }
+    g_leftGripSpace = g_leftAimSpace = g_rightGripSpace = g_rightAimSpace = XR_NULL_HANDLE;
+    destroy_own_actions_locked();
+    g_lastTime = g_lastRenderedTime = 0;
+    g_poseValid = false;
+    g_pointerHit = false;
+    g_clickArmed = false;
+    g_aOwned = false;
+    g_rendered = 0;
+}
+
+// ---------------------------------------------------------------------------
+// OpenGL ES renderer
+// ---------------------------------------------------------------------------
+bool create_renderer_gl() {
+    uint32_t count = 0;
+    if (!xr_ok(xrEnumerateSwapchainFormats(g_session, 0, &count, nullptr), "GL formats") || !count || count > 256)
+        return false;
+    std::vector<int64_t> formats(count);
+    if (!xr_ok(xrEnumerateSwapchainFormats(g_session, count, &count, formats.data()), "GL formats")) return false;
+    int64_t format = 0;
+    for (auto candidate : {int64_t(GL_SRGB8_ALPHA8), int64_t(GL_RGBA8)}) {
+        if (std::find(formats.begin(), formats.end(), candidate) != formats.end()) {
+            format = candidate;
+            break;
+        }
+    }
+    if (!format) {
+        g_error = "No OpenGL ES RGBA swapchain format";
+        return false;
+    }
+    XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    sci.format = format;
+    sci.sampleCount = 1;
+    sci.width = kCanvasW;
+    sci.height = kCanvasH;
+    sci.faceCount = 1;
+    sci.arraySize = 1;
+    sci.mipCount = 1;
+    if (!xr_ok(xrCreateSwapchain(g_session, &sci, &g_swapchain), "create GL menu swapchain")) return false;
+    if (!xr_ok(xrEnumerateSwapchainImages(g_swapchain, 0, &count, nullptr), "GL image count") || count < 2 ||
+        count > 16) {
+        g_error = "Unsupported GL swapchain image count";
+        return false;
+    }
+    std::vector<XrSwapchainImageOpenGLESKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+    if (!xr_ok(xrEnumerateSwapchainImages(g_swapchain, count, &count,
+                                          reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())),
+               "GL images"))
+        return false;
+
+    GLint previousFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
+    g_glFrames.resize(count);
+    for (uint32_t i = 0; i < count; i++) {
+        g_glFrames[i].texture = images[i].image;
+        glGenFramebuffers(1, &g_glFrames[i].framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_glFrames[i].framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_glFrames[i].texture, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER, GLuint(previousFbo));
+            g_error = "OpenGL ES menu framebuffer incomplete";
+            return false;
+        }
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, GLuint(previousFbo));
+
+    g_imgui = ImGui::CreateContext();
+    ImGui::SetCurrentContext(g_imgui);
+    pvui::init();
+    g_backend = ImGui_ImplOpenGL3_Init("#version 300 es");
+    if (!g_backend) {
+        g_error = "ImGui OpenGL ES initialization failed";
+        return false;
+    }
+    g_error.clear();
+    PV_LOG("OpenGL ES overlay renderer ready (%u swapchain images, format %lld)", count, (long long) format);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Vulkan renderer
+// ---------------------------------------------------------------------------
+bool vk_ok(VkResult r, const char* op) {
+    if (r == VK_SUCCESS) return true;
+    g_error = std::string(op) + ": " + std::to_string((int) r);
+    PV_ERR("%s", g_error.c_str());
+    return false;
+}
+
+bool create_renderer_vk() {
+    uint32_t count = 0;
+    if (!xr_ok(xrEnumerateSwapchainFormats(g_session, 0, &count, nullptr), "VK formats") || !count || count > 256)
+        return false;
+    std::vector<int64_t> formats(count);
+    if (!xr_ok(xrEnumerateSwapchainFormats(g_session, count, &count, formats.data()), "VK formats")) return false;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    for (auto candidate : {VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
+                           VK_FORMAT_B8G8R8A8_UNORM}) {
+        if (std::find(formats.begin(), formats.end(), int64_t(candidate)) != formats.end()) {
+            format = candidate;
+            break;
+        }
+    }
+    if (format == VK_FORMAT_UNDEFINED) {
+        g_error = "No supported RGBA Vulkan swapchain format";
+        return false;
+    }
+    XrSwapchainCreateInfo sci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    sci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    sci.format = format;
+    sci.sampleCount = 1;
+    sci.width = kCanvasW;
+    sci.height = kCanvasH;
+    sci.faceCount = 1;
+    sci.arraySize = 1;
+    sci.mipCount = 1;
+    if (!xr_ok(xrCreateSwapchain(g_session, &sci, &g_swapchain), "create VK menu swapchain")) return false;
+    if (!xr_ok(xrEnumerateSwapchainImages(g_swapchain, 0, &count, nullptr), "VK image count") || count < 2 ||
+        count > 16) {
+        g_error = "Unsupported VK swapchain image count";
+        return false;
+    }
+    std::vector<XrSwapchainImageVulkanKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
+    if (!xr_ok(xrEnumerateSwapchainImages(g_swapchain, count, &count,
+                                          reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())),
+               "VK images"))
+        return false;
+
+    VkAttachmentDescription attachment{};
+    attachment.format = format;
+    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &ref;
+    VkSubpassDependency dep{};
+    dep.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dep.dstSubpass = 0;
+    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rp.attachmentCount = 1;
+    rp.pAttachments = &attachment;
+    rp.subpassCount = 1;
+    rp.pSubpasses = &sub;
+    rp.dependencyCount = 1;
+    rp.pDependencies = &dep;
+    if (!vk_ok(vkCreateRenderPass(g_vkDevice, &rp, nullptr, &g_vkRenderPass), "render pass")) return false;
+
+    VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cp.queueFamilyIndex = g_vkQueueFamily;
+    if (!vk_ok(vkCreateCommandPool(g_vkDevice, &cp, nullptr, &g_vkCommandPool), "command pool")) return false;
+
+    g_vkFrames.resize(count);
+    for (uint32_t i = 0; i < count; i++) {
+        auto& f = g_vkFrames[i];
+        f.image = images[i].image;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = f.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (!vk_ok(vkCreateImageView(g_vkDevice, &vi, nullptr, &f.view), "image view")) return false;
+        VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fb.renderPass = g_vkRenderPass;
+        fb.attachmentCount = 1;
+        fb.pAttachments = &f.view;
+        fb.width = kCanvasW;
+        fb.height = kCanvasH;
+        fb.layers = 1;
+        if (!vk_ok(vkCreateFramebuffer(g_vkDevice, &fb, nullptr, &f.framebuffer), "framebuffer")) return false;
+        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ca.commandPool = g_vkCommandPool;
+        ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ca.commandBufferCount = 1;
+        if (!vk_ok(vkAllocateCommandBuffers(g_vkDevice, &ca, &f.cmd), "commands")) return false;
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (!vk_ok(vkCreateFence(g_vkDevice, &fi, nullptr, &f.fence), "fence")) return false;
+    }
+
+    g_imgui = ImGui::CreateContext();
+    ImGui::SetCurrentContext(g_imgui);
+    pvui::init();
+    ImGui_ImplVulkan_InitInfo ii{};
+    ii.ApiVersion = VK_API_VERSION_1_0;
+    ii.Instance = g_vkInstance;
+    ii.PhysicalDevice = g_vkPhysical;
+    ii.Device = g_vkDevice;
+    ii.QueueFamily = g_vkQueueFamily;
+    ii.Queue = g_vkQueue;
+    ii.DescriptorPoolSize = 64;
+    ii.MinImageCount = 2;
+    ii.ImageCount = count;
+    ii.RenderPass = g_vkRenderPass;
+    ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    if (!ImGui_ImplVulkan_Init(&ii)) {
+        g_error = "ImGui Vulkan initialization failed";
+        return false;
+    }
+    g_backend = true;
+    g_error.clear();
+    PV_LOG("Vulkan overlay renderer ready (%u swapchain images, format %d)", count, (int) format);
+    return true;
+}
+
+bool locate(XrSpace space, XrTime time, XrPosef& pose) {
+    if (!space || !g_localSpace) return false;
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    if (XR_FAILED(xrLocateSpace(space, g_localSpace, time, &location))) return false;
+    const auto required = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+    if ((location.locationFlags & required) != required) return false;
+    pose = location.pose;
+    return true;
+}
+
+float action_value(Binding& binding, bool boolean, bool* active = nullptr) {
+    if (active) *active = false;
+    if (!binding.action) return 0;
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = binding.action;
+    gi.subactionPath = binding.hand;
+    if (boolean) {
+        XrActionStateBoolean state{XR_TYPE_ACTION_STATE_BOOLEAN};
+        XrResult r = xrGetActionStateBoolean(g_session, &gi, &state);
+        if (r == XR_ERROR_PATH_UNSUPPORTED && gi.subactionPath) {
+            gi.subactionPath = XR_NULL_PATH;
+            r = xrGetActionStateBoolean(g_session, &gi, &state);
+            if (XR_SUCCEEDED(r)) binding.hand = XR_NULL_PATH;
+        }
+        if (XR_SUCCEEDED(r) && state.isActive) {
+            if (active) *active = true;
+            return state.currentState ? 1.f : 0.f;
+        }
+        return 0.f;
+    }
+    XrActionStateFloat state{XR_TYPE_ACTION_STATE_FLOAT};
+    XrResult r = xrGetActionStateFloat(g_session, &gi, &state);
+    if (r == XR_ERROR_PATH_UNSUPPORTED && gi.subactionPath) {
+        gi.subactionPath = XR_NULL_PATH;
+        r = xrGetActionStateFloat(g_session, &gi, &state);
+        if (XR_SUCCEEDED(r)) binding.hand = XR_NULL_PATH;
+    }
+    if (XR_SUCCEEDED(r) && state.isActive) {
+        if (active) *active = true;
+        return state.currentState;
+    }
+    return 0.f;
+}
+
+void action_axis(Binding& binding, float& x, float& y, bool* active = nullptr) {
+    x = y = 0;
+    if (active) *active = false;
+    if (!binding.action) return;
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = binding.action;
+    gi.subactionPath = binding.hand;
+    XrActionStateVector2f s{XR_TYPE_ACTION_STATE_VECTOR2F};
+    XrResult r = xrGetActionStateVector2f(g_session, &gi, &s);
+    if (r == XR_ERROR_PATH_UNSUPPORTED && gi.subactionPath) {
+        gi.subactionPath = XR_NULL_PATH;
+        r = xrGetActionStateVector2f(g_session, &gi, &s);
+    }
+    if (XR_SUCCEEDED(r) && s.isActive) {
+        if (active) *active = true;
+        x = s.currentState.x;
+        y = s.currentState.y;
+    }
+}
+
+float preferred_value(Binding& own, Binding& game, bool boolean) {
+    if (own.action) {
+        bool active = false;
+        const float v = action_value(own, boolean, &active);
+        if (active) return v;
+    }
+    return game.action ? action_value(game, boolean) : 0.f;
+}
+
+void preferred_axis(Binding& own, Binding& game, float& x, float& y) {
+    if (own.action) {
+        bool active = false;
+        action_axis(own, x, y, &active);
+        if (active) return;
+    }
+    if (game.action) action_axis(game, x, y);
+    else x = y = 0;
+}
+
+bool is_own_action(XrAction action) {
+    if (!action || !g_ownSet) return false;
+    for (XrAction a : {g_ownLeftGripPose, g_ownLeftAimPose, g_ownRightGripPose, g_ownRightAimPose,
+                       g_ownLeftTrigger.action, g_ownRightTrigger.action, g_ownLeftSqueeze.action,
+                       g_ownRightSqueeze.action, g_ownLeftStick.action, g_ownRightStick.action,
+                       g_ownLeftX.action, g_ownLeftY.action, g_ownRightA.action, g_ownRightB.action,
+                       g_ownLeftMenu.action, g_ownRightMenu.action}) {
+        if (a && action == a) return true;
+    }
+    return false;
+}
+
+// Create the overlay's own action set before the game attaches action sets.
+// Game action mirroring remains the fallback; this own set guarantees that
+// right-hand aim/grip poses and controller buttons work even when the game
+// shares actions between hands or hides its action space handles.
+bool ensure_own_actions_locked() {
+    if (g_ownSet) return true;
+    if (!g_instance || !xrCreateActionSet || !xrCreateAction || !xrSuggestInteractionProfileBindings ||
+        !xrStringToPath) {
+        if (!g_ownSuggestLogged) {
+            g_ownSuggestLogged = true;
+            PV_LOG("own action set unavailable: OpenXR entry points missing");
+        }
+        return false;
+    }
+    XrActionSetCreateInfo sci{XR_TYPE_ACTION_SET_CREATE_INFO};
+    std::snprintf(sci.actionSetName, sizeof(sci.actionSetName), "me_overlay");
+    std::snprintf(sci.localizedActionSetName, sizeof(sci.localizedActionSetName), "ME Overlay");
+    sci.priority = 0;
+    XrResult r = xrCreateActionSet(g_instance, &sci, &g_ownSet);
+    if (XR_FAILED(r)) {
+        g_ownSet = XR_NULL_HANDLE;
+        PV_LOG("own action set creation failed: %d", int(r));
+        return false;
+    }
+    auto make_action = [](const char* name, XrActionType type, XrAction* out) -> bool {
+        XrActionCreateInfo ci{XR_TYPE_ACTION_CREATE_INFO};
+        std::snprintf(ci.actionName, sizeof(ci.actionName), "%s", name);
+        std::snprintf(ci.localizedActionName, sizeof(ci.localizedActionName), "%s", name);
+        ci.actionType = type;
+        return XR_SUCCEEDED(xrCreateAction(g_ownSet, &ci, out));
+    };
+    const bool actions_ok =
+        make_action("me_left_grip_pose", XR_ACTION_TYPE_POSE_INPUT, &g_ownLeftGripPose) &&
+        make_action("me_left_aim_pose", XR_ACTION_TYPE_POSE_INPUT, &g_ownLeftAimPose) &&
+        make_action("me_right_grip_pose", XR_ACTION_TYPE_POSE_INPUT, &g_ownRightGripPose) &&
+        make_action("me_right_aim_pose", XR_ACTION_TYPE_POSE_INPUT, &g_ownRightAimPose) &&
+        make_action("me_left_trigger", XR_ACTION_TYPE_FLOAT_INPUT, &g_ownLeftTrigger.action) &&
+        make_action("me_right_trigger", XR_ACTION_TYPE_FLOAT_INPUT, &g_ownRightTrigger.action) &&
+        make_action("me_left_squeeze", XR_ACTION_TYPE_FLOAT_INPUT, &g_ownLeftSqueeze.action) &&
+        make_action("me_right_squeeze", XR_ACTION_TYPE_FLOAT_INPUT, &g_ownRightSqueeze.action) &&
+        make_action("me_left_stick", XR_ACTION_TYPE_VECTOR2F_INPUT, &g_ownLeftStick.action) &&
+        make_action("me_right_stick", XR_ACTION_TYPE_VECTOR2F_INPUT, &g_ownRightStick.action) &&
+        make_action("me_left_x", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_ownLeftX.action) &&
+        make_action("me_left_y", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_ownLeftY.action) &&
+        make_action("me_right_a", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_ownRightA.action) &&
+        make_action("me_right_b", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_ownRightB.action) &&
+        make_action("me_left_menu", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_ownLeftMenu.action) &&
+        make_action("me_right_menu", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_ownRightMenu.action);
+    if (!actions_ok) {
+        PV_LOG("own action creation failed");
+        destroy_own_actions_locked();
+        return false;
+    }
+    g_ownLeftTrigger.hand = g_ownRightTrigger.hand = XR_NULL_PATH;
+    g_ownLeftSqueeze.hand = g_ownRightSqueeze.hand = XR_NULL_PATH;
+    g_ownLeftStick.hand = g_ownRightStick.hand = XR_NULL_PATH;
+    g_ownLeftX.hand = g_ownLeftY.hand = g_ownRightA.hand = g_ownRightB.hand = XR_NULL_PATH;
+    g_ownLeftMenu.hand = g_ownRightMenu.hand = XR_NULL_PATH;
+
+    struct OwnBindingDef { XrAction action; const char* path; bool optional; };
+    const OwnBindingDef defs[] = {
+        {g_ownLeftGripPose, "/user/hand/left/input/grip/pose", false},
+        {g_ownLeftAimPose, "/user/hand/left/input/aim/pose", false},
+        {g_ownRightGripPose, "/user/hand/right/input/grip/pose", false},
+        {g_ownRightAimPose, "/user/hand/right/input/aim/pose", false},
+        {g_ownLeftTrigger.action, "/user/hand/left/input/trigger/value", false},
+        {g_ownRightTrigger.action, "/user/hand/right/input/trigger/value", false},
+        {g_ownLeftSqueeze.action, "/user/hand/left/input/squeeze/value", false},
+        {g_ownRightSqueeze.action, "/user/hand/right/input/squeeze/value", false},
+        {g_ownLeftStick.action, "/user/hand/left/input/thumbstick", false},
+        {g_ownRightStick.action, "/user/hand/right/input/thumbstick", false},
+        {g_ownLeftX.action, "/user/hand/left/input/x/click", false},
+        {g_ownLeftY.action, "/user/hand/left/input/y/click", false},
+        {g_ownRightA.action, "/user/hand/right/input/a/click", false},
+        {g_ownRightB.action, "/user/hand/right/input/b/click", false},
+        // Left Touch controller carries the menu button; touch profiles do not
+        // define right menu/click, so keep it optional (and normally unused).
+        {g_ownLeftMenu.action, "/user/hand/left/input/menu/click", true},
+    };
+    std::vector<XrActionSuggestedBinding> bindings, required;
+    bindings.reserve(sizeof(defs) / sizeof(defs[0]));
+    required.reserve(sizeof(defs) / sizeof(defs[0]));
+    for (const auto& def : defs) {
+        XrPath path = XR_NULL_PATH;
+        if (def.action && XR_SUCCEEDED(xrStringToPath(g_instance, def.path, &path)) && path != XR_NULL_PATH) {
+            bindings.push_back({def.action, path});
+            if (!def.optional) required.push_back({def.action, path});
+        }
+    }
+    if (!bindings.empty()) {
+        const char* profiles[] = {
+            "/interaction_profiles/oculus/touch_controller",
+            "/interaction_profiles/meta/touch_controller_plus",
+        };
+        for (const char* profileName : profiles) {
+            XrPath profile = XR_NULL_PATH;
+            if (XR_FAILED(xrStringToPath(g_instance, profileName, &profile)) || profile == XR_NULL_PATH) continue;
+            auto suggest = [&](const std::vector<XrActionSuggestedBinding>& list) -> XrResult {
+                if (list.empty()) return XR_ERROR_PATH_UNSUPPORTED;
+                XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+                sb.interactionProfile = profile;
+                sb.countSuggestedBindings = uint32_t(list.size());
+                sb.suggestedBindings = list.data();
+                return xrSuggestInteractionProfileBindings(g_instance, &sb);
+            };
+            // All provided paths must exist in the profile; if an optional menu
+            // path is rejected, retry with only the core controller bindings.
+            XrResult sr = suggest(bindings);
+            size_t suggested = bindings.size();
+            if (XR_FAILED(sr) && bindings.size() > required.size()) {
+                PV_LOG("own bindings %s: %d with optional paths, retrying core set", profileName, int(sr));
+                const XrResult retry = suggest(required);
+                if (XR_SUCCEEDED(retry)) {
+                    sr = retry;
+                    suggested = required.size();
+                }
+            }
+            PV_LOG("own bindings %s: %d (%zu bindings)", profileName, int(sr), suggested);
+        }
+    } else {
+        PV_LOG("own bindings: no paths interned");
+    }
+    g_ownSuggestLogged = true;
+    PV_LOG("own action set created");
+    return true;
+}
+
+void try_create_own_space(XrAction action, XrSpace& space) {
+    if (!action || space || !g_session) return;
+    XrActionSpaceCreateInfo ci{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+    ci.action = action;
+    ci.subactionPath = XR_NULL_PATH;
+    ci.poseInActionSpace = identity_pose();
+    XrResult r = xrCreateActionSpace(g_session, &ci, &space);
+    if (XR_FAILED(r)) {
+        space = XR_NULL_HANDLE;
+        static bool logged = false;
+        if (!logged && g_ownAttached) {
+            logged = true;
+            PV_LOG("own action space creation pending: %d", (int) r);
+        }
+    }
+}
+
+void create_own_spaces() {
+    if (!g_ownSet || !g_ownAttached || !g_session || !g_localSpace) return;
+    try_create_own_space(g_ownLeftGripPose, g_ownLeftGripSpace);
+    try_create_own_space(g_ownLeftAimPose, g_ownLeftAimSpace);
+    try_create_own_space(g_ownRightGripPose, g_ownRightGripSpace);
+    try_create_own_space(g_ownRightAimPose, g_ownRightAimSpace);
+}
+
+bool make_spaces() {
+    if (!g_localSpace) {
+        XrReferenceSpaceCreateInfo ci{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+        ci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+        ci.poseInReferenceSpace = identity_pose();
+        if (!xr_ok(xrCreateReferenceSpace(g_session, &ci, &g_localSpace), "local space")) return false;
+        ci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+        if (!xr_ok(xrCreateReferenceSpace(g_session, &ci, &g_viewSpace), "view space")) return false;
+    }
+    create_own_spaces();
+    const bool haveRight = g_ownRightAimSpace || g_ownRightGripSpace || g_rightAimSpace || g_rightGripSpace;
+    if (!haveRight) {
+        if (!g_error.empty() && g_error.rfind("Waiting for Vulkan", 0) != 0 &&
+            g_error.rfind("Waiting for OpenGL", 0) != 0)
+            g_error = "Waiting for right-hand pose action/space";
+        return false;
+    }
+    if (g_error.rfind("Waiting for game right-hand", 0) == 0 ||
+        g_error.rfind("Waiting for right-hand pose", 0) == 0) {
+        g_error.clear();
+    }
+    return true;
+}
+
+bool render_gl(XrTime time) {
+    if (!g_imgui) return false;
+    ImGui::SetCurrentContext(g_imgui);
+    auto& io = ImGui::GetIO();
+    io.DeltaTime = g_lastTime ? std::clamp(float(time - g_lastTime) / 1e9f, .001f, .1f) : 1.f / 72;
+    g_lastTime = time;
+    io.DisplaySize = {float(kCanvasW), float(kCanvasH)};
+    io.DisplayFramebufferScale = {1.f, 1.f};
+
+    uint32_t index = 0;
+    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    XrResult r = xrAcquireSwapchainImage(g_swapchain, &acquire, &index);
+    if (XR_FAILED(r)) {
+        g_error = "GL acquire: " + std::to_string(r);
+        return false;
+    }
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = 100000000;
+    r = xrWaitSwapchainImage(g_swapchain, &wait);
+    if (r != XR_SUCCESS) {
+        g_error = "GL swapchain wait: " + std::to_string(r);
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+    if (index >= g_glFrames.size()) {
+        g_error = "Invalid GL swapchain index";
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+
+    GLint drawFbo = 0, readFbo = 0, viewport[4];
+    GLfloat clear[4];
+    GLboolean mask[4];
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFbo);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_glFrames[index].framebuffer);
+    glViewport(0, 0, kCanvasW, kCanvasH);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_NewFrame();
+    pvui::draw();
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    glFlush();
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(drawFbo));
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(readFbo));
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    glClearColor(clear[0], clear[1], clear[2], clear[3]);
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+
+    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    if (!xr_ok(xrReleaseSwapchainImage(g_swapchain, &release), "GL release")) return false;
+    ++g_rendered;
+    return true;
+}
+
+bool render_vk(XrTime time) {
+    if (!g_imgui || !g_vkDevice) return false;
+    ImGui::SetCurrentContext(g_imgui);
+    auto& io = ImGui::GetIO();
+    io.DeltaTime = g_lastTime ? std::clamp(float(time - g_lastTime) / 1e9f, .001f, .1f) : 1.f / 72;
+    g_lastTime = time;
+    io.DisplaySize = {float(kCanvasW), float(kCanvasH)};
+    io.DisplayFramebufferScale = {1.f, 1.f};
+
+    uint32_t index = 0;
+    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    XrResult r = xrAcquireSwapchainImage(g_swapchain, &ai, &index);
+    if (XR_FAILED(r)) {
+        g_error = "VK acquire: " + std::to_string(r);
+        return false;
+    }
+    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wi.timeout = 100000000;
+    const XrResult waited = xrWaitSwapchainImage(g_swapchain, &wi);
+    if (waited != XR_SUCCESS) {
+        g_error = "VK swapchain wait: " + std::to_string(waited);
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+    if (index >= g_vkFrames.size()) {
+        g_error = "Invalid VK swapchain index";
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+    auto& f = g_vkFrames[index];
+    if (f.submitted && !vk_ok(vkWaitForFences(g_vkDevice, 1, &f.fence, VK_TRUE, 1000000000ull), "frame fence")) {
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+    if (!vk_ok(vkResetCommandBuffer(f.cmd, 0), "reset command")) {
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+    ImGui_ImplVulkan_NewFrame();
+    pvui::draw();
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (!vk_ok(vkBeginCommandBuffer(f.cmd, &begin), "begin")) {
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+    VkClearValue clear{};
+    VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rp.renderPass = g_vkRenderPass;
+    rp.framebuffer = f.framebuffer;
+    rp.renderArea.extent = {kCanvasW, kCanvasH};
+    rp.clearValueCount = 1;
+    rp.pClearValues = &clear;
+    vkCmdBeginRenderPass(f.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), f.cmd);
+    vkCmdEndRenderPass(f.cmd);
+    if (!vk_ok(vkEndCommandBuffer(f.cmd), "end")) {
+        f.submitted = false;
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &f.cmd;
+    if (!vk_ok(vkResetFences(g_vkDevice, 1, &f.fence), "reset fence")) {
+        f.submitted = false;
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+    if (!vk_ok(vkQueueSubmit(g_vkQueue, 1, &submit, f.fence), "queue submit")) {
+        f.submitted = false;
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(g_swapchain, &rel);
+        return false;
+    }
+    f.submitted = true;
+    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    if (!xr_ok(xrReleaseSwapchainImage(g_swapchain, &release), "VK release")) return false;
+    ++g_rendered;
+    return true;
+}
+
+void input_frame(XrTime time) {
+    // Mirror the game's action state. Polling is throttled like GILLA's proven
+    // overlay, but the states themselves only change after the game syncs.
+    const auto now = std::chrono::steady_clock::now();
+    const bool poll = g_lastInputPoll.time_since_epoch().count() == 0 ||
+                      std::chrono::duration_cast<std::chrono::milliseconds>(now - g_lastInputPoll).count() >= 2;
+    if (poll) {
+        g_lastInputPoll = now;
+        preferred_axis(g_ownLeftStick, g_leftStick, g_input.lx, g_input.ly);
+        preferred_axis(g_ownRightStick, g_rightStick, g_input.rx, g_input.ry);
+        g_input.lt = preferred_value(g_ownLeftTrigger, g_leftTrigger, false);
+        g_input.rt = preferred_value(g_ownRightTrigger, g_rightTrigger, false);
+        g_input.lg = preferred_value(g_ownLeftSqueeze, g_leftGripValue, false);
+        g_input.rg = preferred_value(g_ownRightSqueeze, g_rightGripValue, false);
+        unsigned bits = 0;
+        auto bit = [&](Binding& own, Binding& game, unsigned n) {
+            if (preferred_value(own, game, true) > .5f) bits |= 1u << n;
+        };
+        bit(g_ownLeftX, g_leftX, 0);
+        bit(g_ownLeftY, g_leftY, 1);
+        bit(g_ownRightA, g_rightA, 2);
+        bit(g_ownRightB, g_rightB, 3);
+        bit(g_ownLeftMenu, g_leftMenu, 4);
+        bit(g_ownRightMenu, g_rightMenu, 5);
+        if (g_input.lt > .65f) bits |= 1u << 8;
+        if (g_input.rt > .65f) bits |= 1u << 9;
+        if (g_input.lg > .65f) bits |= 1u << 10;
+        if (g_input.rg > .65f) bits |= 1u << 11;
+        g_input.buttons = bits;
+    }
+
+    // The right-A rising edge is handled in wrappedSyncActions so the press is
+    // consumed before the game reads its own actions for the same frame.
+    if (pvui::take_close_request()) {
+        g_visible = false;
+        g_clickArmed = false;
+    }
+
+    auto& io = ImGui::GetIO();
+    g_poseValid = false;
+    g_pointerHit = false;
+    if (!g_visible.load()) {
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        io.AddMouseButtonEvent(0, false);
+        return;
+    }
+
+    XrPosef head{}, hand{}, aim{};
+    if (!locate(g_viewSpace, time, head)) return;
+    const auto& ui = pvui::settings();
+    g_panelWidth = ui.large ? 1.32f : 1.10f;
+    g_panelPose = head;
+    const float distance = ui.handDock ? 0.61f : 0.80f;
+    g_panelPose.position = v_add(head.position, v_rot(head.orientation, {0, -0.065f, -distance}));
+    XrSpace handDockSpace = g_ownLeftGripSpace ? g_ownLeftGripSpace : g_leftGripSpace;
+    if (ui.handDock && locate(handDockSpace, time, hand)) {
+        g_panelPose.position = v_add(hand.position, v_rot(head.orientation, {0.0f, 0.12f, -0.10f}));
+    }
+    g_poseValid = true;
+
+    float xPixel = -FLT_MAX, yPixel = -FLT_MAX;
+    XrSpace aimSpace = g_ownRightAimSpace ? g_ownRightAimSpace :
+                       g_ownRightGripSpace ? g_ownRightGripSpace :
+                       g_rightAimSpace ? g_rightAimSpace : g_rightGripSpace;
+    if (aimSpace && locate(aimSpace, time, aim)) {
+        const auto q = g_panelPose.orientation;
+        const XrQuaternionf inverse{-q.x, -q.y, -q.z, q.w};
+        const auto origin = v_rot(inverse, v_sub(aim.position, g_panelPose.position));
+        const auto direction = v_rot(inverse, v_rot(aim.orientation, {0, 0, -1}));
+        if (std::fabs(direction.z) > .0001f) {
+            const float t = -origin.z / direction.z;
+            const float panelH = g_panelWidth * kQuadAspect;
+            const float u = (origin.x + t * direction.x) / g_panelWidth + .5f;
+            const float v = .5f - (origin.y + t * direction.y) / panelH;
+            g_pointerHit = t >= 0 && t <= 8 && u >= 0 && u <= 1 && v >= 0 && v <= 1;
+            if (g_pointerHit) {
+                xPixel = u * float(kCanvasW);
+                yPixel = v * float(kCanvasH);
+            }
+        }
+    }
+
+    // Trigger click with hysteresis.
+    if (g_input.rt < .25f) g_clickArmed = true;
+    const bool down = g_pointerHit && g_clickArmed && g_input.rt > .65f;
+    static bool previousDown = false;
+    if (down && !previousDown) {
+        ++g_inputClicks;
+        g_clickArmed = false;  // require trigger release before another click
+    }
+    previousDown = down;
+
+    io.AddMousePosEvent(xPixel, yPixel);
+    io.AddMouseButtonEvent(0, down);
+
+    // Right thumbstick scrolls the mod list while pointing at the menu.
+    if (g_pointerHit && g_visible) {
+        if (std::fabs(g_input.ry) > .25f) {
+            g_scrollAccum += -g_input.ry * 0.22f;
+            if (std::fabs(g_scrollAccum) >= 1.f) {
+                io.AddMouseWheelEvent(0, g_scrollAccum > 0 ? 1.f : -1.f);
+                g_scrollAccum = std::fmod(g_scrollAccum, 1.f);
+            }
+        } else {
+            g_scrollAccum = 0;
+        }
+    }
+}
+
+bool suppress_game_action(const XrActionStateGetInfo* gi) {
+    if (!gi || !gi->action || !g_visible.load()) return false;
+    // Right trigger: only while the ray is over the menu, so the click edits UI
+    // instead of firing a weapon.
+    if (g_pointerHit && g_rightTrigger.action && gi->action == g_rightTrigger.action &&
+        (gi->subactionPath == g_rightTrigger.hand || gi->subactionPath == XR_NULL_PATH)) {
+        return true;
+    }
+    // Right A is owned by the menu while it is open or held down from opening.
+    if (g_rightA.action && gi->action == g_rightA.action &&
+        (gi->subactionPath == g_rightA.hand || gi->subactionPath == XR_NULL_PATH)) {
+        return g_aOwned || (g_input.buttons & (1u << 2)) != 0;
+    }
+    // Right stick scrolls the list when the pointer is on the panel.
+    if (g_pointerHit && g_rightStick.action && gi->action == g_rightStick.action &&
+        (gi->subactionPath == g_rightStick.hand || gi->subactionPath == XR_NULL_PATH)) {
+        return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// OpenXR interception callbacks
+// ---------------------------------------------------------------------------
+XrResult XRAPI_CALL wrappedCreateSession(XrInstance inst, const XrSessionCreateInfo* ci, XrSession* out) {
+    XrResult result = xrCreateSession(inst, ci, out);
+    if (XR_FAILED(result)) return result;
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    g_session = *out;
+    g_failed = false;
+    g_graphicsMode = GraphicsMode::None;
+    XrSystemProperties properties{XR_TYPE_SYSTEM_PROPERTIES};
+    if (XR_SUCCEEDED(xrGetSystemProperties(inst, ci->systemId, &properties)))
+        g_maxLayers = properties.graphicsProperties.maxLayerCount;
+    for (auto next = reinterpret_cast<const XrBaseInStructure*>(ci->next); next; next = next->next) {
+        if (next->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) {
+            auto binding = reinterpret_cast<const XrGraphicsBindingVulkanKHR*>(next);
+            g_vkInstance = binding->instance;
+            g_vkPhysical = binding->physicalDevice;
+            g_vkDevice = binding->device;
+            g_vkQueueFamily = binding->queueFamilyIndex;
+            g_vkQueueIndex = binding->queueIndex;
+            vkGetDeviceQueue(g_vkDevice, g_vkQueueFamily, g_vkQueueIndex, &g_vkQueue);
+            g_graphicsMode = GraphicsMode::Vulkan;
+            g_error = "Waiting for Vulkan frames";
+            PV_LOG("session bound: Vulkan queue family %u index %u", g_vkQueueFamily, g_vkQueueIndex);
+            return result;
+        }
+        if (next->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR) {
+            auto binding = reinterpret_cast<const XrGraphicsBindingOpenGLESAndroidKHR*>(next);
+            g_eglDisplay = binding->display;
+            g_eglContext = binding->context;
+            g_graphicsMode = GraphicsMode::OpenGLES;
+            g_error = "Waiting for OpenGL ES frames";
+            PV_LOG("session bound: OpenGL ES");
+            return result;
+        }
+    }
+    g_error = "Unsupported OpenXR graphics binding";
+    g_failed = true;
+    PV_ERR("%s", g_error.c_str());
+    return result;
+}
+
+XrResult XRAPI_CALL wrappedDestroySession(XrSession s) {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    if (s == g_session) {
+        cleanup();
+        g_session = XR_NULL_HANDLE;
+        g_focused = false;
+    }
+    return xrDestroySession(s);
+}
+
+XrResult XRAPI_CALL wrappedDestroyInstance(XrInstance inst) {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    if (inst == g_instance) {
+        if (g_session) cleanup();
+        destroy_own_actions_locked();
+        g_session = XR_NULL_HANDLE;
+        g_instance = XR_NULL_HANDLE;
+        g_focused = false;
+    }
+    return xrDestroyInstance(inst);
+}
+
+XrResult XRAPI_CALL wrappedPollEvent(XrInstance inst, XrEventDataBuffer* event) {
+    XrResult r = xrPollEvent(inst, event);
+    if (r == XR_SUCCESS && event->type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+        auto state = reinterpret_cast<XrEventDataSessionStateChanged*>(event);
+        std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+        if (state->session == g_session) {
+            g_focused = state->state == XR_SESSION_STATE_FOCUSED;
+            if (!g_focused) g_pointerHit = false;
+        }
+    }
+    return r;
+}
+
+XrResult XRAPI_CALL wrappedCreateAction(XrActionSet set, const XrActionCreateInfo* ci, XrAction* out) {
+    XrResult r = xrCreateAction(set, ci, out);
+    if (XR_SUCCEEDED(r)) {
+        std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+        auto& paths = g_actionPaths[*out];
+        if (ci->countSubactionPaths) paths.assign(ci->subactionPaths, ci->subactionPaths + ci->countSubactionPaths);
+    }
+    return r;
+}
+
+Binding binding_for(XrAction action, XrPath hand) {
+    auto found = g_actionPaths.find(action);
+    if (found != g_actionPaths.end() && found->second.empty()) hand = XR_NULL_PATH;
+    return {action, hand};
+}
+
+XrResult XRAPI_CALL wrappedSuggestInteractionProfileBindings(
+        XrInstance inst, const XrInteractionProfileSuggestedBinding* bindings) {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    XrResult r = xrSuggestInteractionProfileBindings(inst, bindings);
+    for (uint32_t i = 0; i < bindings->countSuggestedBindings; i++) {
+        char path[XR_MAX_PATH_LENGTH]{};
+        uint32_t len = 0;
+        auto& b = bindings->suggestedBindings[i];
+        if (XR_FAILED(xrPathToString(inst, b.binding, sizeof(path), &len, path))) continue;
+        const XrPath handPath = std::strncmp(path, "/user/hand/left/", 16) == 0 ? g_leftPath :
+                                std::strncmp(path, "/user/hand/right/", 17) == 0 ? g_rightPath : XR_NULL_PATH;
+        if (!std::strcmp(path, "/user/hand/left/input/grip/pose")) g_leftGrip = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/left/input/aim/pose")) g_leftAim = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/right/input/grip/pose")) g_rightGrip = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/right/input/aim/pose")) g_rightAim = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/right/input/trigger/value")) g_rightTrigger = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/left/input/trigger/value")) g_leftTrigger = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/left/input/squeeze/value")) g_leftGripValue = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/right/input/squeeze/value")) g_rightGripValue = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/left/input/x/click")) g_leftX = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/left/input/y/click")) g_leftY = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/right/input/a/click")) g_rightA = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/right/input/b/click")) g_rightB = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/left/input/menu/click")) g_leftMenu = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/right/input/menu/click")) g_rightMenu = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/left/input/thumbstick")) g_leftStick = binding_for(b.action, handPath);
+        else if (!std::strcmp(path, "/user/hand/right/input/thumbstick")) g_rightStick = binding_for(b.action, handPath);
+    }
+    return r;
+}
+
+void capture_game_space(XrAction action, XrPath subactionPath, XrSpace space) {
+    if (!action || !space || is_own_action(action)) return;
+    auto matches = [&](const Binding& b) { return b.action && action == b.action; };
+    const bool gripAction = matches(g_leftGrip) || matches(g_rightGrip);
+    const bool aimAction = matches(g_leftAim) || matches(g_rightAim);
+    if (!gripAction && !aimAction) return;
+    int side = 0;
+    if (subactionPath == g_leftPath) side = -1;
+    else if (subactionPath == g_rightPath) side = 1;
+    else {
+        auto it = g_actionPaths.find(action);
+        if (it != g_actionPaths.end() && it->second.size() == 1) {
+            if (it->second[0] == g_leftPath) side = -1;
+            else if (it->second[0] == g_rightPath) side = 1;
+        }
+        if (side == 0) {
+            const bool left = matches(g_leftGrip) || matches(g_leftAim);
+            const bool right = matches(g_rightGrip) || matches(g_rightAim);
+            if (left && !right) side = -1;
+            else if (right && !left) side = 1;
+        }
+    }
+    if (side == 0) {
+        PV_LOG("game pose space action=%p has ambiguous hand; relying on own actions", (void*) action);
+        return;
+    }
+    if (side < 0) {
+        if (gripAction) g_leftGripSpace = space;
+        if (aimAction) g_leftAimSpace = space;
+    } else {
+        if (gripAction) g_rightGripSpace = space;
+        if (aimAction) g_rightAimSpace = space;
+    }
+    PV_LOG("captured game pose space hand=%s action=%p", side < 0 ? "L" : "R", (void*) action);
+}
+
+XrResult XRAPI_CALL wrappedCreateActionSpace(XrSession s, const XrActionSpaceCreateInfo* ci, XrSpace* out) {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    XrResult r = xrCreateActionSpace(s, ci, out);
+    if (XR_SUCCEEDED(r) && s == g_session && ci && out) {
+        // Always resolve the hand from subactionPath first. Games may share a
+        // single pose action between both hands, so matching on action alone
+        // would overwrite the left space and leave the right space unset.
+        capture_game_space(ci->action, ci->subactionPath, *out);
+    }
+    return r;
+}
+
+XrResult XRAPI_CALL wrappedAttachSessionActionSets(XrSession s, const XrSessionActionSetsAttachInfo* info) {
+    std::vector<XrActionSet> sets;
+    XrSessionActionSetsAttachInfo copy{};
+    const XrSessionActionSetsAttachInfo* use = info;
+    bool merged = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+        if (info && s == g_session && ensure_own_actions_locked()) {
+            if (info->countActionSets && info->actionSets)
+                sets.assign(info->actionSets, info->actionSets + info->countActionSets);
+            if (std::find(sets.begin(), sets.end(), g_ownSet) == sets.end()) sets.push_back(g_ownSet);
+            copy = *info;
+            copy.countActionSets = uint32_t(sets.size());
+            copy.actionSets = sets.data();
+            use = &copy;
+            merged = true;
+        }
+    }
+    const XrResult r = xrAttachSessionActionSets(s, use);
+    if (s == g_session) {
+        std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+        if (merged && XR_SUCCEEDED(r) && g_ownSet) {
+            g_ownAttached = true;
+            PV_LOG("own action set attached (%u total action sets)", copy.countActionSets);
+        } else if (merged && XR_FAILED(r)) {
+            PV_LOG("attach session action sets failed: %d", int(r));
+        }
+    }
+    return r;
+}
+
+void process_a_edge_locked(bool aDown) {
+    if (aDown) {
+        if (!g_aOwned) {
+            g_aOwned = true;
+            const bool next = !g_visible.load();
+            g_visible = next;
+            g_clickArmed = false;
+            ++g_toggleCount;
+            if (next) g_error.clear();
+            PV_LOG("menu %s (A pressed, toggles=%u)", next ? "OPEN" : "CLOSED", g_toggleCount);
+        }
+    } else {
+        g_aOwned = false;
+    }
+}
+
+XrResult XRAPI_CALL wrappedSyncActions(XrSession s, const XrActionsSyncInfo* info) {
+    std::vector<XrActiveActionSet> active;
+    XrActionsSyncInfo copy{};
+    const XrActionsSyncInfo* use = info;
+    if (info && s == g_session) {
+        std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+        if (g_ownSet && g_ownAttached) {
+            if (info->countActiveActionSets && info->activeActionSets)
+                active.assign(info->activeActionSets, info->activeActionSets + info->countActiveActionSets);
+            bool present = false;
+            for (const auto& entry : active) {
+                if (entry.actionSet == g_ownSet) {
+                    present = true;
+                    break;
+                }
+            }
+            if (!present) active.push_back({g_ownSet, XR_NULL_PATH});
+            copy = *info;
+            copy.countActiveActionSets = uint32_t(active.size());
+            copy.activeActionSets = active.data();
+            use = &copy;
+        }
+    }
+    XrResult r = xrSyncActions(s, use);
+    if (XR_SUCCEEDED(r) && s == g_session) {
+        std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+        // Prefer the overlay's own right-A action; fall back to the game's
+        // mirrored action when the own action set is inactive/unavailable.
+        const bool aDown = preferred_value(g_ownRightA, g_rightA, true) > .5f;
+        if (aDown) g_input.buttons |= 1u << 2;
+        else g_input.buttons &= ~(1u << 2);
+        process_a_edge_locked(aDown);
+    }
+    return r;
+}
+
+XrResult XRAPI_CALL wrappedGetActionStateFloat(XrSession s, const XrActionStateGetInfo* gi, XrActionStateFloat* state) {
+    XrResult r = xrGetActionStateFloat(s, gi, state);
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    if (XR_SUCCEEDED(r) && s == g_session && suppress_game_action(gi)) {
+        state->currentState = 0;
+        state->changedSinceLastSync = XR_FALSE;
+    }
+    return r;
+}
+
+XrResult XRAPI_CALL wrappedGetActionStateBoolean(XrSession s, const XrActionStateGetInfo* gi, XrActionStateBoolean* state) {
+    XrResult r = xrGetActionStateBoolean(s, gi, state);
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    if (XR_SUCCEEDED(r) && s == g_session && suppress_game_action(gi)) {
+        state->currentState = XR_FALSE;
+        state->changedSinceLastSync = XR_FALSE;
+    }
+    return r;
+}
+
+XrResult XRAPI_CALL wrappedGetActionStateVector2f(XrSession s, const XrActionStateGetInfo* gi, XrActionStateVector2f* state) {
+    XrResult r = xrGetActionStateVector2f(s, gi, state);
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    if (XR_SUCCEEDED(r) && s == g_session && suppress_game_action(gi)) {
+        state->currentState.x = 0;
+        state->currentState.y = 0;
+        state->changedSinceLastSync = XR_FALSE;
+    }
+    return r;
+}
+
+XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    std::lock_guard<std::recursive_mutex> queueLock(g_queueMutex);
+    ++g_frames;
+    if (s != g_session || g_graphicsMode == GraphicsMode::None) return xrEndFrame(s, info);
+    if (!g_enabled) {
+        if (g_imgui || g_localSpace) cleanup();
+        return xrEndFrame(s, info);
+    }
+
+    // Drive SDK features every frame even while the menu is closed.
+    pvsdk::tick();
+
+    if (g_failed || !g_focused || !info->layerCount || info->layerCount >= g_maxLayers || info->layerCount >= 64)
+        return xrEndFrame(s, info);
+    if (g_graphicsMode == GraphicsMode::Vulkan && !g_queueSubmits.load()) {
+        g_error = "Waiting for Vulkan queue";
+        return xrEndFrame(s, info);
+    }
+    if (g_graphicsMode == GraphicsMode::OpenGLES && eglGetCurrentContext() != g_eglContext) {
+        g_error = "Waiting for GLES rendering context";
+        return xrEndFrame(s, info);
+    }
+    if (!make_spaces()) return xrEndFrame(s, info);
+    if (!g_imgui) {
+        const bool ok = g_graphicsMode == GraphicsMode::Vulkan ? create_renderer_vk() : create_renderer_gl();
+        if (!ok) {
+            g_failed = true;
+            cleanup();
+            return xrEndFrame(s, info);
+        }
+    }
+
+    ImGui::SetCurrentContext(g_imgui);
+    input_frame(info->displayTime);
+    if (!g_visible.load() || !g_poseValid) return xrEndFrame(s, info);
+
+    const bool due = !g_lastRenderedTime || info->displayTime - g_lastRenderedTime >= 25000000;
+    if (due || g_rendered.load() == 0) {
+        const auto begin = std::chrono::steady_clock::now();
+        const bool okay = g_graphicsMode == GraphicsMode::Vulkan ? render_vk(info->displayTime)
+                                                                 : render_gl(info->displayTime);
+        const float elapsed =
+                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        g_renderMs = g_renderMs == 0 ? elapsed : g_renderMs * .95f + elapsed * .05f;
+        if (okay) g_lastRenderedTime = info->displayTime;
+        // A transient swapchain timeout is retried on the next frame; rendering
+        // failures keep the UI usable instead of permanently latching "failed".
+    }
+    if (!g_rendered.load()) return xrEndFrame(s, info);
+
+    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    quad.space = g_localSpace;
+    quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    quad.subImage.swapchain = g_swapchain;
+    quad.subImage.imageRect = {{0, 0}, {int32_t(kCanvasW), int32_t(kCanvasH)}};
+    quad.pose = g_panelPose;
+    quad.size = {g_panelWidth, g_panelWidth * kQuadAspect};
+    const XrCompositionLayerBaseHeader* layers[65];
+    std::copy_n(info->layers, info->layerCount, layers);
+    layers[info->layerCount] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+    XrFrameEndInfo copy = *info;
+    copy.layerCount = info->layerCount + 1;
+    copy.layers = layers;
+    const XrResult endResult = xrEndFrame(s, &copy);
+    if (XR_SUCCEEDED(endResult)) ++g_layersInjected;
+    return endResult;
+}
+
+VkResult VKAPI_CALL wrappedVkSubmit(VkQueue q, uint32_t count, const VkSubmitInfo* info, VkFence f) {
+    std::lock_guard<std::recursive_mutex> lock(g_queueMutex);
+    ++g_queueSubmits;
+    return g_realQueueSubmit(q, count, info, f);
+}
+
+VkResult VKAPI_CALL wrappedVkSubmit2(VkQueue q, uint32_t count, const VkSubmitInfo2* info, VkFence f) {
+    std::lock_guard<std::recursive_mutex> lock(g_queueMutex);
+    ++g_queueSubmits;
+    return g_realQueueSubmit2(q, count, info, f);
+}
+
+VkResult VKAPI_CALL wrappedVkWaitIdle(VkQueue q) {
+    std::lock_guard<std::recursive_mutex> lock(g_queueMutex);
+    return g_realQueueWaitIdle(q);
+}
+
+VkResult VKAPI_CALL wrappedVkBindSparse(VkQueue q, uint32_t count, const VkBindSparseInfo* info, VkFence f) {
+    std::lock_guard<std::recursive_mutex> lock(g_queueMutex);
+    return g_realQueueBindSparse(q, count, info, f);
+}
+
+VkResult VKAPI_CALL wrappedVkPresent(VkQueue q, const VkPresentInfoKHR* info) {
+    std::lock_guard<std::recursive_mutex> lock(g_queueMutex);
+    return g_realQueuePresent(q, info);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Exported API consumed by frida/pavlov_spawn.js
+// ---------------------------------------------------------------------------
+PV_API int pv_bind(XrInstance inst, PFN_xrGetInstanceProcAddr gipa) {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    if (g_instance == inst && inst != XR_NULL_HANDLE) return 1;
+    g_instance = inst;
+    g_actionPaths.clear();
+    clear_own_action_fields();
+    g_leftGrip = g_leftAim = g_rightGrip = g_rightAim = {};
+    g_leftTrigger = g_rightTrigger = g_leftGripValue = g_rightGripValue = {};
+    g_leftX = g_leftY = g_rightA = g_rightB = g_leftMenu = g_rightMenu = {};
+    g_leftStick = g_rightStick = {};
+#define PV_LOAD_XR(n) \
+    if (XR_FAILED(gipa(inst, "xr" #n, reinterpret_cast<PFN_xrVoidFunction*>(&xr##n)))) { \
+        g_error = "Missing xr" #n; \
+        PV_ERR("%s", g_error.c_str()); \
+        g_instance = XR_NULL_HANDLE; \
+        return 0; \
+    }
+    PV_XR_FUNCTIONS(PV_LOAD_XR)
+#undef PV_LOAD_XR
+    xrStringToPath(inst, "/user/hand/left", &g_leftPath);
+    xrStringToPath(inst, "/user/hand/right", &g_rightPath);
+    pvsdk::init();
+    PV_LOG("bound OpenXR instance %p (gipa=%p)", (void*) inst, (void*) gipa);
+    return 1;
+}
+
+PV_API void* pv_xr_wrapper(const char* name) {
+    if (!name) return nullptr;
+#define PV_WRAP(n) if (!std::strcmp(name, "xr" #n)) return reinterpret_cast<void*>(wrapped##n);
+    PV_WRAP(CreateSession)
+    PV_WRAP(DestroySession)
+    PV_WRAP(DestroyInstance)
+    PV_WRAP(EndFrame)
+    PV_WRAP(PollEvent)
+    PV_WRAP(SuggestInteractionProfileBindings)
+    PV_WRAP(CreateAction)
+    PV_WRAP(GetActionStateFloat)
+    PV_WRAP(GetActionStateBoolean)
+    PV_WRAP(GetActionStateVector2f)
+    PV_WRAP(AttachSessionActionSets)
+    PV_WRAP(SyncActions)
+    PV_WRAP(CreateActionSpace)
+#undef PV_WRAP
+    return nullptr;
+}
+
+PV_API void* pv_vk_wrapper(const char* name, void* original) {
+    if (!name) return nullptr;
+#define PV_WRAP_VK(n, member) \
+    if (!std::strcmp(name, "vkQueue" #n)) { \
+        if (original && !member) member = reinterpret_cast<decltype(member)>(original); \
+        return reinterpret_cast<void*>(wrappedVk##n); \
+    }
+    PV_WRAP_VK(Submit, g_realQueueSubmit)
+    PV_WRAP_VK(Submit2, g_realQueueSubmit2)
+    PV_WRAP_VK(WaitIdle, g_realQueueWaitIdle)
+    PV_WRAP_VK(BindSparse, g_realQueueBindSparse)
+#undef PV_WRAP_VK
+    if (!std::strcmp(name, "vkQueueSubmit2KHR")) {
+        if (original && !g_realQueueSubmit2) g_realQueueSubmit2 = reinterpret_cast<PFN_vkQueueSubmit2>(original);
+        return reinterpret_cast<void*>(wrappedVkSubmit2);
+    }
+    if (!std::strcmp(name, "vkQueuePresentKHR")) {
+        if (original && !g_realQueuePresent) g_realQueuePresent = reinterpret_cast<PFN_vkQueuePresentKHR>(original);
+        return reinterpret_cast<void*>(wrappedVkPresent);
+    }
+    return nullptr;
+}
+
+PV_API void pv_stop() {
+    g_enabled = false;
+    g_visible = false;
+}
+
+PV_API void pv_show(int value) {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    g_visible = value != 0;
+    g_clickArmed = false;
+    if (!value) g_aOwned = true;  // ignore A hold until released
+}
+
+PV_API void pv_toggle() {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    g_visible = !g_visible.load();
+    g_clickArmed = false;
+}
+
+PV_API int pv_visible() { return g_visible.load() ? 1 : 0; }
+
+PV_API int pv_click_point(int x, int y, int down) {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    if (!g_imgui) return 0;
+    ImGui::SetCurrentContext(g_imgui);
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(float(x), float(y));
+    io.AddMouseButtonEvent(0, down != 0);
+    return 1;
+}
+
+PV_API const char* pv_debug() {
+    static thread_local char text[2048];
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
+    const auto& input = g_input;
+    std::snprintf(text, sizeof(text),
+                  "mode=%s session=%d focus=%d backend=%d visible=%d pose=%d hit=%d rendered=%u clicks=%u "
+                  "toggles=%u frames=%u queueSubmits=%u cpu_ms=%.2f layers=%u maxLayers=%u panel=%.2f "
+                  "input=%.2f,%.2f,%.2f,%.2f rt=%.2f buttons=0x%x aOwned=%d glctx=%d error=%s sdk=%s",
+                  g_graphicsMode == GraphicsMode::Vulkan ? "vk" : g_graphicsMode == GraphicsMode::OpenGLES ? "gles" : "pending",
+                  g_session != XR_NULL_HANDLE, g_focused, g_backend, g_visible.load(), g_poseValid, g_pointerHit,
+                  g_rendered.load(), g_inputClicks, g_toggleCount, g_frames, g_queueSubmits.load(), g_renderMs,
+                  g_layersInjected.load(), g_maxLayers, g_panelWidth, input.lx, input.ly, input.rx, input.ry, input.rt, input.buttons,
+                  g_aOwned, (int) (eglGetCurrentContext() == g_eglContext), g_error.c_str(), pvsdk::status());
+    return text;
+}

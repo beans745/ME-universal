@@ -679,6 +679,9 @@ What is in this folder
   ondevice\                On-device arm64 stealth bundle (me-device.zip,
                            me.sh, COMMAND.txt) for rooted Quest / Android shells.
   app\src\, gradle\, ...   Source and Gradle project for rebuilding.
+  pavlov-menu\             Standalone Pavlov/UE 5.1 OpenXR port source,
+                           build.ps1, Frida spawn loader and test harness
+                           (offline-validated; see pavlov-menu\README.md).
 
   The patched stealth engine is unpacked once into the user cache:
     Windows: %LOCALAPPDATA%\MEUniversal\
@@ -723,6 +726,32 @@ Injection and compatibility notes
     "sensorhub" Frida server or removes its existing ADB forward.
   - Visible branding is "ME universal" / "ME"; internal symbols and files keep
     their original names.
+  - A separate standalone Pavlov (Unreal Engine 5.1 / OpenXR) adaptation lives
+    in pavlov-menu\ (source, build.ps1, Frida spawn loader, test harness and
+    its own README.md). See the Pavlov section below.
+
+Pavlov Shack (Unreal Engine 5.1 / OpenXR) - pavlov-menu\
+-------------------------------------------------------
+  - Separate arm64 library (libIIPavlovMenu.so) and spawn-time Frida loader
+    for com.vankrupt.pavlov; it does not replace libIIUniversalMenu.so or
+    change the Unity/Quest injector or web GUI. Private/offline lobbies only.
+  - Build from pavlov-menu\ with "powershell -File build.ps1 -Clean" (NDK r27c
+    + CMake 3.22.1); output is build\libIIPavlovMenu.stripped.so.
+  - Live test harness: "python frida\pavlov_test.py --seconds 20" from
+    pavlov-menu\ (requires rooted headset, adb, Python frida; default serial
+    10.0.0.49:5555, override with --serial). The harness force-stops Pavlov
+    and injects at spawn; never inject into an already-running/injected
+    process.
+  - UE runtime discovery reads libUnreal.so mappings, GObjects and FNamePool
+    and validates the UStruct layout before any write. If the runtime cannot
+    be resolved, the menu still renders with tracked no-op mods and
+    diagnostics; Engine > Run Engine Probe rescans on demand. Bound at this
+    stage: movement speed/crouch/jump/gravity/air control/friction/ice/high
+    jump/moon jump/low gravity fields and camera FOV. Other mods remain safe
+    no-ops until mapped.
+  - Status: offline-validated (clean build, host OpenXR hook test, synthetic
+    UE memory-model test); live headset testing is still pending. This build
+    does not yet have a live-verified in-game result.
 
 Soundboard web GUI (always on, full menu control)
 ------------------------------------------------

@@ -1,0 +1,327 @@
+'use strict';
+// Spawn-time loader for the II Pavlov Unreal/OpenXR menu.
+// Writes libIIPavlovMenu.so into the app's own files dir via Frida, dlopens it
+// there, then hooks the OpenXR loader and Vulkan dispatch entry points before
+// the game's OpenXR session is created.
+function log(s) { send({ t: 'log', m: String(s) }); }
+function dbg(s) { send({ t: 'dbg', m: String(s) }); }
+
+const LIB_PATH = '__LIB_PATH__';
+const LIB_DIR = LIB_PATH.substring(0, LIB_PATH.lastIndexOf('/'));
+
+let pvBind = null, pvXrWrapper = null, pvVkWrap = null, pvDebug = null;
+let pvStop = null, pvShow = null, pvToggle = null, pvVisible = null, pvClick = null;
+let bound = false, busy = false, libReady = false, xrHooked = false, vkHooked = false;
+let xrLoaderName = '';
+let xrGipaAddr = null;
+const xrCache = new Map();
+const vkCache = new Map();
+const xrDirectRefs = [];
+
+function libc() { return Process.getModuleByName('libc.so'); }
+
+function errno() {
+  try {
+    const e = libc().getExportByName('__errno');
+    if (!e) return -999;
+    const p = new NativeFunction(e, 'pointer', [])();
+    return p.readS32();
+  } catch (e) { return -998; }
+}
+
+function ensureDir(path) {
+  try {
+    const mkdir = new NativeFunction(libc().getExportByName('mkdir'), 'int', ['pointer', 'int']);
+    const r = mkdir(Memory.allocUtf8String(path), 0x1ff);
+    log('mkdir ' + path + ' -> ' + r + ' errno=' + (r === 0 ? 0 : errno()));
+  } catch (e) { log('mkdir ' + path + ' err ' + e); }
+}
+
+function writeBytes(path, bytes) {
+  const open = new NativeFunction(libc().getExportByName('open'), 'int', ['pointer', 'int', 'int']);
+  const write = new NativeFunction(libc().getExportByName('write'), 'int', ['int', 'pointer', 'size_t']);
+  const close = new NativeFunction(libc().getExportByName('close'), 'int', ['int']);
+  const fd = open(Memory.allocUtf8String(path), 0x241 /* O_WRONLY|O_CREAT|O_TRUNC */, 0x1ed);
+  if (fd < 0) { log('open ' + path + ' failed fd=' + fd + ' errno=' + errno()); return false; }
+  let off = 0;
+  const u8 = new Uint8Array(bytes);
+  const chunk = 65536;
+  const buf = Memory.alloc(chunk);
+  while (off < u8.length) {
+    const n = Math.min(chunk, u8.length - off);
+    buf.writeByteArray(u8.subarray(off, off + n));
+    const w = write(fd, buf, n);
+    if (w <= 0) { log('write failed at ' + off + ' ret ' + w + ' errno=' + errno()); close(fd); return false; }
+    off += w;
+  }
+  close(fd);
+  return true;
+}
+
+function initLib() {
+  try {
+    const dl = Process.getModuleByName('libdl.so');
+    const dlopen = new NativeFunction(dl.getExportByName('dlopen'), 'pointer', ['pointer', 'int']);
+    const dlsym = new NativeFunction(dl.getExportByName('dlsym'), 'pointer', ['pointer', 'pointer']);
+    const dlerror = new NativeFunction(dl.getExportByName('dlerror'), 'pointer', []);
+    const h = dlopen(Memory.allocUtf8String(LIB_PATH), 2 /* RTLD_NOW */);
+    if (h.isNull()) {
+      const e = dlerror();
+      log('dlopen failed: ' + (e.isNull() ? '?' : e.readCString()));
+      return false;
+    }
+    log('dlopen ok ' + h);
+    function sym(name) {
+      const p = dlsym(h, Memory.allocUtf8String(name));
+      return p.isNull() ? null : p;
+    }
+    const pBind = sym('pv_bind');
+    const pXr = sym('pv_xr_wrapper');
+    const pVk = sym('pv_vk_wrapper');
+    const pDbg = sym('pv_debug');
+    const pStop = sym('pv_stop');
+    const pShow = sym('pv_show');
+    const pToggle = sym('pv_toggle');
+    const pVisible = sym('pv_visible');
+    const pClick = sym('pv_click_point');
+    log('syms bind=' + pBind + ' xr=' + pXr + ' vk=' + pVk + ' dbg=' + pDbg +
+        ' toggle=' + pToggle + ' show=' + pShow + ' visible=' + pVisible + ' click=' + pClick);
+    if (!pBind || !pXr || !pVk || !pDbg) { log('missing required exports'); return false; }
+    pvBind = new NativeFunction(pBind, 'int', ['pointer', 'pointer']);
+    pvXrWrapper = new NativeFunction(pXr, 'pointer', ['pointer']);
+    pvVkWrap = new NativeFunction(pVk, 'pointer', ['pointer', 'pointer']);
+    pvDebug = new NativeFunction(pDbg, 'pointer', []);
+    if (pStop) pvStop = new NativeFunction(pStop, 'void', []);
+    if (pShow) pvShow = new NativeFunction(pShow, 'void', ['int']);
+    if (pToggle) pvToggle = new NativeFunction(pToggle, 'void', []);
+    if (pVisible) pvVisible = new NativeFunction(pVisible, 'int', []);
+    if (pClick) pvClick = new NativeFunction(pClick, 'int', ['int', 'int', 'int']);
+    libReady = true;
+    return true;
+  } catch (e) {
+    log('initLib error: ' + e.stack);
+    return false;
+  }
+}
+
+recv('lib', function (msg, data) {
+  try {
+    if (!data) { log('lib recv: no data'); send({ t: 'lib-ready', ok: false }); return; }
+    const bytes = data instanceof ArrayBuffer ? data : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    const ok = writeBytes(LIB_PATH, bytes);
+    log('lib written ' + bytes.byteLength + ' bytes ok=' + ok);
+    if (ok) initLib();
+    send({ t: 'lib-ready', ok: ok && libReady });
+  } catch (e) {
+    log('lib recv error: ' + e.stack);
+    send({ t: 'lib-ready', ok: false });
+  }
+});
+
+function xrWrap(name) {
+  if (!pvXrWrapper) return null;
+  if (xrCache.has(name)) return xrCache.get(name);
+  const p = pvXrWrapper(Memory.allocUtf8String(name));
+  if (p.isNull()) return null;
+  xrCache.set(name, p);
+  return p;
+}
+
+function vkWrap(name, original) {
+  if (!pvVkWrap) return original;
+  if (vkCache.has(name)) return vkCache.get(name);
+  const p = pvVkWrap(Memory.allocUtf8String(name), original);
+  if (p.isNull()) return original;
+  vkCache.set(name, p);
+  return p;
+}
+
+const XR_WRAPPED = new Set([
+  'xrCreateSession', 'xrDestroySession', 'xrDestroyInstance', 'xrEndFrame', 'xrPollEvent',
+  'xrSuggestInteractionProfileBindings', 'xrCreateAction', 'xrGetActionStateFloat',
+  'xrGetActionStateBoolean', 'xrGetActionStateVector2f', 'xrAttachSessionActionSets',
+  'xrSyncActions', 'xrCreateActionSpace'
+]);
+
+// Direct loader-export hooks cover game code that resolves OpenXR symbols at
+// link/dlsym time instead of going through xrGetInstanceProcAddr. Until
+// pv_bind has run the callback falls back to the saved original function.
+const XR_DIRECT_SIGNATURES = {
+  xrCreateSession: ['pointer', 'pointer', 'pointer'],
+  xrDestroySession: ['pointer'],
+  xrDestroyInstance: ['pointer'],
+  xrEndFrame: ['pointer', 'pointer'],
+  xrPollEvent: ['pointer', 'pointer'],
+  xrSuggestInteractionProfileBindings: ['pointer', 'pointer'],
+  xrCreateAction: ['pointer', 'pointer', 'pointer'],
+  xrGetActionStateFloat: ['pointer', 'pointer', 'pointer'],
+  xrGetActionStateBoolean: ['pointer', 'pointer', 'pointer'],
+  xrGetActionStateVector2f: ['pointer', 'pointer', 'pointer'],
+  xrAttachSessionActionSets: ['pointer', 'pointer'],
+  xrSyncActions: ['pointer', 'pointer'],
+  xrCreateActionSpace: ['pointer', 'pointer', 'pointer']
+};
+const xrDirectHooked = new Set();
+
+// Bind the C++ overlay to the OpenXR instance. Called from the gipa hook on
+// the first instance-level lookup, or from the direct xrCreateSession hook if
+// the game never resolves its entry points through gipa.
+function tryBind(inst, gipaAddr, via) {
+  if (bound || busy || !inst || inst.isNull() || !gipaAddr || !pvBind) return;
+  busy = true;
+  try {
+    const r = pvBind(inst, gipaAddr);
+    let d = '';
+    try { d = pvDebug().readCString(); } catch (e) { }
+    log('pv_bind via ' + via + ' -> ' + r + ' (' + d + ')');
+    if (r) bound = true;
+  } catch (e) {
+    log('pv_bind threw: ' + e.stack);
+  }
+  busy = false;
+}
+
+function installDirectXrHooks(mod) {
+  for (const name of Object.keys(XR_DIRECT_SIGNATURES)) {
+    if (xrDirectHooked.has(name)) continue;
+    const argTypes = XR_DIRECT_SIGNATURES[name];
+    let exp = null;
+    try { exp = mod.findExportByName(name); } catch (e) { }
+    if (!exp) { log('direct xr hook missing export ' + name + ' in ' + mod.name); continue; }
+    // Must be created before Interceptor.replace so the callback can invoke
+    // the original export without recursing back into the replacement.
+    const original = new NativeFunction(exp, 'int', argTypes);
+    let cachedFn = null;
+    const cb = new NativeCallback(function () {
+      const args = [];
+      for (let i = 0; i < arguments.length; i++) args.push(arguments[i]);
+      if (!bound && !busy && name === 'xrCreateSession' && args.length >= 1 && xrGipaAddr) {
+        tryBind(args[0], xrGipaAddr, 'direct');
+      }
+      if (bound) {
+        try {
+          if (!cachedFn) {
+            const w = xrWrap(name);
+            if (w && !w.isNull()) cachedFn = new NativeFunction(w, 'int', argTypes);
+          }
+          if (cachedFn) return cachedFn.apply(null, args);
+        } catch (e) {
+          log('direct xr ' + name + ' wrapper error: ' + e);
+        }
+      }
+      try { return original.apply(null, args); } catch (e) {
+        log('direct xr ' + name + ' original error: ' + e);
+        return -1;
+      }
+    }, 'int', argTypes);
+    try {
+      Interceptor.replace(exp, cb);
+      xrDirectRefs.push({ name: name, cb: cb, original: original });
+      xrDirectHooked.add(name);
+      log('direct xr hook ' + name + ' @ ' + exp);
+    } catch (e) {
+      log('direct xr hook ' + name + ' failed: ' + e);
+    }
+  }
+}
+
+function hookXr(mod) {
+  if (xrHooked) return;
+  const gipa = mod.findExportByName('xrGetInstanceProcAddr');
+  if (!gipa) { log('xrGetInstanceProcAddr export missing in ' + mod.name); return; }
+  xrHooked = true;
+  xrLoaderName = mod.name;
+  xrGipaAddr = gipa;
+  installDirectXrHooks(mod);
+  log('hooking xrGetInstanceProcAddr in ' + mod.name + ' @ ' + gipa);
+  Interceptor.attach(gipa, {
+    onEnter(args) {
+      this.fn = null;
+      this.outPtr = args[2];
+      try { this.fn = args[1].isNull() ? null : args[1].readCString(); } catch (e) { }
+      if (!bound && !busy && !args[0].isNull()) tryBind(args[0], gipa, 'gipa');
+    },
+    onLeave(retval) {
+      if (busy || !bound || !this.fn || !this.outPtr || this.outPtr.isNull()) return;
+      if (retval.toInt32() < 0) return;
+      if (!XR_WRAPPED.has(this.fn)) return;
+      try {
+        const w = xrWrap(this.fn);
+        if (w && !w.isNull()) this.outPtr.writePointer(w);
+      } catch (e) { log('xr wrap error ' + this.fn + ': ' + e); }
+    }
+  });
+}
+
+function hookVk(mod) {
+  if (vkHooked) return;
+  for (const fnName of ['vkGetDeviceProcAddr', 'vkGetInstanceProcAddr']) {
+    let exp = null;
+    try { exp = mod.findExportByName(fnName); } catch (e) { }
+    if (!exp) { log(fnName + ' missing in ' + mod.name); continue; }
+    if (!vkHooked) { vkHooked = true; log('hooking ' + fnName + ' in ' + mod.name + ' @ ' + exp); }
+    Interceptor.attach(exp, {
+      onEnter(args) {
+        this.fn = null;
+        try { this.fn = args[1].isNull() ? null : args[1].readCString(); } catch (e) { }
+      },
+      onLeave(retval) {
+        if (!this.fn || retval.isNull()) return;
+        const n = this.fn;
+        if (n === 'vkQueueSubmit' || n === 'vkQueueSubmit2' || n === 'vkQueueSubmit2KHR' ||
+            n === 'vkQueueWaitIdle' || n === 'vkQueueBindSparse' || n === 'vkQueuePresentKHR') {
+          try {
+            const w = vkWrap(n, retval);
+            if (w && !w.isNull()) retval.replace(w);
+          } catch (e) { log('vk wrap error ' + n + ': ' + e); }
+        }
+      }
+    });
+  }
+}
+
+const poll = setInterval(function () {
+  if (!xrHooked) {
+    let m = null;
+    try { m = Process.findModuleByName('libopenxr_loader.so'); } catch (e) { }
+    if (!m) {
+      try { m = Process.findModuleByName('libopenxr_loader_real.so'); } catch (e) { }
+    }
+    if (m) hookXr(m);
+  }
+  if (!vkHooked) {
+    let m = null; try { m = Process.findModuleByName('libvulkan.so'); } catch (e) { }
+    if (m) hookVk(m);
+  }
+  if (xrHooked && vkHooked) clearInterval(poll);
+}, 4);
+
+let lastDbg = '';
+const dbgTimer = setInterval(function () {
+  if (!pvDebug) return;
+  try {
+    const s = pvDebug().readCString();
+    if (s !== lastDbg) { lastDbg = s; dbg(s); }
+  } catch (e) { }
+}, 250);
+
+function readDebug() {
+  if (!pvDebug) return '';
+  try { return pvDebug().readCString(); } catch (e) { return 'ERR ' + e; }
+}
+
+rpc.exports = {
+  state() {
+    return {
+      libReady: libReady, bound: bound, xrHooked: xrHooked, vkHooked: vkHooked,
+      xrLoaderName: xrLoaderName, libPath: LIB_PATH, debug: readDebug(),
+      visible: pvVisible ? pvVisible() : -1
+    };
+  },
+  debug() { return readDebug(); },
+  visible() { return pvVisible ? pvVisible() : -1; },
+  toggle() { if (pvToggle) pvToggle(); return pvVisible ? pvVisible() : -1; },
+  show(v) { if (pvShow) pvShow(v ? 1 : 0); return pvVisible ? pvVisible() : -1; },
+  click(x, y, down) { return pvClick ? pvClick(x, y, down ? 1 : 0) : 0; },
+  stop() { if (pvStop) pvStop(); return 0; }
+};

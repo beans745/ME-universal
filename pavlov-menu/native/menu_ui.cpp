@@ -1,0 +1,944 @@
+#include "menu_ui.hpp"
+#include "menu_mods.hpp"
+#include "ue_sdk.hpp"
+#include "imgui.h"
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+extern "C" const char* pv_debug();
+extern "C" int pv_visible();
+
+namespace pvui {
+namespace {
+
+constexpr float kCanvasW = 1600.f;
+constexpr float kCanvasH = 960.f;
+constexpr float kPanelX = 10.f, kPanelY = 10.f, kPanelW = 1580.f, kPanelH = 940.f;
+constexpr float kSideX = 20.f, kSideY = 20.f, kSideW = 296.f, kSideH = 920.f;
+constexpr float kMainX = 338.f, kMainRight = 1568.f;
+constexpr float kMainW = kMainRight - kMainX;
+
+struct Theme {
+    const char* name;
+    ImVec4 a, b, on;
+};
+
+const Theme kThemes[13] = {
+    {"Galaxy",  {0.36f, 0.50f, 1.00f, 1.f}, {1.00f, 0.36f, 0.86f, 1.f}, {0.08f, 0.14f, 0.46f, 0.97f}},
+    {"Neon",    {0.08f, 0.86f, 0.96f, 1.f}, {0.86f, 0.20f, 0.96f, 1.f}, {0.085f, 0.40f, 0.28f, 0.97f}},
+    {"Cyber",   {0.20f, 0.42f, 1.00f, 1.f}, {0.62f, 0.24f, 1.00f, 1.f}, {0.10f, 0.30f, 0.62f, 0.97f}},
+    {"Sunset",  {1.00f, 0.46f, 0.18f, 1.f}, {1.00f, 0.20f, 0.52f, 1.f}, {0.52f, 0.24f, 0.10f, 0.97f}},
+    {"Toxic",   {0.36f, 0.96f, 0.18f, 1.f}, {0.80f, 1.00f, 0.16f, 1.f}, {0.12f, 0.42f, 0.14f, 0.97f}},
+    {"Ice",     {0.48f, 0.80f, 1.00f, 1.f}, {0.82f, 0.94f, 1.00f, 1.f}, {0.10f, 0.34f, 0.48f, 0.97f}},
+    {"Blood",   {0.96f, 0.12f, 0.12f, 1.f}, {1.00f, 0.42f, 0.16f, 1.f}, {0.46f, 0.09f, 0.10f, 0.97f}},
+    {"Gold",    {1.00f, 0.78f, 0.20f, 1.f}, {1.00f, 0.94f, 0.58f, 1.f}, {0.42f, 0.30f, 0.08f, 0.97f}},
+    {"Mono",    {0.80f, 0.84f, 0.92f, 1.f}, {0.96f, 0.98f, 1.00f, 1.f}, {0.20f, 0.24f, 0.30f, 0.97f}},
+    {"Ocean",   {0.14f, 0.62f, 0.96f, 1.f}, {0.25f, 0.92f, 0.88f, 1.f}, {0.05f, 0.24f, 0.46f, 0.97f}},
+    {"Amber",   {1.00f, 0.62f, 0.10f, 1.f}, {1.00f, 0.88f, 0.42f, 1.f}, {0.46f, 0.24f, 0.04f, 0.97f}},
+    {"Sakura",  {1.00f, 0.62f, 0.78f, 1.f}, {1.00f, 0.86f, 0.92f, 1.f}, {0.46f, 0.20f, 0.30f, 0.97f}},
+    {"Void",    {0.52f, 0.42f, 0.96f, 1.f}, {0.14f, 0.70f, 0.94f, 1.f}, {0.12f, 0.08f, 0.34f, 0.97f}},
+};
+
+Settings g_settings;
+ImFont* g_title = nullptr;
+ImFont* g_header = nullptr;
+ImFont* g_body = nullptr;
+ImFont* g_small = nullptr;
+const std::vector<CategoryDef>* g_cats = nullptr;
+std::vector<int> g_offsets;
+std::vector<int> g_pages;
+std::unordered_map<std::string, int> g_modIndex;
+int g_settingsCat = -1;
+int g_category = 0;
+int g_activeCat = -1, g_activeMod = -1;
+std::string g_pendingRisk;
+double g_pendingRiskUntil = 0.0;
+bool g_closeRequest = false;
+bool g_inited = false;
+double g_time = 0.0;
+std::string g_probeText;
+bool g_probeRan = false;
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+ImVec4 mix(ImVec4 x, ImVec4 y, float t) {
+    return {x.x + (y.x - x.x) * t, x.y + (y.y - x.y) * t, x.z + (y.z - x.z) * t, x.w + (y.w - x.w) * t};
+}
+ImVec4 with_alpha(ImVec4 c, float a) { c.w = a; return c; }
+ImU32 col(ImVec4 c) { return ImGui::GetColorU32(c); }
+ImU32 col_a(ImVec4 c, float a) { c.w = a; return ImGui::GetColorU32(c); }
+
+const Theme& theme() { return kThemes[std::clamp(g_settings.theme, 0, 12)]; }
+
+void text(ImDrawList* dl, ImFont* font, ImVec2 pos, ImU32 color, const std::string& s) {
+    if (!font || s.empty()) return;
+    dl->AddText(font, font->FontSize, pos, color, s.c_str());
+}
+
+float text_w(ImFont* font, const std::string& s) {
+    if (!font || s.empty()) return 0.f;
+    return font->CalcTextSizeA(font->FontSize, FLT_MAX, 0.f, s.c_str()).x;
+}
+
+void text_right(ImDrawList* dl, ImFont* font, float rightX, float y, ImU32 color, const std::string& s) {
+    text(dl, font, ImVec2(rightX - text_w(font, s), y), color, s);
+}
+
+void text_center(ImDrawList* dl, ImFont* font, float cx, float y, ImU32 color, const std::string& s) {
+    text(dl, font, ImVec2(cx - text_w(font, s) * 0.5f, y), color, s);
+}
+
+std::string fit_text(ImFont* font, const std::string& s, float maxWidth) {
+    if (!font || maxWidth <= 0) return {};
+    if (text_w(font, s) <= maxWidth) return s;
+    const std::string dots = "...";
+    const float dotsW = text_w(font, dots);
+    std::string out = s;
+    while (!out.empty() && text_w(font, out) + dotsW > maxWidth) out.pop_back();
+    return out + dots;
+}
+
+void wrapped(ImDrawList* dl, ImFont* font, ImVec2 pos, ImU32 color, const std::string& s, float width) {
+    if (!font || s.empty()) return;
+    dl->AddText(font, font->FontSize, pos, color, s.c_str(), nullptr, width);
+}
+
+void badge_pill(ImDrawList* dl, float x, float y, const std::string& label, ImVec4 accent) {
+    const float size = 16.f;
+    const float w = g_small->CalcTextSizeA(size, FLT_MAX, 0.f, label.c_str()).x + 14.f;
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + 22.f), col_a(accent, .20f), 7.f);
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + 22.f), col_a(accent, .65f), 7.f, 0, 1.f);
+    dl->AddText(g_small, size, ImVec2(x + 7.f, y + 2.f), col(with_alpha(accent, 1.f)), label.c_str());
+}
+
+ImVec4 badge_color(const char* badge) {
+    if (!badge) return {0.6f, 0.7f, 0.9f, 1.f};
+    if (!std::strcmp(badge, "RISK")) return {1.00f, 0.42f, 0.24f, 1.f};
+    if (!std::strcmp(badge, "HOST")) return {0.88f, 0.42f, 0.98f, 1.f};
+    if (!std::strcmp(badge, "ACTION")) return {0.35f, 0.82f, 1.00f, 1.f};
+    if (!std::strcmp(badge, "SAFE")) return {0.34f, 0.92f, 0.56f, 1.f};
+    if (!std::strcmp(badge, "UI")) return {0.72f, 0.76f, 0.94f, 1.f};
+    return {0.38f, 0.72f, 0.98f, 1.f};
+}
+
+bool is_default(const ModDef& m, const ModValue& v) {
+    if (m.type == ModType::Toggle) return !v.on;
+    if (m.type == ModType::Cycle) return v.cycle == int(m.defaultValue + 0.5f);
+    if (m.type == ModType::Slider) return std::fabs(v.value - m.defaultValue) < (m.maxValue - m.minValue) * 0.002f;
+    return true;
+}
+
+bool is_highlighted(const ModDef& m, const ModValue& v) {
+    if (m.type == ModType::Action) return v.actionFlashUntil > g_time;
+    return !is_default(m, v);
+}
+
+int enabled_in_cat(int ci) {
+    int n = 0;
+    const auto& cat = (*g_cats)[ci];
+    auto& vals = values();
+    for (size_t j = 0; j < cat.mods.size(); ++j) {
+        const auto& m = cat.mods[j];
+        if (m.type != ModType::Action && !is_default(m, vals[g_offsets[ci] + int(j)])) ++n;
+    }
+    return n;
+}
+
+ModValue* value_by_id(const char* id) {
+    auto it = g_modIndex.find(id);
+    if (it == g_modIndex.end()) return nullptr;
+    auto& vals = values();
+    return it->second < int(vals.size()) ? &vals[it->second] : nullptr;
+}
+
+bool flag_on(const char* id, bool fallback) {
+    auto* v = value_by_id(id);
+    return v ? v->on : fallback;
+}
+int flag_cycle(const char* id, int fallback) {
+    auto* v = value_by_id(id);
+    return v ? v->cycle : fallback;
+}
+float flag_value(const char* id, float fallback) {
+    auto* v = value_by_id(id);
+    return v ? v->value : fallback;
+}
+
+void sync_settings() {
+    Settings s;
+    s.theme = std::clamp(flag_cycle("ui_theme", 0), 0, 12);
+    s.style = std::clamp(flag_cycle("ui_style", 0), 0, 7);
+    s.opacity = std::clamp(flag_value("ui_opacity", 0.94f), 0.55f, 1.0f);
+    s.animate = flag_on("ui_animate", true);
+    s.handDock = flag_on("ui_handdock", false);
+    s.large = flag_on("ui_large", false);
+    s.cursor = flag_on("ui_cursor", true);
+    s.descriptions = flag_on("ui_descriptions", true);
+    s.riskyBadge = flag_on("ui_riskybadge", true);
+    s.compact = flag_on("ui_compact", false);
+    s.highContrast = flag_on("ui_highcontrast", false);
+    s.sounds = flag_on("ui_sounds", true);
+    s.confirmRisky = flag_on("ui_confirm_risky", true);
+    s.showTags = flag_on("ui_showtags", true);
+    static const int kPageSizes[3] = {4, 6, 8};
+    s.pageSize = kPageSizes[std::clamp(flag_cycle("ui_pagesize", 2), 0, 2)];
+    g_settings = s;
+}
+
+void notify_all_to_sdk() {
+    if (!g_cats) return;
+    auto& vals = values();
+    for (size_t ci = 0; ci < g_cats->size(); ++ci) {
+        const auto& cat = (*g_cats)[ci];
+        if (cat.id == "settings") continue;
+        for (size_t mi = 0; mi < cat.mods.size(); ++mi) {
+            const auto& m = cat.mods[mi];
+            if (m.type == ModType::Action) continue;
+            const auto& v = vals[g_offsets[ci] + int(mi)];
+            pvsdk::on_mod_changed(cat.id.c_str(), m.id.c_str(), int(m.type), v.on, v.cycle, v.value);
+        }
+    }
+}
+
+void apply_change(int ci, int mi) {
+    const auto& cat = (*g_cats)[ci];
+    const auto& m = cat.mods[mi];
+    auto& v = values()[g_offsets[ci] + mi];
+    v.lastChanged = g_time;
+    if (cat.id == "settings") {
+        sync_settings();
+    } else {
+        pvsdk::on_mod_changed(cat.id.c_str(), m.id.c_str(), int(m.type), v.on, v.cycle, v.value);
+    }
+}
+
+void reset_all(bool close) {
+    reset_values_to_defaults(values());
+    sync_settings();
+    pvsdk::reset_all();
+    notify_all_to_sdk();
+    g_pendingRisk.clear();
+    g_activeCat = -1;
+    g_activeMod = -1;
+    g_probeText.clear();
+    g_probeRan = false;
+    if (close) g_closeRequest = true;
+}
+
+void fire_action(int ci, int mi) {
+    const auto& cat = (*g_cats)[ci];
+    const auto& m = cat.mods[mi];
+    auto& v = values()[g_offsets[ci] + mi];
+    v.actionFlashUntil = g_time + 0.55;
+    if (cat.id == "settings") {
+        if (m.id == "ui_reset_all") reset_all(false);
+        else if (m.id == "ui_panic") reset_all(true);
+        else if (m.id == "ui_close") g_closeRequest = true;
+        return;
+    }
+    pvsdk::on_mod_action(cat.id.c_str(), m.id.c_str());
+    if (m.id == "engine_exec_test") {
+        g_probeText = pvsdk::run_probe();
+        g_probeRan = true;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Custom widgets
+// ---------------------------------------------------------------------------
+bool button(ImDrawList* dl, const char* id, float x, float y, float w, float h, const std::string& label,
+            ImVec4 fill, ImVec4 fillHover, ImVec4 border, ImVec4 textCol, bool enabled = true, float radius = 10.f) {
+    ImGui::PushID(id);
+    ImGui::SetCursorPos(ImVec2(x, y));
+    const bool pressed = ImGui::InvisibleButton("##btn", ImVec2(w, h)) && enabled;
+    const bool hovered = ImGui::IsItemHovered() && enabled;
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), col(hovered ? fillHover : fill), radius);
+    if (border.w > 0.f) dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), col_a(border, hovered ? 0.95f : border.w), radius, 0, 1.5f);
+    const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+    const float ty = y + (h - ts.y) * 0.5f;
+    const ImU32 tc = col(enabled ? textCol : with_alpha(textCol, 0.35f));
+    if (g_body) dl->AddText(g_body, g_body->FontSize, ImVec2(x + (w - ts.x) * 0.5f, ty), tc, label.c_str());
+    ImGui::PopID();
+    return pressed;
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar
+// ---------------------------------------------------------------------------
+void draw_sidebar(ImDrawList* dl) {
+    const Theme& T = theme();
+    const float op = g_settings.opacity;
+    const ImVec4 textMain = g_settings.highContrast ? ImVec4(1, 1, 1, 1) : ImVec4(0.94f, 0.96f, 1.f, 1.f);
+    const ImVec4 textDim = g_settings.highContrast ? ImVec4(0.86f, 0.90f, 1.f, 1.f) : ImVec4(0.64f, 0.71f, 0.88f, 1.f);
+
+    dl->AddRectFilled(ImVec2(kSideX, kSideY), ImVec2(kSideX + kSideW, kSideY + kSideH),
+                      col(with_alpha(ImVec4(0.018f, 0.024f, 0.052f, 1.f), op * 0.97f)), 20.f);
+    dl->AddRect(ImVec2(kSideX, kSideY), ImVec2(kSideX + kSideW, kSideY + kSideH), col_a(T.a, .28f), 20.f, 0, 1.2f);
+
+    // Logo block
+    const ImVec2 logoC(kSideX + 40.f, kSideY + 46.f);
+    dl->AddCircleFilled(logoC, 22.f, col(with_alpha(T.a, .95f)), 32);
+    dl->AddCircle(logoC, 22.f, col_a(T.b, .85f), 32, 2.f);
+    const float iw = text_w(g_header, "II");
+    text(dl, g_header, ImVec2(logoC.x - iw * 0.5f, logoC.y - g_header->FontSize * 0.5f - 1.f),
+         IM_COL32(255, 255, 255, 255), "II");
+    text(dl, g_header, ImVec2(kSideX + 72.f, kSideY + 18.f), col(textMain), "UNIVERSAL");
+    text(dl, g_small, ImVec2(kSideX + 73.f, kSideY + 58.f), col_a(T.b, .95f), "PAVLOV SHACK // UNREAL");
+    dl->AddLine(ImVec2(kSideX + 18.f, kSideY + 88.f), ImVec2(kSideX + kSideW - 18.f, kSideY + 88.f),
+                col_a(T.a, .30f), 1.2f);
+
+    // Category list
+    const float catX = kSideX + 14.f, catW = kSideW - 28.f, catH = 43.f, catStride = 46.f;
+    float y = kSideY + 98.f;
+    for (int i = 0; i < int(g_cats->size()); ++i) {
+        const auto& cat = (*g_cats)[i];
+        ImGui::PushID(1000 + i);
+        ImGui::SetCursorPos(ImVec2(catX, y));
+        const bool pressed = ImGui::InvisibleButton("##cat", ImVec2(catW, catH));
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::PopID();
+        const bool selected = i == g_category;
+        if (selected) {
+            dl->AddRectFilled(ImVec2(catX, y), ImVec2(catX + catW, y + catH), col(with_alpha(mix(T.a, ImVec4(0.05f, 0.07f, 0.16f, 1.f), 0.48f), .95f)), 10.f);
+            dl->AddRectFilled(ImVec2(catX + 3.f, y + 8.f), ImVec2(catX + 7.f, y + catH - 8.f), col(with_alpha(T.b, .95f)), 2.f);
+        } else if (hovered) {
+            dl->AddRectFilled(ImVec2(catX, y), ImVec2(catX + catW, y + catH), col(ImVec4(1, 1, 1, 0.055f)), 10.f);
+        }
+        const std::string name = fit_text(g_body, cat.name, catW - 86.f);
+        text(dl, g_body, ImVec2(catX + 18.f, y + 7.f), col(selected ? textMain : textDim), name);
+        if (i != 0) {
+            char count[32];
+            const int en = enabled_in_cat(i);
+            if (en > 0) std::snprintf(count, sizeof(count), "%d/%d", en, int(cat.mods.size()));
+            else std::snprintf(count, sizeof(count), "%d", int(cat.mods.size()));
+            text_right(dl, g_small, catX + catW - 12.f, y + 11.f, col_a(en > 0 ? T.b : textDim, en > 0 ? .95f : .58f), count);
+        } else {
+            text_right(dl, g_small, catX + catW - 12.f, y + 11.f, col_a(T.b, .85f), ">");
+        }
+        if (pressed) {
+            g_category = i;
+            g_pages[i] = 0;
+            g_pendingRisk.clear();
+            if (i == 0 || cat.mods.empty()) {
+                g_activeCat = -1;
+                g_activeMod = -1;
+            } else {
+                g_activeCat = i;
+                g_activeMod = 0;
+            }
+        }
+        y += catStride;
+    }
+
+    // Status card
+    const float scX = kSideX + 12.f, scY = kSideY + 674.f, scW = kSideW - 24.f, scH = 132.f;
+    dl->AddRectFilled(ImVec2(scX, scY), ImVec2(scX + scW, scY + scH), col(with_alpha(ImVec4(0.026f, 0.034f, 0.072f, 1.f), op * 0.95f)), 14.f);
+    dl->AddRect(ImVec2(scX, scY), ImVec2(scX + scW, scY + scH), col_a(T.a, .30f), 14.f, 0, 1.f);
+    dl->AddText(g_small, 18.f, ImVec2(scX + 14.f, scY + 10.f), col(with_alpha(T.b, .95f)), "LIVE STATUS");
+    dl->PushClipRect(ImVec2(scX + 8.f, scY + 34.f), ImVec2(scX + scW - 8.f, scY + scH - 6.f), true);
+    dl->AddText(g_small, 18.f, ImVec2(scX + 14.f, scY + 34.f), col(textDim), pvsdk::status(), nullptr, scW - 28.f);
+    dl->PopClipRect();
+
+    // Footer hints
+    const float hy = kSideY + 826.f;
+    const float hx = kSideX + 24.f;
+    dl->AddLine(ImVec2(hx, hy - 14.f), ImVec2(kSideX + kSideW - 24.f, hy - 14.f), col_a(T.a, .25f), 1.f);
+    dl->AddText(g_small, 18.f, ImVec2(hx, hy), col(with_alpha(T.b, .92f)), "A");
+    dl->AddText(g_small, 18.f, ImVec2(hx + 26.f, hy), col(textDim), "Open / close menu");
+    dl->AddText(g_small, 18.f, ImVec2(hx, hy + 25.f), col(with_alpha(T.b, .92f)), "TRIGGER");
+    dl->AddText(g_small, 18.f, ImVec2(hx + 74.f, hy + 25.f), col(textDim), "Select / toggle");
+    dl->AddText(g_small, 18.f, ImVec2(hx, hy + 50.f), col(with_alpha(T.b, .92f)), "R-STICK");
+    dl->AddText(g_small, 18.f, ImVec2(hx + 74.f, hy + 50.f), col(textDim), "Scroll / adjust");
+    dl->AddText(g_small, 18.f, ImVec2(hx, hy + 75.f), col(ImVec4(1.f, 0.55f, 0.35f, .92f)), "Private lobbies only");
+}
+
+// ---------------------------------------------------------------------------
+// Header + mod rows
+// ---------------------------------------------------------------------------
+struct HoveredMod {
+    int cat = -1;
+    int mod = -1;
+};
+
+void draw_controls_toggle(ImDrawList* dl, const ModDef& m, const ModValue& v, float rowX, float rowY, float rowW,
+                          float rowH, bool hovered, bool pending) {
+    const Theme& T = theme();
+    const ImVec4 textDim = ImVec4(0.64f, 0.71f, 0.88f, 1.f);
+    const float trackW = 82.f, trackH = 34.f;
+    const float tx = rowX + rowW - 24.f - trackW, ty = rowY + (rowH - trackH) * 0.5f;
+    dl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + trackW, ty + trackH),
+                      col(v.on ? with_alpha(T.a, .95f) : ImVec4(0.085f, 0.105f, 0.185f, 0.96f)), trackH * 0.5f);
+    dl->AddRect(ImVec2(tx, ty), ImVec2(tx + trackW, ty + trackH),
+                col_a(v.on ? T.b : (hovered ? T.a : ImVec4(0.40f, 0.48f, 0.68f, 1.f)), hovered ? .95f : .55f),
+                trackH * 0.5f, 0, 1.5f);
+    const float kx = tx + (v.on ? trackW - 17.f : 17.f), ky = ty + trackH * 0.5f;
+    dl->AddCircleFilled(ImVec2(kx, ky), 12.5f, v.on ? IM_COL32(255, 255, 255, 255) : col(ImVec4(0.72f, 0.78f, 0.92f, 1.f)), 24);
+    std::string stateLabel = pending ? "CONFIRM?" : (v.on ? "ON" : "OFF");
+    const ImVec4 labelCol = pending ? ImVec4(1.f, 0.55f, 0.28f, 1.f) : (v.on ? with_alpha(T.b, 1.f) : textDim);
+    text_right(dl, g_small, tx - 14.f, rowY + (rowH - g_small->FontSize) * 0.5f, col(labelCol), stateLabel);
+}
+
+void draw_controls_cycle(ImDrawList* dl, const ModDef& m, const ModValue& v, float rowX, float rowY, float rowW,
+                         float rowH, bool hovered) {
+    const Theme& T = theme();
+    const float bw = 190.f, bh = 40.f;
+    const float bx = rowX + rowW - 24.f - bw, by = rowY + (rowH - bh) * 0.5f;
+    dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh),
+                      col(hovered ? ImVec4(0.13f, 0.17f, 0.30f, 0.96f) : ImVec4(0.075f, 0.095f, 0.175f, 0.92f)), 9.f);
+    dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), col_a(hovered ? T.b : T.a, hovered ? .90f : .40f), 9.f, 0, 1.2f);
+    const int idx = std::clamp(v.cycle, 0, int(m.options.size()) - 1);
+    std::string label = idx < int(m.options.size()) ? m.options[idx] : "-";
+    label = fit_text(g_body, label, bw - 40.f);
+    text(dl, g_body, ImVec2(bx + 12.f, by + (bh - g_body->FontSize) * 0.5f - 1.f), col(ImVec4(0.94f, 0.96f, 1.f, 1.f)), label);
+    text_right(dl, g_small, bx + bw - 10.f, by + (bh - g_small->FontSize) * 0.5f, col(with_alpha(T.b, .95f)), ">");
+}
+
+void draw_controls_action(ImDrawList* dl, const ModDef& m, const ModValue& v, float rowX, float rowY, float rowW,
+                          float rowH, bool hovered) {
+    const Theme& T = theme();
+    const bool flash = v.actionFlashUntil > g_time;
+    const float bw = 112.f, bh = 40.f;
+    const float bx = rowX + rowW - 24.f - bw, by = rowY + (rowH - bh) * 0.5f;
+    const ImVec4 fill = flash ? with_alpha(T.b, .88f) : (hovered ? mix(T.a, ImVec4(0.2f, 0.3f, 0.55f, 1.f), 0.45f) : with_alpha(mix(T.a, ImVec4(0.08f, 0.10f, 0.20f, 1.f), 0.62f), .94f));
+    dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), col(fill), 10.f);
+    dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), col_a(hovered ? T.b : T.a, hovered ? .95f : .65f), 10.f, 0, 1.3f);
+    text_center(dl, g_body, bx + bw * 0.5f, by + (bh - g_body->FontSize) * 0.5f - 1.f, col(ImVec4(0.97f, 0.98f, 1.f, 1.f)), "RUN  >");
+}
+
+void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
+    const Theme& T = theme();
+    const auto& cat = (*g_cats)[g_category];
+    auto& vals = values();
+    const float op = g_settings.opacity;
+    const ImVec4 textMain = g_settings.highContrast ? ImVec4(1, 1, 1, 1) : ImVec4(0.94f, 0.96f, 1.f, 1.f);
+    const ImVec4 textDim = g_settings.highContrast ? ImVec4(0.86f, 0.90f, 1.f, 1.f) : ImVec4(0.64f, 0.71f, 0.88f, 1.f);
+    const int style = std::clamp(g_settings.style, 0, 7);
+    float rowH = (g_settings.compact || style == 7) ? 64.f : (style == 4 ? 70.f : 76.f);
+    const float stride = rowH + 6.f;
+    const float rowX = kMainX, rowW = kMainW;
+    const float yStart = 130.f;
+    const int pageSize = std::clamp(g_settings.pageSize, 4, 8);
+    const int count = int(cat.mods.size());
+    const int page = std::clamp(g_pages[g_category], 0, std::max(0, (count - 1) / pageSize));
+    g_pages[g_category] = page;
+    const int start = page * pageSize;
+    const int show = std::min(pageSize, count - start);
+    const float rowRound = style == 2 ? 20.f : (style == 0 ? 12.f : (style == 3 ? 14.f : (style == 4 ? 4.f : 9.f)));
+    const bool minimal = style == 4;
+    const float dpi = ImGui::GetIO().MousePos.x;
+
+    for (int n = 0; n < show; ++n) {
+        const int mi = start + n;
+        const int vi = g_offsets[g_category] + mi;
+        const auto& m = cat.mods[mi];
+        auto& v = vals[vi];
+        const float y = yStart + n * stride;
+        const float rowRight = rowX + rowW;
+        const bool isSlider = m.type == ModType::Slider;
+        const float ctrlStart = rowRight - 24.f - (isSlider ? 396.f : 200.f);
+        const bool pending = !g_pendingRisk.empty() && g_pendingRisk == m.id && g_time < g_pendingRiskUntil;
+        if (!g_pendingRisk.empty() && g_time >= g_pendingRiskUntil) g_pendingRisk.clear();
+
+        bool rowHovered = false;
+        bool clicked = false;
+        if (isSlider) {
+            ImGui::PushID(vi);
+            ImGui::SetCursorPos(ImVec2(rowX, y));
+            ImGui::InvisibleButton("##rowText", ImVec2(std::max(40.f, ctrlStart - 12.f - rowX), rowH));
+            rowHovered = ImGui::IsItemHovered();
+            ImGui::PopID();
+        } else {
+            ImGui::PushID(vi);
+            ImGui::SetCursorPos(ImVec2(rowX, y));
+            clicked = ImGui::InvisibleButton("##row", ImVec2(rowW, rowH));
+            rowHovered = ImGui::IsItemHovered();
+            ImGui::PopID();
+        }
+
+        // Background
+        const bool lit = is_highlighted(m, v);
+        const bool flash = m.type == ModType::Action && v.actionFlashUntil > g_time;
+        ImVec4 bg = lit ? with_alpha(mix(T.on, T.a, flash ? 0.55f : 0.12f), .95f) : ImVec4(0.058f, 0.074f, 0.132f, 0.86f);
+        if (style == 3) bg.w *= 0.78f;
+        if (rowHovered) bg = mix(bg, with_alpha(T.a, .40f), 0.35f);
+        if (pending) bg = mix(bg, ImVec4(0.55f, 0.25f, 0.08f, 0.95f), 0.55f);
+        bg.w = std::min(bg.w, std::max(0.86f, op));
+        if (!minimal) {
+            dl->AddRectFilled(ImVec2(rowX, y), ImVec2(rowX + rowW, y + rowH), col(bg), rowRound);
+            const float bthick = style == 5 ? 2.2f : 1.1f;
+            if (rowHovered || lit || pending || m.risky) {
+                const ImVec4 bc = pending ? ImVec4(1.f, 0.52f, 0.25f, 0.9f) : (m.risky && g_settings.riskyBadge ? ImVec4(1.f, 0.42f, 0.24f, rowHovered ? 0.75f : 0.35f) : T.a);
+                dl->AddRect(ImVec2(rowX, y), ImVec2(rowX + rowW, y + rowH), col_a(bc, rowHovered ? 0.88f : bc.w * 0.7f), rowRound, 0, bthick);
+            }
+        } else {
+            dl->AddLine(ImVec2(rowX + 8.f, y + rowH), ImVec2(rowX + rowW - 8.f, y + rowH), col_a(T.a, lit ? .55f : .18f), 1.f);
+            if (rowHovered) dl->AddRectFilled(ImVec2(rowX, y), ImVec2(rowX + rowW, y + rowH), col_a(T.a, .10f), 4.f);
+        }
+        if (lit || rowHovered) {
+            dl->AddRectFilled(ImVec2(rowX + 7.f, y + 11.f), ImVec2(rowX + 11.f, y + rowH - 11.f),
+                              col(with_alpha(pending ? ImVec4(1.f, 0.52f, 0.25f, 1.f) : (m.risky && g_settings.riskyBadge ? ImVec4(1.f, 0.42f, 0.24f, 1.f) : T.b), .95f)), 2.f);
+        }
+
+        // Name + badges
+        const float nameX = rowX + 24.f;
+        const bool showDesc = g_settings.descriptions && (rowH >= 70.f);
+        const float nameY = showDesc ? y + 9.f : y + (rowH - g_body->FontSize) * 0.5f - 1.f;
+        text(dl, g_body, ImVec2(nameX, nameY), col(lit || rowHovered ? textMain : mix(textMain, textDim, 0.18f)), m.name);
+        float badgeX = nameX + text_w(g_body, m.name) + 12.f;
+        const float badgeY = nameY + 4.f;
+        if (g_settings.showTags && m.badge && badgeX + 60.f < ctrlStart - 8.f) {
+            badge_pill(dl, badgeX, badgeY, m.badge, badge_color(m.badge));
+        }
+        if (pending && badgeX + 150.f < ctrlStart) {
+            dl->AddText(g_small, 17.f, ImVec2(badgeX + 62.f, badgeY + 2.f), col(ImVec4(1.f, 0.62f, 0.30f, 1.f)), "click again");
+        }
+
+        // Inline description
+        if (showDesc) {
+            const float maxDescW = ctrlStart - nameX - 16.f;
+            if (maxDescW > 90.f) {
+                const std::string d = fit_text(g_small, m.desc, maxDescW);
+                text(dl, g_small, ImVec2(nameX, y + 43.f), col(with_alpha(textDim, .92f)), d);
+            }
+        }
+
+        // Controls
+        if (m.type == ModType::Toggle) {
+            draw_controls_toggle(dl, m, v, rowX, y, rowW, rowH, rowHovered, pending);
+        } else if (m.type == ModType::Cycle) {
+            draw_controls_cycle(dl, m, v, rowX, y, rowW, rowH, rowHovered);
+        } else if (m.type == ModType::Action) {
+            draw_controls_action(dl, m, v, rowX, y, rowW, rowH, rowHovered);
+        } else {
+            // Slider: - [track] + value
+            const float ctrlRight = rowRight - 24.f;
+            const float cy = y + (rowH - 40.f) * 0.5f;
+            const float valueW = 72.f;
+            const float valueX = ctrlRight - valueW;
+            const float plusX = valueX - 8.f - 40.f;
+            const float trackX = plusX - 8.f - 220.f;
+            const float minusX = trackX - 8.f - 40.f;
+            const float range = std::max(0.0001f, m.maxValue - m.minValue);
+            const float delta = range / 20.f;
+            ImGui::PushID(vi);
+
+            // minus
+            ImGui::SetCursorPos(ImVec2(minusX, cy));
+            const bool minusPressed = ImGui::InvisibleButton("##minus", ImVec2(40.f, 40.f));
+            const bool minusHovered = ImGui::IsItemHovered();
+            dl->AddRectFilled(ImVec2(minusX, cy), ImVec2(minusX + 40.f, cy + 40.f),
+                              col(minusHovered ? ImVec4(0.20f, 0.25f, 0.42f, 0.96f) : ImVec4(0.09f, 0.11f, 0.20f, 0.92f)), 9.f);
+            text_center(dl, g_body, minusX + 20.f, cy + 5.f, col(textMain), "-");
+            if (minusPressed) {
+                v.value = std::clamp(v.value - delta, m.minValue, m.maxValue);
+                apply_change(g_category, mi);
+            }
+
+            // track
+            const float trackY = y + (rowH - 24.f) * 0.5f;
+            ImGui::SetCursorPos(ImVec2(trackX, trackY));
+            ImGui::InvisibleButton("##track", ImVec2(220.f, 24.f));
+            const bool trackHovered = ImGui::IsItemHovered();
+            if (ImGui::IsItemActive()) {
+                const float frac = std::clamp((ImGui::GetIO().MousePos.x - trackX) / 220.f, 0.f, 1.f);
+                const float nv = std::clamp(m.minValue + frac * range, m.minValue, m.maxValue);
+                if (std::fabs(nv - v.value) > range * 0.0005f) {
+                    v.value = nv;
+                    apply_change(g_category, mi);
+                }
+            }
+            const float frac = std::clamp((v.value - m.minValue) / range, 0.f, 1.f);
+            dl->AddRectFilled(ImVec2(trackX, trackY + 6.f), ImVec2(trackX + 220.f, trackY + 18.f), col(ImVec4(0.08f, 0.10f, 0.18f, 0.95f)), 6.f);
+            if (frac > 0.001f) dl->AddRectFilled(ImVec2(trackX, trackY + 6.f), ImVec2(trackX + 220.f * frac, trackY + 18.f), col(with_alpha(T.a, .95f)), 6.f);
+            dl->AddCircleFilled(ImVec2(trackX + 220.f * frac, trackY + 12.f), 8.5f, IM_COL32(245, 248, 255, 255), 20);
+            dl->AddCircle(ImVec2(trackX + 220.f * frac, trackY + 12.f), 9.5f, col(with_alpha(T.b, .9f)), 20, 1.5f);
+
+            // plus
+            ImGui::SetCursorPos(ImVec2(plusX, cy));
+            const bool plusPressed = ImGui::InvisibleButton("##plus", ImVec2(40.f, 40.f));
+            const bool plusHovered = ImGui::IsItemHovered();
+            dl->AddRectFilled(ImVec2(plusX, cy), ImVec2(plusX + 40.f, cy + 40.f),
+                              col(plusHovered ? ImVec4(0.20f, 0.25f, 0.42f, 0.96f) : ImVec4(0.09f, 0.11f, 0.20f, 0.92f)), 9.f);
+            text_center(dl, g_body, plusX + 20.f, cy + 5.f, col(textMain), "+");
+            if (plusPressed) {
+                v.value = std::clamp(v.value + delta, m.minValue, m.maxValue);
+                apply_change(g_category, mi);
+            }
+
+            // value text
+            char vb[24];
+            if (m.maxValue >= 100.f) std::snprintf(vb, sizeof(vb), "%.0f", v.value);
+            else if (m.maxValue >= 10.f) std::snprintf(vb, sizeof(vb), "%.1f", v.value);
+            else std::snprintf(vb, sizeof(vb), "%.2f", v.value);
+            text_right(dl, g_body, ctrlRight, y + (rowH - g_body->FontSize) * 0.5f - 1.f, col(with_alpha(T.b, .98f)), vb);
+
+            if (trackHovered || minusHovered || plusHovered) rowHovered = true;
+            ImGui::PopID();
+        }
+
+        if (rowHovered && !isSlider) {
+            hoveredOut.cat = g_category;
+            hoveredOut.mod = mi;
+        } else if (rowHovered && isSlider) {
+            hoveredOut.cat = g_category;
+            hoveredOut.mod = mi;
+        }
+
+        if (clicked) {
+            if (m.type == ModType::Toggle) {
+                if (m.risky && g_settings.confirmRisky && !v.on) {
+                    if (pending) {
+                        v.on = true;
+                        g_pendingRisk.clear();
+                        apply_change(g_category, mi);
+                        g_activeCat = g_category;
+                        g_activeMod = mi;
+                    } else {
+                        g_pendingRisk = m.id;
+                        g_pendingRiskUntil = g_time + 2.5;
+                    }
+                } else {
+                    v.on = !v.on;
+                    apply_change(g_category, mi);
+                    g_activeCat = g_category;
+                    g_activeMod = mi;
+                }
+            } else if (m.type == ModType::Cycle) {
+                if (!m.options.empty()) {
+                    v.cycle = (std::clamp(v.cycle, 0, int(m.options.size()) - 1) + 1) % int(m.options.size());
+                    apply_change(g_category, mi);
+                    g_activeCat = g_category;
+                    g_activeMod = mi;
+                }
+            } else if (m.type == ModType::Action) {
+                fire_action(g_category, mi);
+                g_activeCat = g_category;
+                g_activeMod = mi;
+            }
+        }
+
+        // Keep the cursor hover sample separate from ImGui's active widget to
+        // avoid stale hover when the pointer leaves the list during a drag.
+        (void) dpi;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Header (category title + pagination)
+// ---------------------------------------------------------------------------
+void draw_header(ImDrawList* dl) {
+    const Theme& T = theme();
+    const auto& cat = (*g_cats)[g_category];
+    const ImVec4 textMain = g_settings.highContrast ? ImVec4(1, 1, 1, 1) : ImVec4(0.94f, 0.96f, 1.f, 1.f);
+    const ImVec4 textDim = g_settings.highContrast ? ImVec4(0.86f, 0.90f, 1.f, 1.f) : ImVec4(0.64f, 0.71f, 0.88f, 1.f);
+
+    text(dl, g_header, ImVec2(kMainX, 32.f), col(textMain), cat.name);
+    const std::string tag = fit_text(g_small, cat.tagline, 740.f);
+    text(dl, g_small, ImVec2(kMainX, 78.f), col(with_alpha(textDim, .95f)), tag);
+
+    if (g_category != 0 && !cat.mods.empty()) {
+        char count[64];
+        std::snprintf(count, sizeof(count), "%d mods  |  %d active", int(cat.mods.size()), enabled_in_cat(g_category));
+        text_right(dl, g_small, 1336.f, 84.f, col(with_alpha(textDim, .85f)), count);
+
+        const int pageSize = std::clamp(g_settings.pageSize, 4, 8);
+        const int pages = std::max(1, (int(cat.mods.size()) + pageSize - 1) / pageSize);
+        int& page = g_pages[g_category];
+        page = std::clamp(page, 0, pages - 1);
+        const bool prevEnabled = page > 0;
+        const bool nextEnabled = page + 1 < pages;
+        if (button(dl, "page_prev", 1344.f, 44.f, 48.f, 44.f, "<", ImVec4(0.08f, 0.10f, 0.20f, 0.92f), with_alpha(mix(T.a, ImVec4(0.15f, 0.22f, 0.42f, 1.f), 0.4f), .96f), with_alpha(T.a, .60f), textMain, prevEnabled, 9.f)) {
+            if (page > 0) page--;
+            g_pendingRisk.clear();
+        }
+        char pageText[32];
+        std::snprintf(pageText, sizeof(pageText), "%d / %d", page + 1, pages);
+        text_center(dl, g_small, 1446.f, 55.f, col(textDim), pageText);
+        if (button(dl, "page_next", 1496.f, 44.f, 48.f, 44.f, ">", ImVec4(0.08f, 0.10f, 0.20f, 0.92f), with_alpha(mix(T.a, ImVec4(0.15f, 0.22f, 0.42f, 1.f), 0.4f), .96f), with_alpha(T.a, .60f), textMain, nextEnabled, 9.f)) {
+            if (page + 1 < pages) page++;
+            g_pendingRisk.clear();
+        }
+    }
+    dl->AddLine(ImVec2(kMainX, 116.f), ImVec2(kMainRight, 116.f), col_a(T.a, .34f), 1.2f);
+}
+
+// ---------------------------------------------------------------------------
+// Detail footer
+// ---------------------------------------------------------------------------
+void draw_footer(ImDrawList* dl, const HoveredMod& hovered) {
+    const Theme& T = theme();
+    const float op = g_settings.opacity;
+    const ImVec4 textMain = g_settings.highContrast ? ImVec4(1, 1, 1, 1) : ImVec4(0.94f, 0.96f, 1.f, 1.f);
+    const ImVec4 textDim = g_settings.highContrast ? ImVec4(0.86f, 0.90f, 1.f, 1.f) : ImVec4(0.64f, 0.71f, 0.88f, 1.f);
+    int ci = hovered.cat, mi = hovered.mod;
+    if (ci != g_category) {
+        ci = g_activeCat;
+        mi = g_activeMod;
+    }
+    const bool valid = ci == g_category && mi >= 0 && g_category != 0 && mi < int((*g_cats)[g_category].mods.size());
+    const float fx = kMainX, fy = 800.f, fw = kMainW, fh = 140.f;
+    dl->AddRectFilled(ImVec2(fx, fy), ImVec2(fx + fw, fy + fh), col(with_alpha(ImVec4(0.020f, 0.028f, 0.060f, 1.f), op * 0.96f)), 16.f);
+    const bool risky = valid && ((*g_cats)[g_category].mods[mi].risky || ((*g_cats)[g_category].mods[mi].badge && !std::strcmp((*g_cats)[g_category].mods[mi].badge, "RISK")));
+    dl->AddRect(ImVec2(fx, fy), ImVec2(fx + fw, fy + fh), col_a(risky ? ImVec4(1.f, 0.45f, 0.26f, 1.f) : T.a, risky ? .55f : .32f), 16.f, 0, 1.2f);
+
+    if (!valid) {
+        text(dl, g_small, ImVec2(fx + 22.f, fy + 24.f), col(with_alpha(T.b, .92f)), "DETAILS");
+        const std::string hint = g_category == 0
+            ? "Home shows session diagnostics and quick actions. Use the sidebar to open a mod category."
+            : "Point at a mod to read its full description. Point at the selected row and pull the trigger to toggle or run it.";
+        wrapped(dl, g_small, ImVec2(fx + 22.f, fy + 54.f), col(textDim), hint, fw - 44.f);
+        return;
+    }
+
+    const auto& m = (*g_cats)[g_category].mods[mi];
+    const auto& v = values()[g_offsets[g_category] + mi];
+    text(dl, g_body, ImVec2(fx + 22.f, fy + 14.f), col(textMain), m.name);
+    float bx = fx + 22.f + text_w(g_body, m.name) + 14.f;
+    if (m.badge) {
+        badge_pill(dl, bx, fy + 17.f, m.badge, badge_color(m.badge));
+        bx += g_small->CalcTextSizeA(16.f, FLT_MAX, 0, m.badge).x + 30.f;
+    }
+    std::string state;
+    if (m.type == ModType::Toggle) state = v.on ? "ENABLED" : "DISABLED";
+    else if (m.type == ModType::Cycle && v.cycle >= 0 && v.cycle < int(m.options.size())) state = "VALUE: " + m.options[v.cycle];
+    else if (m.type == ModType::Slider) {
+        char b[48];
+        std::snprintf(b, sizeof(b), "VALUE: %.2f", v.value);
+        state = b;
+    } else if (m.type == ModType::Action) state = "ACTION";
+    text_right(dl, g_small, fx + fw - 22.f, fy + 20.f, col(with_alpha(T.b, .92f)), state);
+    dl->PushClipRect(ImVec2(fx + 18.f, fy + 48.f), ImVec2(fx + fw - 18.f, fy + fh - 8.f), true);
+    dl->AddText(g_small, 21.f, ImVec2(fx + 22.f, fy + 50.f), col(with_alpha(textDim, .98f)), m.desc.c_str(), nullptr, fw - 46.f);
+    dl->PopClipRect();
+}
+
+// ---------------------------------------------------------------------------
+// Home dashboard
+// ---------------------------------------------------------------------------
+void draw_home(ImDrawList* dl) {
+    const Theme& T = theme();
+    const float op = g_settings.opacity;
+    const ImVec4 textMain = g_settings.highContrast ? ImVec4(1, 1, 1, 1) : ImVec4(0.94f, 0.96f, 1.f, 1.f);
+    const ImVec4 textDim = g_settings.highContrast ? ImVec4(0.86f, 0.90f, 1.f, 1.f) : ImVec4(0.64f, 0.71f, 0.88f, 1.f);
+    const float x = kMainX, w = kMainW;
+
+    // Hero
+    dl->AddRectFilled(ImVec2(x, 130.f), ImVec2(x + w, 252.f), col(with_alpha(mix(T.a, ImVec4(0.035f, 0.045f, 0.095f, 1.f), 0.72f), op * 0.94f)), 18.f);
+    dl->AddRect(ImVec2(x, 130.f), ImVec2(x + w, 252.f), col_a(T.a, .45f), 18.f, 0, 1.3f);
+    text(dl, g_title, ImVec2(x + 24.f, 144.f), col(textMain), "II for Pavlov Shack");
+    char sub[160];
+    std::snprintf(sub, sizeof(sub), "Native Unreal Engine / OpenXR overlay  |  %d mods registered  |  menu starts closed", total_mod_count());
+    text(dl, g_small, ImVec2(x + 26.f, 204.f), col(with_alpha(T.b, .95f)), sub);
+
+    // Anti-cheat notice
+    const ImVec4 warn(1.f, 0.46f, 0.24f, 1.f);
+    dl->AddRectFilled(ImVec2(x, 264.f), ImVec2(x + w, 386.f), col(with_alpha(ImVec4(0.15f, 0.055f, 0.025f, 1.f), op * 0.90f)), 16.f);
+    dl->AddRect(ImVec2(x, 264.f), ImVec2(x + w, 386.f), col_a(warn, .58f), 16.f, 0, 1.2f);
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 276.f), col(warn), "PRIVATE LOBBIES / OFFLINE TESTING ONLY");
+    wrapped(dl, g_small, ImVec2(x + 22.f, 302.f), col(ImVec4(1.f, 0.86f, 0.78f, .95f)),
+            "Pavlov ships libguard.so, libguard2.so and EOS protections. Injecting an OpenXR layer or modifying game "
+            "memory can be detected and may result in a Pavlov account ban. Only test in private lobbies with consenting "
+            "players or offline; never use gameplay mods in public matches.", w - 44.f);
+
+    // Diagnostics
+    char sdkline[256];
+    std::snprintf(sdkline, sizeof(sdkline), "SDK  %s", pvsdk::status());
+    const std::string dbg = pv_debug() ? pv_debug() : "";
+    const std::string probe = g_probeRan ? g_probeText : pvsdk::probe_report();
+    dl->AddRectFilled(ImVec2(x, 398.f), ImVec2(x + w, 612.f), col(with_alpha(ImVec4(0.020f, 0.027f, 0.058f, 1.f), op * 0.94f)), 16.f);
+    dl->AddRect(ImVec2(x, 398.f), ImVec2(x + w, 612.f), col_a(T.a, .30f), 16.f, 0, 1.1f);
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 410.f), col(with_alpha(T.b, .95f)), "SESSION DIAGNOSTICS");
+    dl->PushClipRect(ImVec2(x + 16.f, 434.f), ImVec2(x + w - 16.f, 604.f), true);
+    float dy = 436.f;
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, dy), col(textDim), sdkline, nullptr, w - 44.f);
+    dy += 58.f;
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, dy), col(textDim), dbg.c_str(), nullptr, w - 44.f);
+    dy += 72.f;
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, dy), col(with_alpha(textDim, .88f)), probe.c_str(), nullptr, w - 44.f);
+    dl->PopClipRect();
+
+    // Quick action buttons
+    const float by = 628.f, bh = 56.f, gap = 14.f;
+    const float bw = (w - gap * 3.f) * 0.25f;
+    const ImVec4 btnFill(0.075f, 0.095f, 0.18f, .95f), btnHover = with_alpha(mix(T.a, ImVec4(0.18f, 0.26f, 0.48f, 1.f), .45f), .98f);
+    if (button(dl, "home_probe", x, by, bw, bh, "Run Engine Probe", btnFill, btnHover, with_alpha(T.a, .65f), textMain, true, 12.f)) {
+        // Fire the same action as Engine -> Run Engine Probe.
+        for (size_t ci = 0; ci < g_cats->size(); ++ci) {
+            if ((*g_cats)[ci].id != "engine") continue;
+            for (size_t mi = 0; mi < (*g_cats)[ci].mods.size(); ++mi) {
+                if ((*g_cats)[ci].mods[mi].id == "engine_exec_test") fire_action(int(ci), int(mi));
+            }
+        }
+    }
+    if (button(dl, "home_reset", x + (bw + gap), by, bw, bh, "Disable All Mods", btnFill, btnHover, with_alpha(T.a, .65f), textMain, true, 12.f)) reset_all(false);
+    if (button(dl, "home_panic", x + (bw + gap) * 2.f, by, bw, bh, "Panic & Close", btnFill, with_alpha(ImVec4(0.72f, 0.18f, 0.18f, 1.f), .98f), with_alpha(ImVec4(1.f, 0.42f, 0.24f, 1.f), .85f), textMain, true, 12.f)) reset_all(true);
+    if (button(dl, "home_close", x + (bw + gap) * 3.f, by, bw, bh, "Close Menu", btnFill, btnHover, with_alpha(T.a, .65f), textMain, true, 12.f)) g_closeRequest = true;
+
+    // Controls card
+    dl->AddRectFilled(ImVec2(x, 702.f), ImVec2(x + w, 786.f), col(with_alpha(ImVec4(0.020f, 0.027f, 0.058f, 1.f), op * 0.94f)), 16.f);
+    dl->AddRect(ImVec2(x, 702.f), ImVec2(x + w, 786.f), col_a(T.a, .28f), 16.f, 0, 1.1f);
+    dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 712.f), col(with_alpha(T.b, .95f)), "CONTROLS");
+    dl->AddText(g_small, 19.f, ImVec2(x + 22.f, 740.f), col(textDim),
+                "A (right controller) opens or closes the menu. Point with the right controller and pull the trigger to select, toggle or run a mod.");
+    dl->AddText(g_small, 19.f, ImVec2(x + 22.f, 762.f), col(with_alpha(textDim, .88f)),
+                "Right thumbstick adjusts sliders and scrolls. Use Disable All Mods or Panic & Close before leaving a test session.");
+}
+
+// ---------------------------------------------------------------------------
+// Background
+// ---------------------------------------------------------------------------
+void draw_background(ImDrawList* dl) {
+    const Theme& T = theme();
+    const float op = g_settings.opacity;
+    dl->AddRectFilled(ImVec2(kPanelX + 2.f, kPanelY + 5.f), ImVec2(kPanelX + kPanelW + 2.f, kPanelY + kPanelH + 5.f), IM_COL32(0, 0, 0, 90), 24.f);
+    dl->AddRectFilled(ImVec2(kPanelX, kPanelY), ImVec2(kPanelX + kPanelW, kPanelY + kPanelH),
+                      col(with_alpha(ImVec4(0.030f, 0.040f, 0.082f, 1.f), op)), 24.f);
+    // Soft vertical bands give depth without breaking the rounded silhouette.
+    for (int i = 0; i < 5; ++i) {
+        const float yy = kPanelY + 18.f + i * 26.f;
+        dl->AddRectFilled(ImVec2(kMainX - 8.f, yy), ImVec2(kMainRight + 4.f, yy + 26.f),
+                          col_a(mix(T.a, ImVec4(0.05f, 0.07f, 0.14f, 1.f), 0.78f), op * 0.055f), 0.f);
+    }
+    if (g_settings.animate) {
+        dl->PushClipRect(ImVec2(kMainX - 10.f, kPanelY + 12.f), ImVec2(kMainRight + 10.f, kPanelY + kPanelH - 12.f), true);
+        for (int i = 0; i < 46; ++i) {
+            const float sx = kMainX + std::fmod(97.31f * (i * 17 + 3), kMainW - 20.f);
+            const float sy = kPanelY + 18.f + std::fmod(53.17f * (i * 29 + 11) + float(g_time) * (4.f + (i % 5) * 1.6f), kPanelH - 36.f);
+            const float tw = 0.35f + 0.35f * std::sin(float(g_time) * (0.8f + (i % 7) * 0.17f) + i * 1.7f);
+            const ImVec4 c = (i % 3 == 0) ? T.b : T.a;
+            dl->AddCircleFilled(ImVec2(sx, sy), 1.2f + (i % 4) * 0.35f, col_a(c, std::clamp(tw, 0.08f, 0.42f) * op), 8);
+        }
+        dl->PopClipRect();
+    }
+    dl->AddRect(ImVec2(kPanelX, kPanelY), ImVec2(kPanelX + kPanelW, kPanelY + kPanelH), col_a(T.a, .45f), 24.f, 0, 1.4f);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+void init() {
+    if (g_inited) return;
+    g_inited = true;
+    g_cats = &categories();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.BackendPlatformName = "pavlov_openxr_controller";
+    io.BackendRendererName = "ii_universal_openxr";
+    io.DisplaySize = ImVec2(kCanvasW, kCanvasH);
+    io.DisplayFramebufferScale = ImVec2(1.f, 1.f);
+
+    FILE* check = std::fopen("/system/fonts/Roboto-Regular.ttf", "rb");
+    if (check) {
+        std::fclose(check);
+        g_body = io.Fonts->AddFontFromFileTTF("/system/fonts/Roboto-Regular.ttf", 26.f);
+        g_small = io.Fonts->AddFontFromFileTTF("/system/fonts/Roboto-Regular.ttf", 21.f);
+        g_header = io.Fonts->AddFontFromFileTTF("/system/fonts/Roboto-Regular.ttf", 34.f);
+        g_title = io.Fonts->AddFontFromFileTTF("/system/fonts/Roboto-Regular.ttf", 46.f);
+    }
+    if (!g_body) {
+        ImFontConfig cfg;
+        cfg.SizePixels = 26.f;
+        g_body = io.Fonts->AddFontDefault(&cfg);
+        g_small = g_header = g_title = g_body;
+    }
+    io.Fonts->TexDesiredWidth = 2048;
+
+    ImGui::StyleColorsDark();
+    ImGuiStyle& st = ImGui::GetStyle();
+    st.WindowPadding = ImVec2(0, 0);
+    st.WindowBorderSize = 0.f;
+    st.WindowRounding = 0.f;
+
+    reset_values_to_defaults(values());
+    g_offsets.assign(g_cats->size(), 0);
+    g_pages.assign(g_cats->size(), 0);
+    g_modIndex.clear();
+    int off = 0;
+    for (size_t ci = 0; ci < g_cats->size(); ++ci) {
+        g_offsets[ci] = off;
+        const auto& cat = (*g_cats)[ci];
+        if (cat.id == "settings") g_settingsCat = int(ci);
+        for (size_t mi = 0; mi < cat.mods.size(); ++mi) {
+            g_modIndex[cat.mods[mi].id] = off + int(mi);
+        }
+        off += int(cat.mods.size());
+    }
+    sync_settings();
+    g_category = 0;
+    g_activeCat = -1;
+    g_activeMod = -1;
+    notify_all_to_sdk();
+    (void) g_settingsCat;
+}
+
+void shutdown() {
+    g_title = g_header = g_body = g_small = nullptr;
+    g_inited = false;
+    g_pendingRisk.clear();
+    g_probeText.clear();
+    g_probeRan = false;
+}
+
+const Settings& settings() { return g_settings; }
+
+bool take_close_request() {
+    const bool r = g_closeRequest;
+    g_closeRequest = false;
+    return r;
+}
+
+void draw() {
+    auto& io = ImGui::GetIO();
+    g_time += double(io.DeltaTime);
+    if (!g_cats) g_cats = &categories();
+
+    ImGui::NewFrame();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.f);
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(kCanvasW, kCanvasH), ImGuiCond_Always);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoDecoration |
+                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                                   ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav;
+    ImGui::Begin("##ii_pavlov_root", nullptr, flags);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    draw_background(dl);
+    draw_sidebar(dl);
+    draw_header(dl);
+    HoveredMod hovered;
+    if (g_category == 0) {
+        draw_home(dl);
+    } else {
+        draw_mod_list(dl, hovered);
+    }
+    draw_footer(dl, hovered);
+
+    // Pointer cursor is drawn in the foreground list after all panels.
+    const Theme& T = theme();
+    if (g_settings.cursor && io.MousePos.x > -1000.f && io.MousePos.x < kCanvasW && io.MousePos.y > -1000.f && io.MousePos.y < kCanvasH) {
+        ImDrawList* fg = ImGui::GetForegroundDrawList();
+        const bool down = io.MouseDown[0];
+        fg->AddCircleFilled(io.MousePos, down ? 5.5f : 4.0f, IM_COL32(255, 255, 255, 245), 20);
+        fg->AddCircle(io.MousePos, down ? 12.f : 10.f, col(with_alpha(T.b, .95f)), 24, 2.2f);
+        fg->AddCircle(io.MousePos, down ? 18.f : 15.f, col(with_alpha(T.a, .40f)), 24, 1.2f);
+    }
+
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+    ImGui::Render();
+}
+
+}  // namespace pvui
