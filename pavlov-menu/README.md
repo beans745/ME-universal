@@ -10,6 +10,46 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## What's new in v0.2.3
+
+Offline/compile-validated functional expansion (no live headset testing in this
+round): 19 new mods bring the curated registry to **12 categories / 100 mods**,
+all wired to validated reflected UE fields or existing SDK paths with captured
+baseline restore.
+
+- **Combat controls:** Aim Strength slider (blends projectile direction toward
+  the target; 1.0 = full redirect), Target Priority cycle (Angle / Nearest /
+  Lowest HP), independent Aimbot Range slider (5-300 m), Bullet Speed
+  (0.25-5x), Bullet Range / `MaxLifeSpan` (0.5-5x), No Bullet Drop
+  (`ProjectileGravityScale` zeroed on live local rounds and restored when off)
+  and Impact Force (0-10x). Per-round baselines are captured once and restored
+  when a slider returns to 1x or its toggle is disabled.
+- **Weapons controls (baseline-restored):** Visual Recoil slider
+  (`RecoilAngleMul`, `RecoilAngleLateralMul`, `RecoilTraslationMul`,
+  `PivotRecoilMul`, `PivotRecoilLateralMul`, `RecoilCurveScale`), Reload Speed
+  slider (scales `ReloadCooldown`, `ManualReloadCooldown`, `InsertTime`,
+  `MagSlideTime`, `NoInsertDelay` and cooperates with Fast Reload), Fast Bolt
+  (`BoltReleaseCooldown`, `SlideReleaseTime`, clears `BoltReleaseTimer` and
+  `SlideTimer`), Muzzle Flash Size (`MuzzleFlashScale`) and Magazine Eject
+  Force (`MagEjectMultiplier`).
+- **Interaction:** Easy Mag Slide toggle (`VRMagazine.bEasyMagSlide`, restored).
+- **Player:** Ignore Slow Effects toggle (`SlowMultiplier`, `MaxSlowDuration`,
+  `HitSlowDuration` on the local PavlovPawn, restored).
+- **Movement:** Steep Slopes toggle (`WalkableFloorAngle` at least 80 degrees
+  plus matching `WalkableFloorZ` cosine) and Air Momentum toggle
+  (`FallingLateralFriction` and `BrakingDecelerationFalling` zeroed); mapped
+  movement bindings now 15/15.
+- **Visuals:** Enemies Only ESP (filters markers using detected `TeamId`,
+  respecting Free For All / Force Same Team) and Hide Dead Players. ESP max
+  distance and Aimbot Range are now independent filters.
+- **Engine:** Log Held Weapon Props action dumps the held gun, magazine and gun
+  state reflected properties to logcat for offline diagnosis.
+- **Validation (static only):** arm64-v8a build succeeds (only the two
+  pre-existing unused-symbol warnings), required exports present, `python
+  tools/check_mods.py` reports 12 categories / 100 mods / 100 unique IDs,
+  `node --check frida/pavlov_spawn.js` passes. No live device testing was
+  performed for this version.
+
 ## What's new in v0.2.2
 
 - **Per-eye world-space ESP (markers now stick to players instead of a
@@ -132,7 +172,7 @@ load, Quest 3S / Android 14):
 | Movement: Fly Mode (GravityScale 0, restores 1), Move/Sprint/Crouch speeds, Full Air Control, Zero Friction, Ice Skating, High Step Height, Instant Stop | Verified live with value probes and full restore |
 | Visuals: Field of View slider (DefaultFOV baseline 90) | Verified live |
 | Visuals: per-eye ESP layer pipeline (`esp=1`, `espEyes=2`, `espRendered`/`espLayers` advancing 2 per frame at ~0.2-0.3 ms/frame, clean stop when disabled, no logged errors) | Verified live |
-| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories) | Verified live |
+| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2; 100 mods at v0.2.3 statically checked only) | Verified live (v0.2.2 registry) |
 | Gameplay cost with Aimbot active in lobby (menu closed): ~71.5 FPS vs ~73.7 FPS idle | Verified live |
 | ESP markers/skeletons, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields and live-linked bullet/skeleton paths; pending a real private match because the tested lobby only had ghost pawns (no `AvatarComp`, no held guns, no live bullets, only a ~999 m ghost outside the FOV/distance clamp) |
 
@@ -170,7 +210,7 @@ pavlov-menu/
   native/
     xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + dual per-eye ESP renderers
     menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 12 categories, themes, paged lists)
-    menu_mods.cpp    Curated mod/category registry (12 categories, 81 mods)
+    menu_mods.cpp    Curated mod/category registry (12 categories, 100 mods)
     ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, diagnostics
   frida/
     pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan function hooks
@@ -324,20 +364,28 @@ Bound fields (when present and validated):
 - **Movement:** `MaxWalkSpeed`, `SprintSpeedMultiplier`,
   `MaxWalkSpeedCrouched`, `MaxAcceleration`, `GravityScale` (and vertical
   velocity for Fly Mode), `AirControl`, `GroundFriction`,
-  `BrakingFrictionFactor`, `MaxStepHeight`, `BrakingDecelerationWalking`.
+  `BrakingFrictionFactor`, `MaxStepHeight`, `BrakingDecelerationWalking`,
+  `WalkableFloorAngle`, `WalkableFloorZ`, `FallingLateralFriction`,
+  `BrakingDecelerationFalling`.
 - **Camera:** `PlayerCameraManager.DefaultFOV`.
 - **PlayerState:** `PavlovPlayerState.Cash`, `RespawnCountdown`,
   `ExtraRespawnCountdown`.
 - **Pawn/Health:** `VHealthComponent` health/max health, `bDead`,
-  `Armour`, `HelmetArmour`, damage multiplier, `TeamId`/`bInvulnerable`
-  where the pawn class exposes them.
+  `Armour`, `HelmetArmour`, damage multiplier, `TeamId`/`bInvulnerable`,
+  `SlowMultiplier`, `MaxSlowDuration`, `HitSlowDuration` where the pawn class
+  exposes them.
 - **Weapons/projectiles:** `VRGun` (`Recoil`, `DynamicPivotRecoil`,
   `RecoilMul`, `BulletSpraySpread`, `EvenSpread`, `FireRate`, `FireDelay`,
   `FireRateTimer`, `FireThreashold`, `ReloadCooldown`, `ManualReloadCooldown`,
-  magazine/chamber refs), `VRMagazine` (`MaxBullets`, `Bullets`, `InsertTime`,
-  `MagSlideTime`, `NoInsertDelay`) and `VRBullet` (`Damage`, `VehicleDamage`,
-  penetration fields, `Shooter`, `GunClass`, impacted flag, root/movement
-  components and `ProjectileMovement.Velocity`).
+  `RecoilAngleMul`, `RecoilAngleLateralMul`, `RecoilTraslationMul`,
+  `PivotRecoilMul`, `PivotRecoilLateralMul`, `RecoilCurveScale`,
+  `BoltReleaseCooldown`, `SlideReleaseTime`, `BoltReleaseTimer`, `SlideTimer`,
+  `MuzzleFlashScale`, magazine/chamber refs), `VRMagazine` (`MaxBullets`,
+  `Bullets`, `InsertTime`, `MagSlideTime`, `NoInsertDelay`,
+  `MagEjectMultiplier`, `bEasyMagSlide`) and `VRBullet` (`Damage`,
+  `VehicleDamage`, `ImpactForce`, `MaxLifeSpan`, penetration fields, `Shooter`,
+  `GunClass`, impacted flag, root/movement components,
+  `ProjectileMovement.Velocity` and `ProjectileGravityScale`).
 - **ESP:** other player pawns with avatar skeleton / bounds / `HeadCamera` /
   root transforms, health and team fields, projected per eye through the live
   OpenXR views and lens FOVs.
@@ -347,15 +395,16 @@ written.
 
 ## Offline validation
 
-- Clean arm64-v8a build passes with zero warnings/errors; required exports
-  verified with `llvm-nm`.
-- `python tools/check_mods.py`: 12 categories, 81 mods, no duplicate/bad ids,
+- Clean arm64-v8a build succeeds with only the two pre-existing unused-symbol
+  warnings; required exports verified with `llvm-nm`.
+- `python tools/check_mods.py`: 12 categories, 100 mods, no duplicate/bad ids,
   no short descriptions.
 - `node --check frida/pavlov_spawn.js` passes.
+- v0.2.3 was not tested on a live device (compile and static checks only).
 
 ## Release artifacts
 
-For the `pavlov-v0.2.2` pre-release:
+For the `pavlov-v0.2.3` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)

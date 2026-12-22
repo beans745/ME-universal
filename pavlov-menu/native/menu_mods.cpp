@@ -72,6 +72,8 @@ std::vector<CategoryDef> build_categories() {
             "Refills the local VHealthComponent Health field every frame without touching the pawn armor fields. Works when your pawn exposes a health component."));
         c.mods.push_back(toggle("player_infinitearmor", "Infinite Armor",
             "Holds your pawn's Armour and HelmetArmour values at 100 or above while active, then restores the captured baseline."));
+        c.mods.push_back(toggle("player_noslow", "Ignore Slow Effects",
+            "Neutralises PavlovPawn SlowMultiplier, MaxSlowDuration and HitSlowDuration on your local pawn so slows no longer drag your movement, then restores the captured baselines."));
         cats.push_back(std::move(c));
     }
 
@@ -104,6 +106,10 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("movement_accel", "Acceleration",
             "Multiplies MaxAcceleration so you reach top speed faster or drift longer after changing direction.",
             0.25f, 5.0f, 1.0f));
+        c.mods.push_back(toggle("movement_steepslopes", "Steep Slopes",
+            "Raises WalkableFloorAngle to at least 80 degrees and sets WalkableFloorZ to its cosine so steep ramps and slopes count as walkable. Restores both captured baselines."));
+        c.mods.push_back(toggle("movement_airmomentum", "Air Momentum",
+            "Zeroes FallingLateralFriction and BrakingDecelerationFalling so horizontal speed is preserved while airborne. Restores the captured baselines when disabled."));
         cats.push_back(std::move(c));
     }
 
@@ -144,6 +150,26 @@ std::vector<CategoryDef> build_categories() {
             "RISK", true));
         c.mods.push_back(toggle("combat_infinitereserve", "Infinite Reserve Mags",
             "Keeps the held gun's magazine and chamber topped up whenever rounds are spent.", "LOCAL"));
+        c.mods.push_back(slider("combat_aimstrength", "Aim Strength",
+            "Blends each fired projectile's direction toward the selected aim point. 1.0 is full aimbot redirection; lower values give a partial aim assist.",
+            0.1f, 1.0f, 1.0f, "RISK", true));
+        c.mods.push_back(cycle("combat_aimpriority", "Target Priority",
+            "Chooses how Aimbot and Silent Aim pick between valid enemies inside the FOV and range: closest to the crosshair, nearest distance, or lowest health.",
+            {"Angle", "Nearest", "Lowest HP"}, 0, "RISK", true));
+        c.mods.push_back(slider("combat_aimrange", "Aimbot Range",
+            "Maximum distance in meters at which players are collected as Aimbot and Silent Aim targets, independent of the ESP distance limit.",
+            5.0f, 300.0f, 100.0f, "RISK", true));
+        c.mods.push_back(slider("combat_bulletspeed", "Bullet Speed",
+            "Multiplies the velocity magnitude of every projectile you fire relative to its captured spawn speed. Restores the base speed when returned to 1x.",
+            0.25f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("combat_bulletlife", "Bullet Range",
+            "Scales each fired projectile's MaxLifeSpan so rounds stay alive longer or expire sooner. Restores the captured lifespan when returned to 1x.",
+            0.5f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(toggle("combat_nobulletdrop", "No Bullet Drop",
+            "Sets ProjectileGravityScale to zero on live rounds you fire so bullets travel straight without dropping, then restores each round's captured gravity scale.", "RISK", true));
+        c.mods.push_back(slider("combat_impactforce", "Impact Force",
+            "Multiplies the ImpactForce of projectiles you fire for stronger physics hits and ragdoll launches. Restores each round's captured baseline when returned to 1x.",
+            0.0f, 10.0f, 1.0f, "RISK", true));
         cats.push_back(std::move(c));
     }
 
@@ -180,6 +206,20 @@ std::vector<CategoryDef> build_categories() {
             "Scales the held gun's RecoilMul down to ten percent of its captured value while active."));
         c.mods.push_back(toggle("weapons_nospread", "Laser Accuracy",
             "Eliminates BulletSpraySpread and EvenSpread on the firearm you are holding.", "RISK", true));
+        c.mods.push_back(slider("weapons_recoilkick", "Visual Recoil",
+            "Scales the held gun's camera-kick fields (RecoilAngleMul, RecoilAngleLateralMul, RecoilTraslationMul, PivotRecoilMul, PivotRecoilLateralMul and RecoilCurveScale). 0 removes visual kick entirely.",
+            0.0f, 3.0f, 1.0f));
+        c.mods.push_back(slider("weapons_reloadspeed", "Reload Speed",
+            "Scales the held gun's reload and magazine timers (ReloadCooldown, ManualReloadCooldown, InsertTime, MagSlideTime and NoInsertDelay). 2x halves reload time; baselines restore at 1x.",
+            0.25f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(toggle("weapons_fastbolt", "Fast Bolt",
+            "Drives the held gun's BoltReleaseCooldown and SlideReleaseTime to zero and clears BoltReleaseTimer and SlideTimer so bolt and slide actions finish instantly.", "LOCAL"));
+        c.mods.push_back(slider("weapons_muzzleflash", "Muzzle Flash Size",
+            "Scales the held gun's MuzzleFlashScale for larger or smaller muzzle flashes. Restores the captured baseline when returned to 1x.",
+            0.25f, 5.0f, 1.0f));
+        c.mods.push_back(slider("weapons_mageject", "Magazine Eject Force",
+            "Scales the held magazine's MagEjectMultiplier for stronger or weaker mag ejection physics. Restores the captured baseline when returned to 1x.",
+            0.0f, 5.0f, 1.0f));
         cats.push_back(std::move(c));
     }
 
@@ -208,6 +248,10 @@ std::vector<CategoryDef> build_categories() {
             "Maximum distance in meters at which player markers and aim targets are tracked.", 5.0f, 300.0f, 100.0f));
         c.mods.push_back(slider("visuals_fov", "Field of View",
             "Overrides the local camera's default field of view in degrees and restores it when reset.", 60.0f, 130.0f, 90.0f));
+        c.mods.push_back(toggle("visuals_espenemyonly", "Enemies Only ESP",
+            "Only draws ESP markers for players on the opposing team using detected TeamId values. Free-for-all treats every other player as an enemy."));
+        c.mods.push_back(toggle("visuals_espnodead", "Hide Dead Players",
+            "Skips ESP markers for dead players whose health has dropped to zero or whose dead flag is set."));
         cats.push_back(std::move(c));
     }
 
@@ -233,6 +277,8 @@ std::vector<CategoryDef> build_categories() {
             "Keeps the magazine topped up whenever the held weapon is not full.", "RISK", true));
         c.mods.push_back(toggle("weapons_infmag", "Oversized Magazines",
             "Multiplies the held magazine's MaxBullets by eight and fills to the expanded capacity; restores the original capacity when released."));
+        c.mods.push_back(toggle("interaction_easymag", "Easy Mag Slide",
+            "Enables the held magazine's bEasyMagSlide flag so magazine insertion and removal are easier in VR, then restores the captured value when disabled."));
         cats.push_back(std::move(c));
     }
 
@@ -263,6 +309,8 @@ std::vector<CategoryDef> build_categories() {
             "Runs a fresh reflection scan of GObjects, the FName pool and validated local-player bindings, then updates the session diagnostics.", "ACTION"));
         c.mods.push_back(toggle("engine_dumpobjects", "Log Active World Actors",
             "Writes a concise list of Actor-derived objects to logcat for diagnostics when switched on."));
+        c.mods.push_back(action("engine_dumpheld", "Log Held Weapon Props",
+            "Scans for the currently held gun, magazine and gun state, and writes their reflected property offsets and values to logcat.", "ACTION"));
         cats.push_back(std::move(c));
     }
 

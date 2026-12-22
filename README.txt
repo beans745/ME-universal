@@ -1345,7 +1345,7 @@ Pavlov Shack (Unreal Engine 5.1 / OpenXR) - pavlov-menu\
   - UE 5.1 FName decoding fixed (128 KB name blocks, high-16-bit block index,
     offset/2); live discovery resolves GObjects, 35 name blocks, local
     PlayerController/Pawn/MovementComponent and PlayerCameraManager.
-  - Curated registry: 12 categories / 81 mods. Jump-based mods removed (no
+  - Curated registry: 12 categories / 100 mods. Jump-based mods removed (no
     jump in Pavlov). Main tab is a dashboard with quick cards (Aimbot, Silent
     Aim, Player ESP, ESP Boxes, God Mode, One Shot Kill, Infinite Ammo, Fly
     Mode), quick actions, diagnostics and controls.
@@ -1364,6 +1364,16 @@ Pavlov Shack (Unreal Engine 5.1 / OpenXR) - pavlov-menu\
     Targets. New Weapons mods: Rapid Fire, Fire Rate (1x-16x/Max), Fast
     Reload, Hair Trigger, Recoil/Spread multipliers, Magazine Capacity.
     New Movement mod: Acceleration (MaxAcceleration, mapped 11/11).
+  - v0.2.3 offline expansion (no live device testing): +19 mods (total 100 /
+    12 categories). Combat: Aim Strength, Target Priority (Angle/Nearest/
+    Lowest HP), independent Aimbot Range, Bullet Speed, Bullet Range
+    (MaxLifeSpan), No Bullet Drop (ProjectileGravityScale) and Impact Force.
+    Weapons: Visual Recoil, Reload Speed, Fast Bolt, Muzzle Flash Size and
+    Magazine Eject Force. Interaction: Easy Mag Slide. Player: Ignore Slow
+    Effects. Movement: Steep Slopes and Air Momentum (mapped 15/15). Visuals:
+    Enemies Only ESP and Hide Dead Players. Engine: Log Held Weapon Props.
+    All drive validated reflected fields with captured baseline restore;
+    static build/registry checks pass.
   - Live-validated in a headset lobby: Infinite Cash, Instant Respawn, Fly
     Mode, Move/Sprint/Crouch speeds, Slow Walk, Full Air Control, Zero
     Friction, Ice Skating, High Step Height, Instant Stop, Field of View,
