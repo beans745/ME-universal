@@ -1617,7 +1617,7 @@ static void HStaticStatusSummary() {
     void* rr = HInvokeGet(FindMethod(HPhotonClass(), "get_CloudRegion", {}, false), nullptr, nullptr, &rok);
     if (rok && rr) region = ReadStringRaw(rr);
     if (region.empty()) region = "?";
-    std::string s = "ME v4.3.0 | mods=" + std::to_string(HCountMods(m)) +
+    std::string s = "ME v4.3.1 | mods=" + std::to_string(HCountMods(m)) +
                     " | room=" + (inRoom ? "yes" : "no") + (master ? "*" : "") +
                     " | players=" + players + " | region=" + region +
                     " | admin=" + (m->netAdminOn ? "on" : "off") +
@@ -3197,11 +3197,11 @@ void Menu::BuildHugeMods() {
                " mods | 30 themes | 11 styles | 16 UI SFX | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
         "Shows the v4.0 huge-update summary with the live mod count, theme/style/UI SFX totals and the always-on web GUI note.");
-    AddMod(0, "m_about41", "About ME universal v4.3.0", ModType::Action, nullptr, [this]() {
-        Notify("ME universal v4.3.0 | " + std::to_string(HCountMods(this)) +
+    AddMod(0, "m_about41", "About ME universal v4.3.1", ModType::Action, nullptr, [this]() {
+        Notify("ME universal v4.3.1 | " + std::to_string(HCountMods(this)) +
                " mods | game lag: real RPC/effect spam + prefab storm | auto cosmetics | 64 emotes + Hold-Y Emote Wheel | 13 tabs | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
-        "Shows the v4.3.0 summary with the live mod count: game-lag rework that discovers real networked RPC methods on PhotonView components and calls them on the selected player's game (Game RPC Storm / Game Effect Spam), auto-detected networked prefab storms, legacy network flood fallbacks, auto-detected in-game cosmetics (GT, TDiB, FG and generic scanners), the 64 emotes plus the Fortnite-style world-space Emote Wheel, 13 tabs and the always-on Web GUI.");
+        "Shows the v4.3.1 summary with the live mod count: game-lag rework that discovers real networked RPC methods on PhotonView components and calls them on the selected player's game (Game RPC Storm / Game Effect Spam), auto-detected networked prefab storms, legacy network flood fallbacks, auto-detected in-game cosmetics (GT, TDiB, FG and generic scanners), the 64 emotes plus the Fortnite-style world-space Emote Wheel, 13 tabs and the always-on Web GUI.");
 
     // ======================= MOVEMENT (1) =======================
     addBump(1, "mv_fly_plus", "Fly Speed +", "flyspeed", +1, 1,

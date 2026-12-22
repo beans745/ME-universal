@@ -50,7 +50,7 @@
       }
       var want = [0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x06, 0xa9,
                   0xf3, 0x3b, 0x00, 0xf9, 0xfd, 0x83, 0x01, 0x91];
-      var got = new Uint8Array(Memory.readByteArray(base.add(0xee72ec), want.length));
+      var got = new Uint8Array(base.add(0xee72ec).readByteArray(want.length));
       for (var j = 0; j < want.length; j++) {
         if (got[j] !== want[j]) {
           return {ok: false, err: "frida-agent version mismatch (getter bytes changed)"};

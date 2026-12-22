@@ -12,7 +12,7 @@
 #include <vector>
 
 // ===========================================================================
-// Universal game-lag + network lag backend (v4.3.0)
+// Universal game-lag + network lag backend (v4.3.1)
 //
 // "Game lag" makes the TARGET's own game do real work instead of sending
 // dummy network traffic that the game throws away:

@@ -239,15 +239,17 @@ inline void Destroy(void* obj) {
 // pointing into libil2cpp .bss) otherwise reaches libunity and crashes inside
 // Transform.get_position/set_position. Every real IL2CPP object starts with a
 // readable Il2CppClass* whose name pointer is a printable identifier.
+// Ask the game's own IL2CPP runtime for the class name instead of reading a
+// raw offset inside Il2CppClass: Unity 6 changed that layout, and a hardcoded
+// name offset made every Transform check fail (menu stuck at scale 1, huge).
 inline bool IsPlausibleObject(void* obj) {
     if (!obj || !IsReadableAddress(obj, 0x10)) return false;
     void* klass = nullptr;
     memcpy(&klass, obj, sizeof(klass));
-    if (!klass || !IsReadableAddress(klass, 0x20)) return false;
-    void* name = nullptr;
-    memcpy(&name, reinterpret_cast<char*>(klass) + 0x10, sizeof(name));
+    if (!klass || !IsReadableAddress(klass, 0x60)) return false;
+    const char* name = api.class_get_name ? api.class_get_name(klass) : nullptr;
     if (!name || !IsReadableAddress(name, 2)) return false;
-    unsigned char c0 = *reinterpret_cast<unsigned char*>(name);
+    unsigned char c0 = *reinterpret_cast<const unsigned char*>(name);
     return (c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_';
 }
 

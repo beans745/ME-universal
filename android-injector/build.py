@@ -16,7 +16,7 @@ import zipfile
 
 VERSION_NAME = "1.0"
 VERSION_CODE = 1
-MENU_VERSION = "4.3.0"
+MENU_VERSION = "4.3.1"
 BUNDLE_URL = (
     "https://raw.githubusercontent.com/beans745/ME-universal/"
     "main/ondevice/me-device.zip"

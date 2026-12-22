@@ -159,7 +159,7 @@ def print_logo(subtitle=""):
     palette = ["51", "45", "39", "33", "99", "141", "213"]
     for i, line in enumerate(lines):
         print(_paint(line, "1;38;5;%s" % palette[i % len(palette)]))
-    tag = "ME UNIVERSAL MENU  v4.3.0  \u00b7  Frida %s" % FRIDA_VERSION
+    tag = "ME UNIVERSAL MENU  v4.3.1  \u00b7  Frida %s" % FRIDA_VERSION
     if subtitle:
         tag += "  \u00b7  " + subtitle
     if not _UNICODE:
@@ -580,7 +580,7 @@ function patchAgentApiLevel() {
     }
     var want = [0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x06, 0xa9,
                 0xf3, 0x3b, 0x00, 0xf9, 0xfd, 0x83, 0x01, 0x91];
-    var got = new Uint8Array(Memory.readByteArray(base.add(0xee72ec), want.length));
+    var got = new Uint8Array(base.add(0xee72ec).readByteArray(want.length));
     for (var j = 0; j < want.length; j++) {
       if (got[j] !== want[j]) {
         return {ok:false, err:'frida-agent version mismatch (getter bytes changed)'};
@@ -2344,7 +2344,7 @@ def main():
         return 0
     if first in ("version", "--version", "-v"):
         print_logo()
-        print("  ME universal injector " + clr("v4.3.0", "white") + "  " + clr("\u00b7", "gray") +
+        print("  ME universal injector " + clr("v4.3.1", "white") + "  " + clr("\u00b7", "gray") +
               "  bundled Frida " + clr(FRIDA_VERSION, "green"))
         return 0
     if first in ("check", "--check", "check-frida"):

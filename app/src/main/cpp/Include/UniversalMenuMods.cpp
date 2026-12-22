@@ -517,7 +517,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.3.0  |  " + std::to_string(n) + " mods  |  Game lag + auto cosmetics  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.3.1  |  " + std::to_string(n) + " mods  |  Game lag + auto cosmetics  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================

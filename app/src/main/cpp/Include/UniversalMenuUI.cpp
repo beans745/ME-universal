@@ -786,7 +786,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.3.0");
+    SetUiTextString(headerSubT, "v4.3.1");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(descTitleT, "WELCOME");
     SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
@@ -808,6 +808,9 @@ void Menu::CreateUI() {
     if (uiRootTr) {
         float s0 = uiBaseScale > 0.f ? uiBaseScale : (BASE_SCALE * 1.f);
         SetLocalScale(uiRootTr, Vector3(s0 * 0.86f, s0 * 0.86f, s0 * 0.86f));
+        Vector3 rs0 = GetLocalScale(uiRootTr);
+        Log("ui root: tr=%p plausible=%d scale=(%.4f,%.4f,%.4f)", uiRootTr,
+            IsPlausibleObject(uiRootTr) ? 1 : 0, rs0.x, rs0.y, rs0.z);
     }
 
     SetActive(root, false);
@@ -1074,7 +1077,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.3.0";
+    sub += "v4.3.1";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");

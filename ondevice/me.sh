@@ -1,13 +1,13 @@
 #!/system/bin/sh
-# ME Universal Menu v4.3.0 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.3.1 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 set -u
 
-VERSION="4.3.0"
+VERSION="4.3.1"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="02f1d45fe508ab732a94f8787c55801a"
+LIB_MD5="f5529930c48f808a419f7f4a96a6d04b"
 FRIDA_MD5="d48664aa59adc43180f8b47262ec624d"
-LIB_SIZE=14391288
+LIB_SIZE=14391432
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"

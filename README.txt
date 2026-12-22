@@ -109,6 +109,33 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.3.1 "Unity 6 menu scale fix + Frida 17 JS fix"
+----------------------------------------------------------------
+  - Fixed the menu appearing gigantic and lagging the whole game on Unity 6
+    builds (reproduced in Dumb Fun Sandbox 6000.1.0f1 and Gorilla Tag
+    6000.2.9f1; live-verified in Gorilla Tag at 13 tabs / 743 mods):
+      * IsPlausibleObject() read the IL2CPP class name at a hardcoded
+        Il2CppClass+0x10 offset. Unity 6 moved it, so every Transform check
+        failed and SetPosition/SetRotation/SetLocalScale silently did nothing.
+        The menu root stayed at world origin with localScale 1 (a ~1084 metre
+        canvas) instead of being placed 1.3 m in front of the camera at scale
+        0.0008, which caused massive overdraw and FPS drops.
+      * It now asks the game's own il2cpp_class_get_name() via the already
+        resolved IL2CPP API (after a readability check on the class pointer),
+        so it works on Unity 2022/2023 and Unity 6 without raw offsets.
+      * Added one startup log line: "ui root: tr=... plausible=1
+        scale=(0.0007,...)" so scale issues are visible immediately.
+  - Fixed the PC and on-device two-stage loaders on Frida 17.32.1:
+      * Frida 17 removed Memory.readByteArray(ptr, len); the Android 14
+        agent API-level patch failed at stage 1 with
+        "dlopen failed: agent API-level patch failed: TypeError: not a function".
+      * Both loaders now use ptr.readByteArray(len) directly. Verified live on
+        Dumb Fun Sandbox (13 tabs / 712 mods) and Gorilla Tag (13 tabs /
+        743 mods) with no restart.
+      * Note: an already-open InjectMenu window keeps the old script in
+        memory; close and reopen InjectMenu.bat to pick up the fix.
+  - Version text/header updated to v4.3.1.
+
 ME universal v4.3.0 "Game lag: real RPCs, effects + prefab storm"
 ----------------------------------------------------------------
   - Game-lag rework (cat 12, "Lag"): lag now aims at the target player's
