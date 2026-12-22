@@ -1,4 +1,4 @@
-ME Universal Menu v4.9.3 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.9.4 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,8 +12,8 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.9.3
-                         (md5 be3bc5e50f8b8125f5f00c6864ed36cf,
+  libIIUniversalMenu.so  ME Universal Menu v4.9.4
+                         (md5 ffb3aeb3255ad287e7a614f5a0069f74,
                          14154544 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
@@ -49,6 +49,9 @@ Updating the payload:
     library md5 and the deployed library md5 in the game's files
     directory before running the loaders.
   - `sh me.sh status` shows the active menu version.
+  - Injector branding (v4.9.4): ME-Injector.apk uses the galaxy "ME" logo
+    for its launcher icon and in the app header. Menu behaviour is
+    unchanged from v4.9.3.
 
 Handheld menu toggle (injector + in-game):
   - Default: handheld left-hand touch mode (mode 3) is ON when no saved

@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.9.3** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.9.4** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,7 +46,7 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v4.9.3 payload in its own app
+3. The app extracts and verifies the bundled v4.9.4 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
    when the bundle changes, ~40 MB) and opens the interactive injector menu in
    the output panel.
@@ -131,6 +131,16 @@ signature verified, versionCode 493 / versionName 4.9.3, embedded
 passes `sh -n` on the device. The search keyboard/result flow itself was not
 re-exercised in this live session; its code path is unchanged from v4.9.1 and
 uses the same stabilised fingertip press latch for every key tap.
+
+v4.9.4 changes the injector branding only: the launcher icon
+(`res/mipmap-xxxhdpi/ic_launcher.png`) and a new 48dp header logo both use the
+galaxy "ME" logo (`branding/me-logo-512.png`); menu payload behaviour is
+unchanged from v4.9.3. Versions are bumped to 4.9.4 / versionCode 494 across
+the app, `me.sh` and the library. APK rebuilt and re-signed (v3 signature
+verified, versionCode 494 / versionName 4.9.4, launcher icon pixel-matches
+the galaxy logo, embedded `assets/me-device.zip` md5
+f637128e14f1420a519c447e6a891f51 matching `LIB_MD5`); library rebuilt and
+stripped (`v4.9.4` strings present, `v4.9.3` absent, exports intact).
 
 After each action the app automatically sends the menu's
 `Press Enter to return to the menu` keypress and brings back the main menu.

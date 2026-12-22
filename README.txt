@@ -126,6 +126,32 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.9.4 "Injector galaxy logo"
+----------------------------------------------------------------------------
+  - ME-Injector.apk now uses the galaxy "ME" logo for its launcher icon
+    (res/mipmap-xxxhdpi/ic_launcher.png, replaced with the 512x512
+    branding/me-logo-512.png artwork) and shows the same logo at 48dp in the
+    app header next to "ME Universal Injector".
+  - Menu payload behaviour is unchanged from v4.9.3; versions are bumped to
+    4.9.4 (versionCode 494) across the app, on-device injector and library so
+    the rebuilt APK is distinguishable from the v4.9.3 build.
+  - Bundle/versions updated to v4.9.4:
+      * ME-Injector.apk v4.9.4 (versionCode 494), md5
+        b8a10b2fdc37908779144cba59e58b07 (40227169 bytes), sha256
+        b97e7336b4331dc8e852c5a6b68a4cd1085ae1e18780b9b5ddcd2714d636a442.
+      * ondevice/me-device.zip md5 f637128e14f1420a519c447e6a891f51
+        (40045819 bytes), libIIUniversalMenu.so md5
+        ffb3aeb3255ad287e7a614f5a0069f74 (14154544 bytes).
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Verified: APK rebuilt/re-signed (v3 signature verified, versionCode 494 /
+    versionName 4.9.4, embedded assets/me-device.zip md5
+    f637128e14f1420a519c447e6a891f51 matching LIB_MD5, launcher icon and
+    header logo pixel-match branding/me-logo-512.png); library rebuilt and
+    stripped (v4.9.4 strings present, v4.9.3 absent; exports JNI_OnLoad,
+    IIUniversalStart, IIUniversalSetAnchorMode, IIUniversalIsInitialized);
+    APK installed on the test Quest.
+
 ME universal v4.9.3 "Handheld click stabilisation: locked panel, eye-ray fingertip cursor, single-shot press latch"
 --------------------------------------------------------------------------------------------------------------
   - Handheld clicking is now stable and precise (v4.9.3, on top of the v4.9.2
