@@ -116,6 +116,47 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v4.6.0 "Handheld GT menu + self-updating Quest payload"
+--------------------------------------------------------------------
+  - Handheld Gorilla Tag-style menu:
+      * New Main > "Handheld Menu (Left Hand)" toggle and new Settings >
+        Menu Position choices "Handheld (Left Hand)" and "Handheld (Right
+        Hand)" (cycle indices 3 and 4, alongside World Lock / On Left Hand /
+        On Right Hand).
+      * In handheld mode the panel follows your controller every frame, sits
+        just above the hand and stays angled toward your face, scaled to 66%
+        so it feels like a held tablet instead of a wall panel. The
+        right-hand pointer works unchanged. Turning the toggle off or picking
+        World Lock returns to the normal world-locked menu.
+      * No live VR testing was performed for this build, as requested.
+  - Fixed Quest on-device updates getting stuck on an old build (such as
+    4.3.1):
+      * me.sh now extracts the full bundle into a staging directory, checks
+        the staged library and Frida hashes against the staged script,
+        rejects older bundles, and atomically replaces me.sh itself. Older
+        4.3.1/4.5 scripts never replaced themselves, so Update Payload (u)
+        or the old script could keep running an old build.
+      * The payload verification mark now includes the menu version; the
+        script reloads itself when updated and reports the new version.
+      * ME-Injector.apk v4.6.0 checks bundle MD5 plus menu script version and
+        library MD5 before running me.sh. If extraction or verification
+        fails it refuses to launch a stale payload and shows a clear error
+        instead of silently staying on 4.3.1. After a successful extraction
+        it writes .menu.version and re-verifies VERSION/lib md5 before exec.
+      * Standalone APK UI updated for Quest: larger two-row action buttons,
+        header shows menu + injector versions, larger terminal text, and the
+        bundled payload update path is now verified end to end.
+  - Bundle/versions updated to v4.6.0:
+      * ME-Injector.apk v4.6.0 (versionCode 460), payload bundle
+        b26ab2683b24bdd0366a3680599b2314 (40039182 bytes),
+        libIIUniversalMenu.so md5 e04e133de7da86089bbc66a3453ab91a
+        (14149152 bytes), ME-Injector.apk md5
+        64af72c79da24eb473a8b21f96f1d6ad (40075617 bytes).
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Preserved: UI/styles/web GUI, two-stage stealth injection, TDiB block,
+    hidden sensorhub/45129 untouched, dev.vrfrida untouched.
+
 ME universal v4.5.0 "Higher-res ASCII galaxy + search + fast GT cosmetics + remote Trolling"
 -----------------------------------------------------------------------------------------
   - Higher-quality animated ASCII galaxy background (Galaxy style):
@@ -673,7 +714,7 @@ What is in this folder
                            installed on the headset and NOT needed for
                            injection. For the standalone on-device root
                            injector use android-injector\ME-Injector.apk
-                           (v4.5.0, bundles the same payload as me-device.zip).
+                           (v4.6.0, bundles the same payload as me-device.zip).
   android-injector\        Standalone root-wrapper APK project + signed
                            ME-Injector.apk (root/su required, no PC needed).
   ondevice\                On-device arm64 stealth bundle (me-device.zip,

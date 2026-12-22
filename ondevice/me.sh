@@ -1,18 +1,18 @@
 #!/system/bin/sh
-# ME Universal Menu v4.5.0 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.6.0 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.5.0"
+VERSION="4.6.0"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="748fcde76cb8a8035cb23882ffb7c9d5"
+LIB_MD5="e04e133de7da86089bbc66a3453ab91a"
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14137080
+LIB_SIZE=14149152
 FRIDA_SIZE=85804960
-PAYLOAD_MARK="$LIB_MD5:$FRIDA_MD5"
+PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || echo /data/local/tmp/me)"
@@ -20,6 +20,9 @@ DIR="${ME_DIR:-$SCRIPT_DIR}"
 SELF="$SCRIPT_DIR/$(basename -- "$0")"
 ZIP="$DIR/me-device.zip"
 LOG="$DIR/last_inject.log"
+ORIG_ARG="${1:-}"
+SELF_START_MD5="$(md5sum "$SELF" 2>/dev/null | awk '{print $1}')"
+SCRIPT_UPDATED=0
 
 # Re-exec as root when needed. Try every common su location so a hidden
 # /system/bin/su (for example the ReBalance SU Hider module) does not stop
@@ -155,18 +158,88 @@ download_file() {
   return 1
 }
 
+version_lt() {
+  # Returns 0 when dotted version $1 is strictly older than $2.
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    n = split(a, A, "."); m = split(b, B, ".");
+    k = n > m ? n : m;
+    for (i = 1; i <= k; i++) {
+      x = (i <= n ? A[i] : 0) + 0; y = (i <= m ? B[i] : 0) + 0;
+      if (x < y) exit 0;
+      if (x > y) exit 1;
+    }
+    exit 1;
+  }'
+}
+
 extract_bundle() {
   [ -f "$ZIP" ] || return 1
+  STAGE="$DIR/.stage.$$"
+  rm -rf "$STAGE" 2>/dev/null || true
+  mkdir -p "$STAGE" 2>/dev/null || return 1
+  _unpacked=0
   if command -v unzip >/dev/null 2>&1; then
-    unzip -oq "$ZIP" frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt -d "$DIR" >/dev/null 2>&1 && return 0
-    unzip -oq "$ZIP" -d "$DIR" >/dev/null 2>&1 && return 0
+    unzip -oq "$ZIP" -d "$STAGE" >/dev/null 2>&1 && _unpacked=1
   fi
-  bb="$(find_busybox 2>/dev/null || true)"
-  if [ -n "$bb" ]; then
-    "$bb" unzip -oq "$ZIP" frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt -d "$DIR" >/dev/null 2>&1 && return 0
-    "$bb" unzip -oq "$ZIP" -d "$DIR" >/dev/null 2>&1 && return 0
+  if [ "$_unpacked" = 0 ]; then
+    bb="$(find_busybox 2>/dev/null || true)"
+    if [ -n "$bb" ]; then
+      "$bb" unzip -oq "$ZIP" -d "$STAGE" >/dev/null 2>&1 && _unpacked=1
+    fi
   fi
-  return 1
+  if [ "$_unpacked" = 0 ] || [ ! -f "$STAGE/me.sh" ] || [ ! -f "$STAGE/frida-inject" ] || \
+     [ ! -f "$STAGE/libIIUniversalMenu.so" ] || [ ! -f "$STAGE/me_dlopen.js.in" ] || \
+     [ ! -f "$STAGE/me_onload.js.in" ]; then
+    rm -rf "$STAGE" 2>/dev/null || true
+    return 1
+  fi
+
+  # Validate the staged bundle against its own manifest before touching the
+  # installed files. This rejects stale local bundles (for example an old
+  # 4.3.1 zip still sitting in /data/local/tmp/me) and prevents downgrading
+  # the running injector script to an older build.
+  _staged_ver="$(grep '^VERSION=' "$STAGE/me.sh" 2>/dev/null | head -n 1 | cut -d'"' -f2)"
+  _staged_lib="$(grep '^LIB_MD5=' "$STAGE/me.sh" 2>/dev/null | head -n 1 | cut -d'"' -f2)"
+  _staged_frida="$(grep '^FRIDA_MD5=' "$STAGE/me.sh" 2>/dev/null | head -n 1 | cut -d'"' -f2)"
+  _stage_lib_actual="$(md5sum "$STAGE/libIIUniversalMenu.so" 2>/dev/null | awk '{print $1}')"
+  _stage_frida_actual="$(md5sum "$STAGE/frida-inject" 2>/dev/null | awk '{print $1}')"
+  if [ -z "$_staged_ver" ] || [ "$_staged_lib" != "$_stage_lib_actual" ] || \
+     [ "$_staged_frida" != "$_stage_frida_actual" ] || version_lt "$_staged_ver" "$VERSION"; then
+    rm -rf "$STAGE" 2>/dev/null || true
+    return 1
+  fi
+
+  # Install the new script atomically too.  Older me.sh builds never replaced
+  # themselves, which is how a Quest could keep running an old 4.3.1 payload
+  # forever even after the bundle and library had been updated.
+  chmod 700 "$STAGE/me.sh" 2>/dev/null || true
+  _new_md5="$(md5sum "$STAGE/me.sh" 2>/dev/null | awk '{print $1}')"
+  _old_md5="$(md5sum "$SELF" 2>/dev/null | awk '{print $1}')"
+  if mv -f "$STAGE/me.sh" "$SELF" 2>/dev/null; then
+    chmod 700 "$SELF" 2>/dev/null || true
+    if [ -n "$_new_md5" ] && [ "$_new_md5" != "$_old_md5" ]; then
+      SCRIPT_UPDATED=1
+    fi
+  fi
+
+  for _f in frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt; do
+    [ -f "$STAGE/$_f" ] && mv -f "$STAGE/$_f" "$DIR/$_f" 2>/dev/null || true
+  done
+  rm -rf "$STAGE" 2>/dev/null || true
+  printf '%s\n' "$_staged_ver" > "$DIR/.menu.version" 2>/dev/null || true
+  md5sum "$ZIP" 2>/dev/null | awk '{print $1}' > "$DIR/.bundle.md5" 2>/dev/null || true
+  return 0
+}
+
+reload_updated_script() {
+  [ "${SCRIPT_UPDATED:-0}" = 1 ] || return 1
+  chmod 700 "$SELF" 2>/dev/null || true
+  _newver="$(grep '^VERSION=' "$SELF" 2>/dev/null | head -n 1 | cut -d'"' -f2)"
+  say "Injector script updated to v${_newver:-new}; reloading..."
+  if [ -n "${ORIG_ARG:-}" ] && [ "$ORIG_ARG" != "refresh" ] && [ "$ORIG_ARG" != "update" ]; then
+    exec sh "$SELF" "$ORIG_ARG"
+  fi
+  exec sh "$SELF"
 }
 
 fetch_bundle() {
@@ -184,13 +257,13 @@ harden_payload_dir() {
   # Root-only payload directory: other apps/processes cannot list it or read
   # the engine, library, loader scripts or injector logs.
   chown 0:0 "$DIR" 2>/dev/null || true
-  for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt me-device.zip .payload.ok .bundle.md5 last_inject.log; do
+  for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt me-device.zip .payload.ok .bundle.md5 .menu.version last_inject.log; do
     [ -e "$DIR/$f" ] && chown 0:0 "$DIR/$f" 2>/dev/null || true
   done
   chmod 700 "$DIR" 2>/dev/null || true
   chmod 700 "$DIR/frida-inject" "$SELF" 2>/dev/null || true
   chmod 600 "$DIR/libIIUniversalMenu.so" "$DIR/me_dlopen.js.in" "$DIR/me_onload.js.in" \
-    "$DIR/README.txt" "$DIR/.payload.ok" "$DIR/.bundle.md5" "$DIR/last_inject.log" 2>/dev/null || true
+    "$DIR/README.txt" "$DIR/.payload.ok" "$DIR/.bundle.md5" "$DIR/.menu.version" "$DIR/last_inject.log" 2>/dev/null || true
   chmod 600 "$DIR/me-device.zip" 2>/dev/null || true
 }
 
@@ -207,6 +280,7 @@ ensure_payload() {
   if [ -f "$ZIP" ]; then
     say "Extracting payload bundle..."
     extract_bundle || true
+    reload_updated_script || true
   fi
   if verify_payload_deep; then
     harden_payload_dir
@@ -216,6 +290,7 @@ ensure_payload() {
   if fetch_bundle; then
     say "Extracting payload bundle..."
     extract_bundle || true
+    reload_updated_script || true
   fi
   if verify_payload_deep; then
     harden_payload_dir
@@ -225,10 +300,16 @@ ensure_payload() {
 }
 
 refresh_payload() {
-  if fetch_bundle && extract_bundle && verify_payload_deep; then
-    harden_payload_dir
-    say "Payload refreshed."
-    return 0
+  if fetch_bundle && extract_bundle; then
+    if [ "${SCRIPT_UPDATED:-0}" = 1 ]; then
+      harden_payload_dir
+      reload_updated_script
+    fi
+    if verify_payload_deep; then
+      harden_payload_dir
+      say "Payload refreshed."
+      return 0
+    fi
   fi
   warn "Payload refresh failed; existing payload was left in place if intact."
   return 1
@@ -663,6 +744,7 @@ show_status() {
   scan_unity_procs
   parse_fg
   echo "  Version       : ME Universal Menu v$VERSION"
+  [ -f "$DIR/.menu.version" ] && echo "  Payload ver   : $(cat "$DIR/.menu.version" 2>/dev/null)"
   echo "  Injector      : $SELF"
   echo "  Payload dir   : $DIR"
   echo "  Root          : uid $(id -u)"

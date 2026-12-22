@@ -35,7 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * ME Universal Menu v4.5.0 - on-device root wrapper.
+ * ME Universal Menu v4.6.0 - on-device root wrapper.
  *
  * The app itself is unprivileged. When START is pressed it asks the su
  * manager for root once, then a single root shell installs the bundled
@@ -182,8 +182,9 @@ public class MainActivity extends Activity {
         titleBox.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("ME Universal Menu v" + BuildConfig.MENU_VERSION
-                + "  •  arm64 Unity IL2CPP  •  root (su) required");
+        subtitle.setText("ME Menu v" + BuildConfig.MENU_VERSION
+                + "  •  Injector v" + BuildConfig.APP_VERSION
+                + "  •  arm64 Unity IL2CPP  •  root (su)");
         subtitle.setTextColor(COLOR_MUTED);
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         subtitle.setPadding(0, dp(2), 0, 0);
@@ -219,7 +220,7 @@ public class MainActivity extends Activity {
         terminalView = new TextView(this);
         terminalView.setTypeface(Typeface.MONOSPACE);
         terminalView.setTextColor(COLOR_TERMINAL_FG);
-        terminalView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        terminalView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         terminalView.setLineSpacing(0, 1.05f);
         terminalView.setPadding(dp(14), dp(12), dp(14), dp(12));
         terminalScroll.addView(terminalView, new ScrollView.LayoutParams(
@@ -276,27 +277,35 @@ public class MainActivity extends Activity {
         root.addView(startRow);
         addSpacer(root, 8);
 
-        // Actions row ----------------------------------------------------
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setLayoutParams(new LinearLayout.LayoutParams(
+        // Actions rows ---------------------------------------------------
+        LinearLayout actions1 = new LinearLayout(this);
+        actions1.setOrientation(LinearLayout.HORIZONTAL);
+        actions1.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        addCommandButton(actions, "a  Auto-inject", "a", 1.65f, COLOR_GREEN,
-                COLOR_GREEN_PRESSED, COLOR_GREEN_TEXT, 14);
-        addCommandButton(actions, "p  Package", "p", 1.15f, COLOR_PANEL_2,
-                COLOR_BORDER, COLOR_TEXT, 13);
-        addCommandButton(actions, "s  Status", "s", 1.05f, COLOR_PANEL_2,
-                COLOR_BORDER, COLOR_TEXT, 13);
-        addCommandButton(actions, "l  Logs", "l", 0.9f, COLOR_PANEL_2,
-                COLOR_BORDER, COLOR_TEXT, 13);
-        addCommandButton(actions, "u  Update payload", "u", 1.35f, COLOR_PANEL_2,
-                COLOR_BORDER, COLOR_TEXT, 13);
-        addCommandButton(actions, "r  Reload menu", "r", 1.25f, COLOR_PANEL_2,
-                COLOR_BORDER, COLOR_TEXT, 13);
-        addCommandButton(actions, "0  Exit", "0", 0.9f, COLOR_RED_BG,
-                COLOR_RED_PRESSED, COLOR_RED_TEXT, 13);
-        root.addView(actions);
+        addCommandButton(actions1, "a  Auto-inject", "a", 1.65f, COLOR_GREEN,
+                COLOR_GREEN_PRESSED, COLOR_GREEN_TEXT, 15);
+        addCommandButton(actions1, "p  Package", "p", 1.15f, COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 14);
+        addCommandButton(actions1, "s  Status", "s", 1.05f, COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 14);
+        addCommandButton(actions1, "l  Logs", "l", 0.9f, COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 14);
+        root.addView(actions1);
+        addSpacer(root, 6);
+
+        LinearLayout actions2 = new LinearLayout(this);
+        actions2.setOrientation(LinearLayout.HORIZONTAL);
+        actions2.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        addCommandButton(actions2, "u  Update payload", "u", 1.35f, COLOR_BLUE,
+                COLOR_BLUE_PRESSED, COLOR_TEXT, 14);
+        addCommandButton(actions2, "r  Reload menu", "r", 1.25f, COLOR_PANEL_2,
+                COLOR_BORDER, COLOR_TEXT, 14);
+        addCommandButton(actions2, "0  Exit", "0", 0.9f, COLOR_RED_BG,
+                COLOR_RED_PRESSED, COLOR_RED_TEXT, 14);
+        root.addView(actions2);
         addSpacer(root, 6);
 
         // Known games row ------------------------------------------------
@@ -386,7 +395,7 @@ public class MainActivity extends Activity {
     private void addCommandButton(LinearLayout row, String label, final String command,
                                   float weight, int bg, int bgPressed, int fg, float textSp) {
         Button b = makeButton(label, bg, bgPressed, fg, textSp);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(54), weight);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(60), weight);
         lp.setMargins(dp(3), 0, dp(3), 0);
         b.setLayoutParams(lp);
         b.setOnClickListener(new View.OnClickListener() {
@@ -497,12 +506,16 @@ public class MainActivity extends Activity {
         }
         String apk = shellSingleQuote(apkPath);
         String md5 = BuildConfig.BUNDLE_MD5;
+        String libMd5 = BuildConfig.LIB_MD5;
+        String menuVersion = BuildConfig.MENU_VERSION;
         String url = shellSingleQuote(BuildConfig.BUNDLE_URL);
 
         return ""
                 + "APK=" + apk + "; "
                 + "D=/data/local/tmp/me; "
                 + "M=" + md5 + "; "
+                + "L=" + libMd5 + "; "
+                + "V=" + menuVersion + "; "
                 + "U=" + url + "; "
                 + "BB=$(command -v busybox 2>/dev/null); "
                 + "for X in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /system/bin/busybox /system/xbin/busybox; do "
@@ -512,9 +525,17 @@ public class MainActivity extends Activity {
                 + "if command -v unzip >/dev/null 2>&1; then UNZ_SYS=1; else UNZ_SYS=0; fi; "
                 + "do_unzip() { if [ \"$UNZ_SYS\" = 1 ]; then unzip \"$@\"; else \"$BB\" unzip \"$@\"; fi; }; "
                 + "echo \"[app] Root granted (uid $(id -u)).\"; "
-                + "if [ \"$(cat \"$D/.bundle.md5\" 2>/dev/null)\" != \"$M\" ] || [ ! -f \"$D/me.sh\" ] || [ ! -f \"$D/frida-inject\" ]; then "
-                +   "mkdir -p \"$D\" || echo \"[app] ERROR: cannot create $D\"; "
-                +   "echo \"[app] Installing bundled ME Universal payload (~40 MB) on device...\"; "
+                + "NEED=0; "
+                + "[ \"$(cat \"$D/.bundle.md5\" 2>/dev/null)\" != \"$M\" ] && NEED=1; "
+                + "[ \"$(cat \"$D/.menu.version\" 2>/dev/null)\" != \"$V\" ] && NEED=1; "
+                + "[ ! -f \"$D/me.sh\" ] && NEED=1; "
+                + "[ ! -f \"$D/libIIUniversalMenu.so\" ] && NEED=1; "
+                + "if [ -f \"$D/me.sh\" ] && ! grep -q \"^VERSION=\\\"$V\\\"\" \"$D/me.sh\" 2>/dev/null; then NEED=1; fi; "
+                + "if [ -f \"$D/libIIUniversalMenu.so\" ] && [ \"$(md5sum \"$D/libIIUniversalMenu.so\" 2>/dev/null | cut -d' ' -f1)\" != \"$L\" ]; then NEED=1; fi; "
+                + "if [ \"$NEED\" = 1 ]; then "
+                +   "mkdir -p \"$D\" || { echo \"[app] ERROR: cannot create $D\"; exit 1; }; "
+                +   "echo \"[app] Installing bundled ME Universal payload v$V (~40 MB)...\"; "
+                +   "STAGE=\"$D/.stage.$$\"; rm -rf \"$STAGE\" 2>/dev/null; mkdir -p \"$STAGE\" || { echo \"[app] ERROR: cannot create staging directory.\"; exit 1; }; "
                 +   "rm -f \"$D/.me-device.zip\" 2>/dev/null; "
                 +   "do_unzip -p \"$APK\" assets/me-device.zip > \"$D/.me-device.zip\" 2>/dev/null; "
                 +   "if [ \"$(md5sum \"$D/.me-device.zip\" 2>/dev/null | cut -d' ' -f1)\" != \"$M\" ]; then "
@@ -531,21 +552,45 @@ public class MainActivity extends Activity {
                 +     "fi; "
                 +   "fi; "
                 +   "if [ \"$(md5sum \"$D/.me-device.zip\" 2>/dev/null | cut -d' ' -f1)\" = \"$M\" ]; then "
-                +     "if do_unzip -oq \"$D/.me-device.zip\" -d \"$D\" >/dev/null 2>&1; then "
-                +       "mv -f \"$D/.me-device.zip\" \"$D/me-device.zip\" 2>/dev/null; "
-                +       "echo \"$M\" > \"$D/.bundle.md5\"; "
-                +       "echo \"[app] Payload installed to $D.\"; "
+                +     "if do_unzip -oq \"$D/.me-device.zip\" -d \"$STAGE\" >/dev/null 2>&1; then "
+                +       "if [ -f \"$STAGE/me.sh\" ] && grep -q \"^VERSION=\\\"$V\\\"\" \"$STAGE/me.sh\" 2>/dev/null && "
+                +          "[ \"$(md5sum \"$STAGE/libIIUniversalMenu.so\" 2>/dev/null | cut -d' ' -f1)\" = \"$L\" ]; then "
+                +         "for f in me.sh frida-inject libIIUniversalMenu.so me_dlopen.js.in me_onload.js.in README.txt; do "
+                +           "[ -f \"$STAGE/$f\" ] && mv -f \"$STAGE/$f\" \"$D/$f\" 2>/dev/null; "
+                +         "done; "
+                +         "mv -f \"$D/.me-device.zip\" \"$D/me-device.zip\" 2>/dev/null; "
+                +         "echo \"$M\" > \"$D/.bundle.md5\"; "
+                +         "echo \"$V\" > \"$D/.menu.version\"; "
+                +         "chmod 700 \"$D/me.sh\" \"$D/frida-inject\" 2>/dev/null; "
+                +         "rm -rf \"$STAGE\" 2>/dev/null; "
+                +         "echo \"[app] Payload v$V installed to $D.\"; "
+                +       "else "
+                +         "rm -rf \"$STAGE\" 2>/dev/null; "
+                +         "echo \"[app] ERROR: bundled payload is not v$V (script/library check failed).\"; "
+                +         "rm -f \"$D/.menu.version\" 2>/dev/null; "
+                +         "exit 1; "
+                +       "fi; "
                 +     "else "
+                +       "rm -rf \"$STAGE\" 2>/dev/null; "
                 +       "echo \"[app] ERROR: bundle extraction failed.\"; "
+                +       "rm -f \"$D/.menu.version\" 2>/dev/null; "
+                +       "exit 1; "
                 +     "fi; "
                 +   "else "
+                +     "rm -rf \"$STAGE\" 2>/dev/null; "
                 +     "echo \"[app] ERROR: payload download failed or checksum mismatch.\"; "
+                +     "rm -f \"$D/.menu.version\" 2>/dev/null; "
+                +     "exit 1; "
                 +   "fi; "
+                + "else "
+                +   "echo \"[app] Payload v$V already installed.\"; "
                 + "fi; "
-                + "if [ -f \"$D/me.sh\" ]; then "
+                + "if [ -f \"$D/me.sh\" ] && grep -q \"^VERSION=\\\"$V\\\"\" \"$D/me.sh\" 2>/dev/null && "
+                +    "[ \"$(md5sum \"$D/libIIUniversalMenu.so\" 2>/dev/null | cut -d' ' -f1)\" = \"$L\" ]; then "
                 +   "exec sh \"$D/me.sh\"; "
                 + "else "
-                +   "echo \"[app] ERROR: $D/me.sh is missing. Press START to retry after checking internet.\"; "
+                +   "echo \"[app] ERROR: payload v$V is not installed; refusing to run a stale build.\"; "
+                +   "echo \"[app] Reinstall ME-Injector.apk v$V or check the Quest's internet connection, then press START again.\"; "
                 + "fi";
     }
 

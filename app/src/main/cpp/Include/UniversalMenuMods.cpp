@@ -252,6 +252,11 @@ void Menu::BuildMods() {
         uiDirtyText = true;
         Notify("Menu recentered", 1.5f);
     });
+    AddMod(0, "handheldmenu", "Handheld Menu (Left Hand)", ModType::Toggle, [this](bool on) {
+        SetUiAnchor(on ? 3 : 0);
+        Notify(on ? "Handheld menu: left hand" : "Menu position: world lock", 1.6f);
+    }, nullptr, nullptr, {}, false, nullptr,
+        "Classic Gorilla Tag handheld menu: the panel follows your left hand and stays angled toward your face so the right-hand pointer can click it. Turn off to return to the normal world-locked menu. Settings > Menu Position also offers Handheld Right Hand and the older On Left/Right Hand modes.");
     AddMod(0, "resetall", "Reset All Mods", ModType::Action, nullptr, [this]() {
         ResetAllMods();
     });
@@ -449,13 +454,8 @@ void Menu::BuildMods() {
     }, {"Galaxy", "Classic", "Rounded", "Glass", "Minimal", "Bold", "Neon Pulse", "Compact",
         "Aurora", "Terminal", "Luxe"});
     AddMod(8, "uianchor", "Menu Position", ModType::Cycle, nullptr, nullptr, [this](int idx) {
-        uiAnchorMode = idx <= 0 ? 0 : (idx >= 3 ? 0 : idx);
-        uiAnchorHand = nullptr;
-        uiAnchorNextScan = 0.f;
-        if (uiAnchorMode == 0) ApplyUiScale();
-        else UpdateUiAnchor();
-        uiDirtyText = true;
-    }, {"World Lock", "On Left Hand", "On Right Hand"});
+        SetUiAnchor(idx);
+    }, {"World Lock", "On Left Hand", "On Right Hand", "Handheld (Left Hand)", "Handheld (Right Hand)"});
 
     // Defaults shown in the UI (state flags already default to true / index 2).
     if (auto* m = FindMod("haptics")) m->enabled = true;
@@ -511,7 +511,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.5.0  |  " + std::to_string(n) + " mods  |  Stealth + game lag + auto cosmetics + search  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.6.0  |  " + std::to_string(n) + " mods  |  Handheld menu + stealth + search  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
@@ -1465,6 +1465,8 @@ void Menu::BuildExtraMods() {
         if (auto* m = FindMod("uitransition")) m->cycleIndex = 0;
         for (const char* id : {"scale", "dist"}) if (auto* m = FindMod(id)) m->cycleIndex = 2;
         for (const char* id : {"uistyle", "uianchor"}) if (auto* m = FindMod(id)) m->cycleIndex = 0;
+        if (auto* m = FindMod("handheldmenu")) m->enabled = false;
+        uiAnchorNextScan = 0.f;
         if (auto* m = FindMod("theme")) m->cycleIndex = 0;
         for (const char* id : {"animspeed", "opacity"}) {
             if (auto* m = FindMod(id)) {
@@ -4082,11 +4084,25 @@ void Menu::SetMenuDistIdx(int idx) {
     ApplyUiScale();
 }
 
+void Menu::SetUiAnchor(int mode) {
+    if (mode < 0 || mode > 4) mode = 0;
+    uiAnchorMode = mode;
+    uiAnchorHand = nullptr;
+    uiAnchorNextScan = 0.f;
+    if (auto* m = FindMod("uianchor")) m->cycleIndex = mode;
+    if (auto* m = FindMod("handheldmenu")) m->enabled = (mode == 3 || mode == 4);
+    ApplyUiScale();
+    uiDirtyText = true;
+}
+
 void Menu::ApplyUiScale() {
     if (!uiRootTr || !IsAlive(uiRootTr)) return;
     float s = uiUseTM ? 1.f : BASE_SCALE * g_uiScaleTable[menuScaleIdx < 6 ? menuScaleIdx : 2] *
                             (uiScaleMul > 0.05f ? uiScaleMul : 1.f);
     if (uiStyleIdx == 7) s *= 0.86f; // Compact style
+    // Handheld mode is held much closer than the world-locked panel, so shrink
+    // it to a comfortable tablet size instead of filling the whole view.
+    if (uiAnchorMode >= 3) s *= 0.66f;
     float dist = g_uiDistTable[menuDistIdx < 5 ? menuDistIdx : 2] * (uiDistMul > 0.05f ? uiDistMul : 1.f);
     uiBaseScale = s;
     SetLocalScale(uiRootTr, Vector3(s, s, s));
@@ -4112,15 +4128,18 @@ void Menu::ApplyUiScale() {
 
 void Menu::UpdateUiAnchor() {
     if (!uiRootTr || !IsAlive(uiRootTr)) return;
-    if (uiAnchorMode != 1 && uiAnchorMode != 2) return;
+    if (uiAnchorMode < 1 || uiAnchorMode > 4) return;
+    bool rightHand = (uiAnchorMode == 2 || uiAnchorMode == 4);
+    bool handheld = (uiAnchorMode >= 3);
     if (!uiAnchorHand || !IsAlive(uiAnchorHand) || realNow >= uiAnchorNextScan) {
         uiAnchorNextScan = realNow + 0.4f;
-        uiAnchorHand = FindHandTransform(uiAnchorMode == 2);
+        uiAnchorHand = FindHandTransform(rightHand);
     }
+    bool camOk = camT && IsAlive(camT);
     if (!uiAnchorHand || !IsAlive(uiAnchorHand)) {
         // Hand tracking not available yet: fall back to world-lock in front of the camera
         // so the menu never ends up stuck at a stale or far-away position.
-        if (camT && IsAlive(camT)) {
+        if (camOk) {
             float fallbackDist = g_uiDistTable[menuDistIdx < 5 ? menuDistIdx : 2];
             SetPosition(uiRootTr, GetPosition(camT) + GetForward(camT) * fallbackDist);
             SetRotation(uiRootTr, GetRotation(camT));
@@ -4128,12 +4147,20 @@ void Menu::UpdateUiAnchor() {
         return;
     }
     Vector3 hp = GetPosition(uiAnchorHand);
-    bool camOk = camT && IsAlive(camT);
     Vector3 camPos = camOk ? GetPosition(camT) : hp + Vector3(0, 0, 1);
     Vector3 camUp = camOk ? GetUp(camT) : Vector3(0, 1, 0);
     Vector3 toCam = Normalized(camPos - hp);
     if (Length(toCam) < 0.1f) toCam = Vector3(0, 0, 1);
     float baseDist = g_uiDistTable[menuDistIdx < 5 ? menuDistIdx : 2];
+    if (handheld) {
+        // Classic GT handheld style: the panel sits just above the controller,
+        // follows the hand every frame and stays angled toward the face so the
+        // right-hand pointer can click it naturally.
+        Vector3 pos = hp + toCam * (baseDist * 0.075f) + camUp * 0.095f;
+        SetPosition(uiRootTr, pos);
+        SetRotation(uiRootTr, LookRotation(Normalized(pos - camPos), camUp));
+        return;
+    }
     Vector3 pos = hp + toCam * (baseDist * 0.55f) + camUp * 0.06f;
     SetPosition(uiRootTr, pos);
     SetRotation(uiRootTr, LookRotation(Normalized(pos - camPos), camUp));

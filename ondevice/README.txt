@@ -1,4 +1,4 @@
-ME Universal Menu v4.5.0 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.6.0 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.5.0
-                         (md5 748fcde76cb8a8035cb23882ffb7c9d5,
-                         14137080 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.6.0
+                         (md5 e04e133de7da86089bbc66a3453ab91a,
+                         14149152 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file
@@ -28,6 +28,18 @@ Stealth:
   - The helper runs through a hardlink named media.codec inside the
     root-only payload directory, so its process name is media.codec.
   - The payload directory is root-only (0700).
+
+Updating the payload:
+  - `sh me.sh refresh` (or menu option `u`) downloads the latest bundle,
+    validates the staged library/Frida hashes and atomically replaces
+    me.sh itself as well as libIIUniversalMenu.so.  It rejects older
+    bundles so a stale zip cannot downgrade the injector.
+  - `sh me.sh status` shows the active menu version.
+
+In-game handheld menu (v4.6.0):
+  - Main > "Handheld Menu (Left Hand)" toggles the classic GT-style held
+    panel; Settings > "Menu Position" also offers Handheld (Right Hand),
+    On Left/Right Hand and World Lock.
 
 The two-stage load matches the desktop injector: stage 1 calls
 dlopen(RTLD_NOW) in a short-lived attach and detaches; after a pause,

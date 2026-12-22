@@ -14,9 +14,9 @@ import subprocess
 import sys
 import zipfile
 
-VERSION_NAME = "4.5.0"
-VERSION_CODE = 450
-MENU_VERSION = "4.5.0"
+VERSION_NAME = "4.6.0"
+VERSION_CODE = 460
+MENU_VERSION = "4.6.0"
 BUNDLE_URL = (
     "https://raw.githubusercontent.com/beans745/ME-universal/"
     "main/ondevice/me-device.zip"
@@ -117,6 +117,15 @@ def md5_file(path):
     return h.hexdigest()
 
 
+def read_me_sh_var(name):
+    path = os.path.join(REPO, "ondevice", "me.sh")
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith(name + "="):
+                return line.split("=", 1)[1].strip().strip('"')
+    return ""
+
+
 def main():
     if os.path.isdir(BUILD):
         shutil.rmtree(BUILD)
@@ -127,7 +136,14 @@ def main():
     if not os.path.isfile(bundle):
         die("missing " + bundle)
     bundle_md5 = md5_file(bundle)
+    script_version = read_me_sh_var("VERSION")
+    lib_md5 = read_me_sh_var("LIB_MD5")
+    if script_version != MENU_VERSION:
+        die("menu version mismatch: build.py %s vs ondevice/me.sh %s" % (MENU_VERSION, script_version))
+    if not lib_md5:
+        die("could not read LIB_MD5 from ondevice/me.sh")
     print("payload bundle:", bundle, os.path.getsize(bundle), "bytes md5", bundle_md5)
+    print("payload library md5:", lib_md5, "menu version", script_version)
 
     sdk = find_sdk()
     bt = find_build_tools(sdk)
@@ -170,7 +186,9 @@ def main():
             "    static final String BUNDLE_MD5 = \"%s\";\n"
             "    static final String BUNDLE_URL = \"%s\";\n"
             "    static final String MENU_VERSION = \"%s\";\n"
-            "}\n" % (PACKAGE, bundle_md5, BUNDLE_URL, MENU_VERSION)
+            "    static final String APP_VERSION = \"%s\";\n"
+            "    static final String LIB_MD5 = \"%s\";\n"
+            "}\n" % (PACKAGE, bundle_md5, BUNDLE_URL, MENU_VERSION, VERSION_NAME, lib_md5)
         )
 
     gen = os.path.join(BUILD, "gen")

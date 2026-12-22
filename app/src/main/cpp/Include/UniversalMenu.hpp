@@ -278,7 +278,7 @@ public:
     // ---- theme / animation
     int themeIdx = 0;
     int uiStyleIdx = 0;
-    int uiAnchorMode = 0; // 0 World, 1 Left Hand, 2 Right Hand
+    int uiAnchorMode = 0; // 0 World, 1 Left Hand, 2 Right Hand, 3 Handheld Left, 4 Handheld Right
     void* uiAnchorHand = nullptr;
     float uiAnchorNextScan = 0.f;
     bool reduceMotion = false;
@@ -1218,6 +1218,7 @@ public:
     void SetFarIdx(int idx);
     void SetMenuScaleIdx(int idx);
     void SetMenuDistIdx(int idx);
+    void SetUiAnchor(int mode);
     void ApplyUiScale();
     void BuildGameTabs();
     void BuildGtTab();

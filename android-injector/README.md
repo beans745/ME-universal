@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.5.0** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.6.0** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -41,7 +41,7 @@ download is needed.
      request (this is common with the **ReBalance SU Hider** module on Quest).
      Temporarily disable that module or add ME Injector to the manager's
      allowlist, then press **START** again.
-3. The app extracts the bundled v4.5.0 payload to `/data/local/tmp/me` (first
+3. The app extracts the bundled v4.6.0 payload to `/data/local/tmp/me` (first
    run or when the bundle changes, ~40 MB) and opens the interactive injector
    menu in the output panel.
 4. Open your Unity game first, then inject:
@@ -56,6 +56,16 @@ download is needed.
      **0 Exit** are also available.
 5. Go back to the game and press **A on the right controller** to open the
    ME Universal menu.
+
+The bundled payload is verified before it starts: the app checks the payload
+MD5, the `me.sh` version and the menu library MD5, and refuses to launch a
+stale payload if an update fails. `u Update payload` and `sh me.sh refresh`
+now also replace `me.sh` itself from the bundle, so older installs can no
+longer get stuck on an old build.
+
+For the in-game **handheld Gorilla Tag-style menu**, enable **Main > Handheld
+Menu (Left Hand)** or pick **Handheld (Left Hand)** / **Handheld (Right
+Hand)** under **Settings > Menu Position**.
 
 After each action the app automatically sends the menu's
 `Press Enter to return to the menu` keypress and brings back the main menu.
