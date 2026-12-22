@@ -103,12 +103,6 @@ void Menu::AssignGroups() {
                 else g = "World Audio";
                 break;
             case 8:
-                // v4.2: only the emote wheel and emote animations remain in this tab.
-                if (starts(id, "emote_wheel") || has(id, {"emote_stop", "emote_song_mode",
-                                                           "emote_animspeed", "emote_loop"})) g = "Emote Wheel";
-                else g = "Emotes";
-                break;
-            case 9:
                 if (starts(id, "theme_") || id == "themenext") g = "Themes";
                 else if (starts(id, "style_") || id == "randstyle") g = "Styles";
                 else if (starts(id, "webgui")) g = "Web GUI";
@@ -117,7 +111,7 @@ void Menu::AssignGroups() {
                                   "uitestall"})) g = "Feedback";
                 else g = "Interface";
                 break;
-            case 10:
+            case 9:
                 if (starts(id, "netprefab") || starts(id, "netspawn") || starts(id, "netscan")) g = "Net Prefabs";
                 else if (starts(id, "srv_admin")) g = "Admin & Owner";
                 else if (starts(id, "srv_room")) g = "Room Control";
@@ -125,9 +119,9 @@ void Menu::AssignGroups() {
                 else if (starts(id, "srv_player")) g = "Players";
                 else g = "Server Tools";
                 break;
-            case 12:
-                if (starts(id, "troll_net_")) g = "Network Pranks";
-                else if (starts(id, "lag_target") || has(id, {"lag_next_target", "lag_prev_target", "lag_status"})) g = "Lag Target";
+            case 11:
+                if (starts(id, "troll_net_")) g = "Lobby Pranks";
+                else if (starts(id, "lag_target") || has(id, {"lag_next_target", "lag_prev_target", "lag_status"})) g = "Target";
                 else if (starts(id, "lag_game") || starts(id, "lag_prefab")) g = "Game Lag";
                 else g = "Lag Flood";
                 break;
@@ -200,10 +194,10 @@ void Menu::AssignGroups() {
 void Menu::BuildMods() {
     modCacheEpoch++; // v4.3.2: invalidate cached group / visible-mod lists
     cats.clear();
-    // Universal categories 0..9 + Server(10) + game/Universal tab (11) + Trolling(12).
-    // Always 13 cats (MAX_CATS=13) so the shared UI layout stays identical in every
-    // supported and unknown game; the per-game tab stays at index 11.
-    cats.resize(13);
+    // Universal categories 0..7 + Settings(8) + Server(9) + game/Universal tab (10) + Trolling(11).
+    // Always 12 cats so the shared UI layout stays identical in every supported and
+    // unknown game; the per-game tab stays at index 10.
+    cats.resize(12);
     cats[0].name = "Main";
     cats[1].name = "Movement";
     cats[2].name = "Player";
@@ -212,11 +206,10 @@ void Menu::BuildMods() {
     cats[5].name = "World";
     cats[6].name = "Combat";
     cats[7].name = "Audio";
-    cats[8].name = "Emotes";
-    cats[9].name = "Settings";
-    cats[10].name = "Server";
-    cats[11].name = "Universal";
-    cats[12].name = "Trolling";
+    cats[8].name = "Settings";
+    cats[9].name = "Server";
+    cats[10].name = "Universal";
+    cats[11].name = "Trolling";
     fgCat = -1;
     gtCat = -1;
     acCat = -1;
@@ -225,27 +218,27 @@ void Menu::BuildMods() {
     kordCat = -1;
     genericCat = -1;
     if (isFg) {
-        cats[11].name = "Fearing Gorilla";
-        fgCat = 11;
+        cats[10].name = "Fearing Gorilla";
+        fgCat = 10;
     } else if (isGt) {
-        cats[11].name = "Gorilla Tag";
-        gtCat = 11;
+        cats[10].name = "Gorilla Tag";
+        gtCat = 10;
     } else if (isAc) {
-        cats[11].name = "Animal Company";
-        acCat = 11;
+        cats[10].name = "Animal Company";
+        acCat = 10;
     } else if (isTdib) {
-        cats[11].name = "The Day It Began";
-        tdibCat = 11;
+        cats[10].name = "The Day It Began";
+        tdibCat = 10;
     } else if (isDumb) {
-        cats[11].name = "Dumb Fun Sandbox";
-        dumbCat = 11;
+        cats[10].name = "Dumb Fun Sandbox";
+        dumbCat = 10;
     } else if (isKord) {
-        cats[11].name = "Kord";
-        kordCat = 11;
+        cats[10].name = "Kord";
+        kordCat = 10;
     } else {
-        // Unknown Unity IL2CPP game: keep the Universal fallback tab at index 11.
+        // Unknown Unity IL2CPP game: keep the Universal fallback tab at index 10.
         isGeneric = true;
-        genericCat = 11;
+        genericCat = 10;
     }
 
     // ---------------- Main ----------------
@@ -440,22 +433,22 @@ void Menu::BuildMods() {
         "Color/style used by all cool platforms (hand platforms, Spawn Platform at Feet/Aim/Stairs, Gun platform). Indices 0-7 are solid colors; Rainbow/Neon Pulse/Plasma/Gold/Emerald/Violet/Fire/Ice animate the glow and core.");
 
     // ---------------- Settings ----------------
-    AddMod(9, "scale", "Menu Scale", ModType::Cycle, nullptr, nullptr, [this](int idx) { SetMenuScaleIdx(idx); },
+    AddMod(8, "scale", "Menu Scale", ModType::Cycle, nullptr, nullptr, [this](int idx) { SetMenuScaleIdx(idx); },
            {"0.75x", "0.9x", "1.0x", "1.15x", "1.3x", "1.5x"});
-    AddMod(9, "dist", "Menu Distance", ModType::Cycle, nullptr, nullptr, [this](int idx) { SetMenuDistIdx(idx); },
+    AddMod(8, "dist", "Menu Distance", ModType::Cycle, nullptr, nullptr, [this](int idx) { SetMenuDistIdx(idx); },
            {"0.9m", "1.1m", "1.3m", "1.6m", "2.0m"});
-    AddMod(9, "haptics", "Haptics", ModType::Toggle, [this](bool on) { haptics = on; });
-    AddMod(9, "showfps", "Show FPS", ModType::Toggle, [this](bool on) {
+    AddMod(8, "haptics", "Haptics", ModType::Toggle, [this](bool on) { haptics = on; });
+    AddMod(8, "showfps", "Show FPS", ModType::Toggle, [this](bool on) {
         showFps = on;
         uiDirtyText = true;
         nextHeaderRefresh = 0.f;
     });
-    AddMod(9, "notifs", "Notifications", ModType::Toggle, [this](bool on) { notifications = on; uiDirtyText = true; });
-    AddMod(9, "uistyle", "Menu Style", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+    AddMod(8, "notifs", "Notifications", ModType::Toggle, [this](bool on) { notifications = on; uiDirtyText = true; });
+    AddMod(8, "uistyle", "Menu Style", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         ApplyUiStyle(idx);
     }, {"Galaxy", "Classic", "Rounded", "Glass", "Minimal", "Bold", "Neon Pulse", "Compact",
         "Aurora", "Terminal", "Luxe"});
-    AddMod(9, "uianchor", "Menu Position", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+    AddMod(8, "uianchor", "Menu Position", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         uiAnchorMode = idx <= 0 ? 0 : (idx >= 3 ? 0 : idx);
         uiAnchorHand = nullptr;
         uiAnchorNextScan = 0.f;
@@ -478,15 +471,14 @@ void Menu::BuildMods() {
     BuildGameTabs();
     BuildUniversalExtras();
     BuildHugeMods();
+    BuildLagMods();
     BuildTrollMods();
     BuildCosmeticMods();
-    BuildLagMods();
     NetSpawnSyncMod();
-    BuildEmoteMods();
     // v4.1.2: upgrade useful multi-option cycles to dropdown selectors (VR popup + web <select>).
     for (const char* id : {"theme", "uistyle", "uianchor", "uitransition", "scale", "dist",
                            "esp_color", "fov", "farclip", "uipack", "sbsound", "sb_custom",
-                           "flymode", "srv_admin_mode", "emote_song_mode"}) {
+                           "flymode", "srv_admin_mode"}) {
         if (auto* m = FindMod(id)) m->dropdown = true;
     }
     AssignGroups();
@@ -519,7 +511,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v4.4.0  |  " + std::to_string(n) + " mods  |  Stealth + game lag + auto cosmetics  |  C++ IL2CPP", 5.f);
+        Notify("ME universal v4.5.0  |  " + std::to_string(n) + " mods  |  Stealth + game lag + auto cosmetics + search  |  C++ IL2CPP", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
@@ -1294,24 +1286,24 @@ void Menu::BuildExtraMods() {
     });
 
     // ======================= FUN (8) =======================
-    AddMod(8, "party", "Party Lights", ModType::Toggle, [this](bool on) { TogglePartyLights(on); });
-    AddMod(8, "rainbowworld", "Rainbow World", ModType::Toggle, [this](bool on) { ToggleRainbowWorld(on); });
-    AddMod(8, "rainbowplayer", "Rainbow Player", ModType::Toggle, [this](bool on) { ToggleRainbowPlayer(on); });
-    AddMod(8, "spinworld", "Spin All Objects", ModType::Toggle, [this](bool on) {
+    AddMod(-1, "party", "Party Lights", ModType::Toggle, [this](bool on) { TogglePartyLights(on); });
+    AddMod(-1, "rainbowworld", "Rainbow World", ModType::Toggle, [this](bool on) { ToggleRainbowWorld(on); });
+    AddMod(-1, "rainbowplayer", "Rainbow Player", ModType::Toggle, [this](bool on) { ToggleRainbowPlayer(on); });
+    AddMod(-1, "spinworld", "Spin All Objects", ModType::Toggle, [this](bool on) {
         spinWorldOn = on;
         nextCombatPulse = 0.f;
     });
-    AddMod(8, "giant", "Giant Objects", ModType::Toggle, [this](bool on) { ToggleScaleObjects(true, on); });
-    AddMod(8, "tiny", "Tiny Objects", ModType::Toggle, [this](bool on) { ToggleScaleObjects(false, on); });
-    AddMod(8, "cubrain", "Cube Rain", ModType::Toggle, [this](bool on) {
+    AddMod(-1, "giant", "Giant Objects", ModType::Toggle, [this](bool on) { ToggleScaleObjects(true, on); });
+    AddMod(-1, "tiny", "Tiny Objects", ModType::Toggle, [this](bool on) { ToggleScaleObjects(false, on); });
+    AddMod(-1, "cubrain", "Cube Rain", ModType::Toggle, [this](bool on) {
         cubeRainOn = on;
         nextFunSpawn = 0.f;
     });
-    AddMod(8, "meteor", "Meteor Shower", ModType::Toggle, [this](bool on) {
+    AddMod(-1, "meteor", "Meteor Shower", ModType::Toggle, [this](bool on) {
         meteorRainOn = on;
         nextFunSpawn = 0.f;
     });
-    AddMod(8, "confetti", "Confetti Burst", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "confetti", "Confetti Burst", ModType::Action, nullptr, [this]() {
         if (!cRigidbody) return;
         Vector3 p = (camT && IsAlive(camT)) ? GetPosition(camT) + GetForward(camT) * 2.5f : PlayerPos();
         for (int i = 0; i < 24; i++) {
@@ -1343,7 +1335,7 @@ void Menu::BuildExtraMods() {
         Notify("Confetti!", 1.5f);
         Haptic(0.5f, 0.06f);
     });
-    AddMod(8, "ballpit", "Ball Pit", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "ballpit", "Ball Pit", ModType::Action, nullptr, [this]() {
         Vector3 base = PlayerPos() + Vector3(0, 1.2f, 0);
         for (int i = 0; i < 16; i++) {
             float a = (float) i * 0.3927f;
@@ -1356,19 +1348,19 @@ void Menu::BuildExtraMods() {
         }
         Notify("Ball pit spawned", 2.f);
     });
-    AddMod(8, "spawncube", "Spawn Cube (Aim)", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "spawncube", "Spawn Cube (Aim)", ModType::Action, nullptr, [this]() {
         SpawnFunBall(false, true, true);
         Notify("Cube spawned", 1.2f);
     });
-    AddMod(8, "spawnball", "Spawn Ball (Aim)", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "spawnball", "Spawn Ball (Aim)", ModType::Action, nullptr, [this]() {
         SpawnFunBall(true, true, true);
         Notify("Ball spawned", 1.2f);
     });
-    AddMod(8, "clearfun", "Clear Fun Objects", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "clearfun", "Clear Fun Objects", ModType::Action, nullptr, [this]() {
         ClearFunObjects();
         Notify("Fun objects cleared", 1.5f);
     });
-    AddMod(8, "randomtp", "Random Teleport", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "randomtp", "Random Teleport", ModType::Action, nullptr, [this]() {
         if (!playerGO || !IsAlive(playerGO)) { Notify("No player detected", 2.f); return; }
         float a = (float) ((tickCount * 47) % 360) * 0.0174533f;
         float dist = 4.f + (float) ((tickCount * 13) % 10);
@@ -1378,7 +1370,7 @@ void Menu::BuildExtraMods() {
         Notify("Random teleport!", 1.5f);
         Haptic(0.5f, 0.05f);
     });
-    AddMod(8, "randomlaunch", "Random Launch", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "randomlaunch", "Random Launch", ModType::Action, nullptr, [this]() {
         if (!playerRb || !IsAlive(playerRb)) { Notify("No player rigidbody", 2.f); return; }
         float a = (float) ((tickCount * 71) % 360) * 0.0174533f;
         RBSetUseGravity(playerRb, true);
@@ -1387,18 +1379,18 @@ void Menu::BuildExtraMods() {
         Notify("Yeet!", 1.5f);
         Haptic(0.8f, 0.1f);
     });
-    AddMod(8, "skyhigh", "Sky High Teleport", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "skyhigh", "Sky High Teleport", ModType::Action, nullptr, [this]() {
         if (!playerGO || !IsAlive(playerGO)) { Notify("No player detected", 2.f); return; }
         SetPlayerPos(PlayerPos() + Vector3(0, 40.f, 0));
         ZeroPlayerVelocity();
         hasLastPos = false;
         Notify("Sent 40m up!", 2.f);
     });
-    AddMod(8, "earthquake", "Earthquake", ModType::Toggle, [this](bool on) {
+    AddMod(-1, "earthquake", "Earthquake", ModType::Toggle, [this](bool on) {
         earthquakeOn = on;
         nextFunSpawn = 0.f;
     });
-    AddMod(8, "slowfall", "Slow Fall", ModType::Toggle, [this](bool on) {
+    AddMod(-1, "slowfall", "Slow Fall", ModType::Toggle, [this](bool on) {
         static float base = -1.f;
         if (!playerRb || !IsAlive(playerRb)) { Notify("No player rigidbody", 2.f); return; }
         if (base < 0.f) base = RBGetDrag(playerRb);
@@ -1406,37 +1398,37 @@ void Menu::BuildExtraMods() {
     });
 
     // ======================= SETTINGS (9) =======================
-    AddSlider(9, "animspeed", "Animation Speed", 0.25f, 3.f, 0.05f, 1.f, [this](float v) {
+    AddSlider(8, "animspeed", "Animation Speed", 0.25f, 3.f, 0.05f, 1.f, [this](float v) {
         animSpeed = v;
     }, "x", 2);
-    AddMod(9, "reducemotion", "Reduce Motion", ModType::Toggle, [this](bool on) {
+    AddMod(8, "reducemotion", "Reduce Motion", ModType::Toggle, [this](bool on) {
         reduceMotion = on;
         uiDirtyText = true;
     });
-    AddSlider(9, "opacity", "Menu Opacity", 40.f, 100.f, 5.f, 100.f, [this](float v) {
+    AddSlider(8, "opacity", "Menu Opacity", 40.f, 100.f, 5.f, 100.f, [this](float v) {
         uiOpacity = v / 100.f;
     }, "%", 0);
-    AddMod(9, "footer", "Show Footer", ModType::Toggle, [this](bool on) {
+    AddMod(8, "footer", "Show Footer", ModType::Toggle, [this](bool on) {
         showFooter = on;
         if (uiCreated && footerT.go && IsAlive(footerT.go)) SetActive(footerT.go, on);
     });
-    AddMod(9, "hints", "Show Hints", ModType::Toggle, [this](bool on) {
+    AddMod(8, "hints", "Show Hints", ModType::Toggle, [this](bool on) {
         showHints = on;
         uiDirtyText = true;
     });
-    if (Mod* am = AddMod(9, "uiambient", "Ambient UI Animations", ModType::Toggle, [this](bool on) {
+    if (Mod* am = AddMod(8, "uiambient", "Ambient UI Animations", ModType::Toggle, [this](bool on) {
         uiAmbientFx = on;
         uiDirtyText = true;
         Notify(on ? "Ambient UI animations ON" : "Ambient UI animations OFF", 1.5f);
     }, nullptr, nullptr, {}, false, nullptr,
         "Animated glow pulses, drifting accent highlights and subtle brand pulsing across the menu even while idle. Purely visual eye-candy; turn off for a calmer panel or pair with Reduce Motion.")) am->enabled = true;
-    if (Mod* gm = AddMod(9, "uiglow", "Reactive UI Glow", ModType::Toggle, [this](bool on) {
+    if (Mod* gm = AddMod(8, "uiglow", "Reactive UI Glow", ModType::Toggle, [this](bool on) {
         uiGlowOn = on;
         uiDirtyText = true;
         Notify(on ? "Reactive UI glow ON" : "Reactive UI glow OFF", 1.5f);
     }, nullptr, nullptr, {}, false, nullptr,
         "Highlights the active category, top bar and sidebar with an animated glow that breathes and follows theme accent colors. Disable for flat colors and lower GPU load.")) gm->enabled = true;
-    AddMod(9, "uitransition", "Page Transition Style", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+    AddMod(8, "uitransition", "Page Transition Style", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         uiTransitionIdx = idx < 0 ? 0 : (idx > 3 ? 0 : idx);
         uiFadeT = 1.f;
         uiPageSlide = 1.f;
@@ -1445,7 +1437,7 @@ void Menu::BuildExtraMods() {
         PlayUiSound(SFX_TAB);
     }, {"Slide", "Fade", "Zoom", "Bounce"}, false, nullptr,
         "Animation played when switching pages, categories and groups: Slide (classic horizontal push), Fade (cross-fade with a soft scale), Zoom (smooth zoom-in) or Bounce (springy overshoot). Works with Animation Speed and Reduce Motion.");
-    AddMod(9, "uitestall", "Test Next UI Sound", ModType::Action, nullptr, [this]() {
+    AddMod(8, "uitestall", "Test Next UI Sound", ModType::Action, nullptr, [this]() {
         if (!uiSoundOn) { Notify("UI sounds are muted", 2.f); return; }
         if (!uiSoundOk) InitUiSounds();
         static const char* kNames[SFX_COUNT] = {"Open", "Close", "Hover", "Click", "Toggle On", "Toggle Off",
@@ -1455,14 +1447,14 @@ void Menu::BuildExtraMods() {
         Notify(std::string("UI sound ") + std::to_string(uiSoundTestIdx + 1) + "/" + std::to_string(SFX_COUNT) + ": " + kNames[uiSoundTestIdx], 1.6f);
     }, nullptr, {}, false, nullptr,
         "Plays the next menu interface sound in order (Open, Close, Hover, Click, Toggle On/Off, Cycle, Page, Theme, Notify, Error, Action, Tab, Slider, Back, Startup) using the selected UI Sound Pack and pitch. Tap repeatedly to preview all 16 synthesized effects.");
-    if (auto* m = AddMod(9, "asciibg", "ASCII Background", ModType::Toggle, [this](bool on) {
+    if (auto* m = AddMod(8, "asciibg", "ASCII Background", ModType::Toggle, [this](bool on) {
         asciiBgOn = on;
         RefreshAsciiVisibility();
         asciiNextFrame = 0.f;
         asciiBg.hasColor = false;
         uiDirtyText = true;
     })) m->enabled = true; // default ON (Galaxy style)
-    AddMod(9, "resetui", "Reset UI Settings", ModType::Action, nullptr, [this]() {
+    AddMod(8, "resetui", "Reset UI Settings", ModType::Action, nullptr, [this]() {
         menuScaleIdx = 2; menuDistIdx = 2; themeIdx = 0; uiOpacity = 1.f; animSpeed = 1.f; reduceMotion = false;
         uiStyleIdx = 0; uiAnchorMode = 0; uiAnchorHand = nullptr;
         asciiBgOn = true;
@@ -1490,11 +1482,11 @@ void Menu::BuildExtraMods() {
         uiDirtyText = true;
         Notify("UI settings reset", 2.f);
     });
-    AddMod(9, "haptictest", "Test Haptics", ModType::Action, nullptr, [this]() {
+    AddMod(8, "haptictest", "Test Haptics", ModType::Action, nullptr, [this]() {
         Haptic(0.9f, 0.18f);
         Notify("Haptic pulse sent", 1.5f);
     });
-    AddMod(9, "animdemo", "Replay Open Animation", ModType::Action, nullptr, [this]() {
+    AddMod(8, "animdemo", "Replay Open Animation", ModType::Action, nullptr, [this]() {
         uiOpenT = 0.f;
         uiAnimActive = true;
         uiCatPulse = 1.f;
@@ -1502,7 +1494,7 @@ void Menu::BuildExtraMods() {
         uiDirtyLayout = true;
         Notify("Animation replay", 1.2f);
     });
-    AddMod(9, "themenext", "Next Theme", ModType::Action, nullptr, [this]() {
+    AddMod(8, "themenext", "Next Theme", ModType::Action, nullptr, [this]() {
         int next = (themeIdx + 1) % THEME_COUNT;
         if (auto* m = FindMod("theme")) m->cycleIndex = next;
         ApplyTheme(next);
@@ -1899,8 +1891,8 @@ void Menu::BuildExtraMods() {
     }, "m", 2);
 
     // --- Fun (2) extra ---
-    AddMod(8, "fireworks", "Fireworks Burst", ModType::Action, nullptr, [this]() { SpawnFireworks(); });
-    AddMod(8, "tornado", "Tornado Aura", ModType::Toggle, [this](bool on) {
+    AddMod(-1, "fireworks", "Fireworks Burst", ModType::Action, nullptr, [this]() { SpawnFireworks(); });
+    AddMod(-1, "tornado", "Tornado Aura", ModType::Toggle, [this](bool on) {
         if (on) Notify("TORNADO!", 1.6f);
     }, nullptr, nullptr, {}, false, [this](float) { TornadoTick(); });
 
@@ -5494,46 +5486,46 @@ void Menu::ExtraTick(float rd) {
 void Menu::BuildServerMods() {
     // ---------------- SERVER (10): universal Photon mods ----------------
     // ---------------- Net Prefabs sub-tab: scanner + network spawner ----------------
-    AddMod(10, "netprefab", "Net Prefab Scanner", ModType::Toggle, [this](bool on) {
+    AddMod(9, "netprefab", "Net Prefab Scanner", ModType::Toggle, [this](bool on) {
         ToggleNetPrefabScanner(on);
     }, nullptr, nullptr, {}, false, nullptr,
         "Scans every active networked prefab (PhotonView, or Unity.Netcode NetworkObject as a fallback) in the scene - the networked objects replicated to other players - and draws through-wall markers and tracers with ownership colors (green = yours, palette = others). Purely client-side overlay: it does not spawn or modify networked objects. Scans within ESP range, marks the nearest 96, and logs canonical names (suffixes like ' (2)' and '(Clone)' stripped), view IDs and ownership. Private lobbies only.");
-    AddMod(10, "netprefab_list", "Net Prefabs: Scan & List", ModType::Action, nullptr, [this]() {
+    AddMod(9, "netprefab_list", "Net Prefabs: Scan & List", ModType::Action, nullptr, [this]() {
         NetPrefabScanNow();
     }, nullptr, {}, false, nullptr,
         "Runs an immediate net prefab scan and writes every active networked prefab's canonical name, matching prefab-pool key (when one exists), view ID, ownership and distance to the UniversalMenu log, with a notification showing the total and nearest prefab. Also refreshes the spawn target list and re-reads the Photon prefab pool.");
-    if (Mod* tm = AddMod(10, "netspawn_target", "Net Spawn Target", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+    if (Mod* tm = AddMod(9, "netspawn_target", "Net Spawn Target", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         NetSpawnSelectTarget(idx);
     }, {"Cube"}, false, nullptr,
         "Dropdown selector for the prefab name used by the Net Spawn actions. Click the row in VR (or pick from the dropdown in the web GUI) to choose the target; the current target is shown on the row. Real prefab-pool keys (for example 'Armory/JB_Pistol' style ids read from PhotonNetwork.PrefabPool or loaded prefab catalogs) are listed first and mapped from scanned scene names; common fallback names are only appended when no pool keys can be discovered. Use Net Spawn: Rescan Prefabs after joining a private lobby.")) {
         tm->dropdown = true;
         tm->values = {"Cube", "Sphere", "Player", "Ball", "Grenade", "Platform", "Box", "Rock"};
     }
-    AddMod(10, "netspawn_rescan", "Net Spawn: Rescan Prefabs", ModType::Action, nullptr, [this]() {
+    AddMod(9, "netspawn_rescan", "Net Spawn: Rescan Prefabs", ModType::Action, nullptr, [this]() {
         NetSpawnRefreshList();
     }, nullptr, {}, false, nullptr,
         "Re-reads the Photon prefab pool / loaded prefab catalogs, scans active networked prefabs and rebuilds the Net Spawn Target dropdown: real prefab keys first sorted alphabetically, then de-duplicated canonical scene names, and fallback names only if no pool keys exist. Keeps your current selection when it still resolves. Use this after entering a private lobby so the spawner targets prefabs that actually exist in this game.");
-    AddMod(10, "netspawn_aim", "Net Spawn: At Aim (Everyone)", ModType::Action, nullptr, [this]() {
+    AddMod(9, "netspawn_aim", "Net Spawn: At Aim (Everyone)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(0, 0);
     }, nullptr, {}, true, nullptr,
         "PRIVATE LOBBY ONLY. Calls PhotonNetwork.Instantiate for the selected Net Spawn Target at your aim point (raycast hit + 0.4m, or 3m ahead when aiming at nothing) with your camera rotation, so every player in the room receives the networked object. Checks PhotonNetwork.InRoom first and reports the actual exception message on failure. The name must match a prefab in the game's Photon prefab pool/Resources. Unknown prefabs fail or can kick/crash clients; spawning objects in public lobbies risks account bans.");
-    AddMod(10, "netspawn_front", "Net Spawn: In Front (Everyone)", ModType::Action, nullptr, [this]() {
+    AddMod(9, "netspawn_front", "Net Spawn: In Front (Everyone)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(1, 0);
     }, nullptr, {}, true, nullptr,
         "PRIVATE LOBBY ONLY. Calls PhotonNetwork.Instantiate for the selected Net Spawn Target 2.5m in front of your camera so every player in the room receives the networked object. Checks PhotonNetwork.InRoom first and reports the exception message if the prefab is not in the pool. The name must exist in the game's Photon prefab pool/Resources; unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
-    AddMod(10, "netspawn_feet", "Net Spawn: At Feet (Everyone)", ModType::Action, nullptr, [this]() {
+    AddMod(9, "netspawn_feet", "Net Spawn: At Feet (Everyone)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(2, 0);
     }, nullptr, {}, true, nullptr,
         "PRIVATE LOBBY ONLY. Calls PhotonNetwork.Instantiate for the selected Net Spawn Target at your feet (+0.4m) so every player in the room receives the networked object. Checks PhotonNetwork.InRoom first and reports the exception message if the prefab is not in the pool. The name must exist in the game's Photon prefab pool/Resources; unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
-    AddMod(10, "netspawn_room", "Net Spawn: Room Object (Master)", ModType::Action, nullptr, [this]() {
+    AddMod(9, "netspawn_room", "Net Spawn: Room Object (Master)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(0, 1);
     }, nullptr, {}, true, nullptr,
         "PRIVATE LOBBY ONLY, master client only. Calls PhotonNetwork.InstantiateRoomObject for the selected target at your aim point; room objects belong to the room instead of your player and are cleaned up when the room is left. Pre-checks InRoom and IsMasterClient and reports the exception message on failure. Unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
-    AddMod(10, "netspawn_scene", "Net Spawn: Scene Object (Master)", ModType::Action, nullptr, [this]() {
+    AddMod(9, "netspawn_scene", "Net Spawn: Scene Object (Master)", ModType::Action, nullptr, [this]() {
         NetSpawnAt(0, 2);
     }, nullptr, {}, true, nullptr,
         "PRIVATE LOBBY ONLY, master client only. Calls PhotonNetwork.InstantiateSceneObject for the selected target at your aim point; scene objects persist in the room scene for all players until destroyed. Pre-checks InRoom and IsMasterClient and reports the exception message on failure. Unknown prefabs can fail or crash clients, and public-lobby use risks account bans.");
-    AddMod(10, "netspawn_clear", "Net Spawn: Destroy Spawned", ModType::Action, nullptr, [this]() {
+    AddMod(9, "netspawn_clear", "Net Spawn: Destroy Spawned", ModType::Action, nullptr, [this]() {
         NetSpawnClear();
     }, nullptr, {}, false, nullptr,
         "Tracks every object spawned by the Net Spawn actions and destroys them through PhotonNetwork.Destroy(GameObject) so they are removed for all players in the room; tracks up to 128 objects and reports per-object failures in the log. Falls back to local UnityEngine.Object.Destroy only if the networked overload is missing. Run this before leaving a private lobby if you spawned test objects.");
@@ -5608,16 +5600,16 @@ void Menu::BuildServerMods() {
         Log("server: strip cosmetics %s", on ? "ON" : "OFF");
     });
     }
-    AddMod(10, "net_antiafk", "Anti-AFK Kick (Lobby)", ModType::Toggle, [this](bool on) {
+    AddMod(9, "net_antiafk", "Anti-AFK Kick (Lobby)", ModType::Toggle, [this](bool on) {
         ToggleNetAntiAfk(on);
     }, nullptr, nullptr, {}, false, [this](float rd) {
         (void) rd;
         if (netAntiAfkOn) TickNetAntiAfk();
     });
-    AddMod(10, "net_info", "Server Info", ModType::Action, nullptr, [this]() {
+    AddMod(9, "net_info", "Server Info", ModType::Action, nullptr, [this]() {
         ShowServerInfo();
     });
-    AddMod(10, "net_players", "Player List", ModType::Action, nullptr, [this]() {
+    AddMod(9, "net_players", "Player List", ModType::Action, nullptr, [this]() {
         ShowPlayerList();
     });
     if (isFg) {
@@ -6948,37 +6940,37 @@ void Menu::BuildMoreMods() {
         return aimPoint(4.f) + Vector3(0, lift, 0);
     };
 
-    AddMod(8, "fspawn_sphere", "Spawn: Sphere at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fspawn_sphere", "Spawn: Sphere at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         spawnPrim(0, funAim(0.45f), 0.42f * fs, HSVToRGB(0.55f, 0.85f, 1.f), true, Vector3(0, 0, 0));
         Notify("Sphere spawned", 1.2f);
     });
-    AddMod(8, "fspawn_capsule", "Spawn: Capsule at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fspawn_capsule", "Spawn: Capsule at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         spawnPrim(1, funAim(0.55f), 0.35f * fs, HSVToRGB(0.32f, 0.85f, 1.f), true, Vector3(0, 0, 0));
         Notify("Capsule spawned", 1.2f);
     });
-    AddMod(8, "fspawn_cyl", "Spawn: Cylinder at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fspawn_cyl", "Spawn: Cylinder at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         spawnPrim(2, funAim(0.5f), 0.35f * fs, HSVToRGB(0.08f, 0.85f, 1.f), true, Vector3(0, 0, 0));
         Notify("Cylinder spawned", 1.2f);
     });
-    AddMod(8, "fspawn_cube", "Spawn: Cube at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fspawn_cube", "Spawn: Cube at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         spawnPrim(3, funAim(0.45f), 0.4f * fs, HSVToRGB(0.75f, 0.85f, 1.f), true, Vector3(0, 0, 0));
         Notify("Cube spawned", 1.2f);
     });
-    AddMod(8, "fspawn_plane", "Spawn: Plane at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fspawn_plane", "Spawn: Plane at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         spawnPrim(4, funAim(0.25f), 0.6f * fs, HSVToRGB(0.18f, 0.8f, 1.f), false, Vector3(0, 0, 0));
         Notify("Plane spawned", 1.2f);
     });
-    AddMod(8, "fspawn_quad", "Spawn: Quad at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fspawn_quad", "Spawn: Quad at Aim", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         spawnPrim(5, funAim(0.35f), 0.5f * fs, HSVToRGB(0.92f, 0.85f, 1.f), false, Vector3(0, 0, 0));
         Notify("Quad spawned", 1.2f);
     });
-    AddMod(8, "fspawn_ring", "Spawn: Cube Ring", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fspawn_ring", "Spawn: Cube Ring", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         Vector3 base = funAim(0.35f);
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         for (int i = 0; i < 8; i++) {
@@ -6988,7 +6980,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Cube ring spawned", 1.4f);
     });
-    AddMod(8, "fspawn_star", "Spawn: Star Burst", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fspawn_star", "Spawn: Star Burst", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         Vector3 base = funAim(0.55f);
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         for (int i = 0; i < 10; i++) {
@@ -7000,7 +6992,7 @@ void Menu::BuildMoreMods() {
         Notify("Star burst spawned", 1.4f);
     });
 
-    AddMod(8, "struct_stairs", "Build: Stairs", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd]() {
+    AddMod(-1, "struct_stairs", "Build: Stairs", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd]() {
         Vector3 base = aimPoint(4.f);
         Vector3 f = flatFwd();
         for (int i = 0; i < 6; i++) {
@@ -7009,7 +7001,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Built stairs (6 steps)", 1.4f);
     });
-    AddMod(8, "struct_tower", "Build: Tower", ModType::Action, nullptr, [this, spawnPrim, aimPoint]() {
+    AddMod(-1, "struct_tower", "Build: Tower", ModType::Action, nullptr, [this, spawnPrim, aimPoint]() {
         Vector3 base = aimPoint(4.f);
         for (int i = 0; i < 8; i++) {
             Color c = HSVToRGB((float) ((i * 40 + 180) % 360) / 360.f, 0.85f, 1.f);
@@ -7017,7 +7009,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Built tower (8 blocks)", 1.4f);
     });
-    AddMod(8, "struct_bridge", "Build: Bridge", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd]() {
+    AddMod(-1, "struct_bridge", "Build: Bridge", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd]() {
         Vector3 base = aimPoint(4.f);
         Vector3 f = flatFwd();
         Vector3 r(-f.z, 0.f, f.x);
@@ -7032,7 +7024,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Built bridge (14 blocks)", 1.4f);
     });
-    AddMod(8, "struct_ringwall", "Build: Ring Wall", ModType::Action, nullptr, [this, spawnPrim, aimPoint]() {
+    AddMod(-1, "struct_ringwall", "Build: Ring Wall", ModType::Action, nullptr, [this, spawnPrim, aimPoint]() {
         Vector3 base = aimPoint(4.f);
         for (int i = 0; i < 16; i++) {
             float a = (float) i * 0.3927f;
@@ -7041,7 +7033,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Built ring wall (16 blocks)", 1.4f);
     });
-    AddMod(8, "struct_pyramid", "Build: Pyramid", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
+    AddMod(-1, "struct_pyramid", "Build: Pyramid", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
         Vector3 base = aimPoint(4.f);
         Vector3 f = flatFwd();
         Vector3 r = flatRight();
@@ -7055,7 +7047,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Built pyramid (10 blocks)", 1.4f);
     });
-    AddMod(8, "struct_arch", "Build: Arch", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatRight]() {
+    AddMod(-1, "struct_arch", "Build: Arch", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatRight]() {
         Vector3 base = aimPoint(4.f);
         Vector3 r = flatRight();
         for (int s = -1; s <= 1; s += 2) {
@@ -7066,7 +7058,7 @@ void Menu::BuildMoreMods() {
             spawnPrim(3, base + r * (((float) i - 2.f) * 0.52f) + Vector3(0, 2.55f, 0), 0.44f, HSVToRGB(0.08f, 0.85f, 1.f), false, Vector3(0, 0, 0));
         Notify("Built arch (13 blocks)", 1.4f);
     });
-    AddMod(8, "struct_pillar", "Build: Pillar", ModType::Action, nullptr, [this, spawnPrim, aimPoint]() {
+    AddMod(-1, "struct_pillar", "Build: Pillar", ModType::Action, nullptr, [this, spawnPrim, aimPoint]() {
         Vector3 base = aimPoint(4.f);
         for (int i = 0; i < 10; i++) {
             Color c = HSVToRGB((float) ((i * 31 + 200) % 360) / 360.f, 0.75f, 1.f);
@@ -7074,7 +7066,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Built pillar (10 segments)", 1.4f);
     });
-    AddMod(8, "struct_maze", "Build: Mini Maze", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
+    AddMod(-1, "struct_maze", "Build: Mini Maze", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
         Vector3 base = aimPoint(4.f);
         Vector3 f = flatFwd();
         Vector3 r = flatRight();
@@ -7093,7 +7085,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Built mini maze (" + std::to_string(made) + " blocks)", 1.4f);
     });
-    AddMod(8, "struct_fort", "Build: Fort", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
+    AddMod(-1, "struct_fort", "Build: Fort", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
         Vector3 base = aimPoint(4.f);
         Vector3 f = flatFwd();
         Vector3 r = flatRight();
@@ -7113,7 +7105,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Built fort (" + std::to_string(made) + " blocks)", 1.4f);
     });
-    AddMod(8, "struct_spiral", "Build: Spiral Stair", ModType::Action, nullptr, [this, spawnPrim, aimPoint]() {
+    AddMod(-1, "struct_spiral", "Build: Spiral Stair", ModType::Action, nullptr, [this, spawnPrim, aimPoint]() {
         Vector3 base = aimPoint(4.f);
         for (int i = 0; i < 16; i++) {
             float a = (float) i * 0.55f;
@@ -7128,7 +7120,7 @@ void Menu::BuildMoreMods() {
     auto fountainTimer = std::make_shared<float>(0.f);
     auto spinCubeTimer = std::make_shared<float>(0.f);
     auto orbitTimer = std::make_shared<float>(0.f);
-    AddMod(8, "fun_snow", "Snowfall", ModType::Toggle, [this, snowTimer](bool on) {
+    AddMod(-1, "fun_snow", "Snowfall", ModType::Toggle, [this, snowTimer](bool on) {
         *snowTimer = 0.f;
         Notify(on ? "Snowfall ON" : "Snowfall OFF", 1.3f);
     }, nullptr, nullptr, {}, false, [this, spawnPrim, snowTimer](float) {
@@ -7140,7 +7132,7 @@ void Menu::BuildMoreMods() {
         Vector3 pos = p + Vector3(rx * 10.f, 5.f + (float) (tickCount % 3), rz * 10.f);
         spawnPrim(0, pos, 0.11f + (float) (tickCount % 3) * 0.025f, HSVToRGB(0.58f, 0.12f, 1.f), true, Vector3(0, -1.2f, 0));
     });
-    AddMod(8, "fun_bubbles", "Bubble Machine", ModType::Toggle, [this, bubbleTimer](bool on) {
+    AddMod(-1, "fun_bubbles", "Bubble Machine", ModType::Toggle, [this, bubbleTimer](bool on) {
         *bubbleTimer = 0.f;
         Notify(on ? "Bubbles ON" : "Bubbles OFF", 1.3f);
     }, nullptr, nullptr, {}, false, [this, spawnPrim, bubbleTimer](float) {
@@ -7152,7 +7144,7 @@ void Menu::BuildMoreMods() {
         float h = (float) ((tickCount * 29) % 360) / 360.f;
         spawnPrim(0, pos, 0.22f + (float) (tickCount % 3) * 0.05f, HSVToRGB(h, 0.55f, 1.f), false, Vector3(0, 1.4f, 0));
     });
-    AddMod(8, "fun_fountain", "Ball Fountain", ModType::Toggle, [this, fountainTimer](bool on) {
+    AddMod(-1, "fun_fountain", "Ball Fountain", ModType::Toggle, [this, fountainTimer](bool on) {
         *fountainTimer = 0.f;
         Notify(on ? "Fountain ON" : "Fountain OFF", 1.3f);
     }, nullptr, nullptr, {}, false, [this, spawnPrim, fountainTimer](float) {
@@ -7165,7 +7157,7 @@ void Menu::BuildMoreMods() {
         spawnPrim(0, pos, 0.24f + (float) (tickCount % 2) * 0.06f, HSVToRGB(h, 0.9f, 1.f), true,
                   Vector3(std::cos(a) * 2.2f, 8.5f + (float) (tickCount % 3), std::sin(a) * 2.2f));
     });
-    AddMod(8, "fun_spincubes", "Spinning Cube Spawner", ModType::Toggle, [this, spinCubeTimer](bool on) {
+    AddMod(-1, "fun_spincubes", "Spinning Cube Spawner", ModType::Toggle, [this, spinCubeTimer](bool on) {
         *spinCubeTimer = 0.f;
         Notify(on ? "Spinning cubes ON" : "Spinning cubes OFF", 1.3f);
     }, nullptr, nullptr, {}, false, [this, spawnPrim, spinCubeTimer](float) {
@@ -7181,7 +7173,7 @@ void Menu::BuildMoreMods() {
             if (rb) RBSetAngularVelocity(rb, Vector3(3.f, 6.f, 2.f));
         }
     });
-    AddMod(8, "fun_orbit", "Orbiting Force Field", ModType::Toggle, [this, orbitTimer](bool on) {
+    AddMod(-1, "fun_orbit", "Orbiting Force Field", ModType::Toggle, [this, orbitTimer](bool on) {
         *orbitTimer = 0.f;
         Notify(on ? "Orbit field ON" : "Orbit field OFF", 1.3f);
     }, nullptr, nullptr, {}, false, [this, nearbyForce, orbitTimer](float) {
@@ -7192,7 +7184,7 @@ void Menu::BuildMoreMods() {
         nearbyForce(center, R, 5, 10.f, Vector3(0, 0, 0));
     });
 
-    AddMod(8, "fun_spawnrow", "Spawn: Ball Row", ModType::Action, nullptr, [this, spawnPrim, funAim, flatRight]() {
+    AddMod(-1, "fun_spawnrow", "Spawn: Ball Row", ModType::Action, nullptr, [this, spawnPrim, funAim, flatRight]() {
         Vector3 base = funAim(0.4f);
         Vector3 r = flatRight();
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
@@ -7202,17 +7194,17 @@ void Menu::BuildMoreMods() {
         }
         Notify("Spawned ball row", 1.3f);
     });
-    AddMod(8, "fun_bigball", "Spawn: Giant Ball", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fun_bigball", "Spawn: Giant Ball", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         spawnPrim(0, funAim(1.6f * fs), 1.5f * fs, HSVToRGB(0.33f, 0.85f, 1.f), true, Vector3(0, 0, 0));
         Notify("Giant ball spawned", 1.4f);
     });
-    AddMod(8, "fun_bigcube", "Spawn: Giant Cube", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fun_bigcube", "Spawn: Giant Cube", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         spawnPrim(3, funAim(1.5f * fs), 1.4f * fs, HSVToRGB(0.75f, 0.85f, 1.f), true, Vector3(0, 0, 0));
         Notify("Giant cube spawned", 1.4f);
     });
-    AddMod(8, "fun_ballshower", "Spawn: Ball Shower", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
+    AddMod(-1, "fun_ballshower", "Spawn: Ball Shower", ModType::Action, nullptr, [this, spawnPrim, funAim]() {
         Vector3 base = funAim(4.5f);
         float fs = funSpawnScale > 0.05f ? funSpawnScale : 1.f;
         for (int i = 0; i < 10; i++) {
@@ -7223,7 +7215,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Ball shower spawned", 1.4f);
     });
-    AddMod(8, "fun_hoop", "Spawn: Floating Hoop", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
+    AddMod(-1, "fun_hoop", "Spawn: Floating Hoop", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
         Vector3 base = aimPoint(4.f) + Vector3(0, 2.2f, 0);
         Vector3 f = flatFwd();
         Vector3 r = flatRight();
@@ -7235,7 +7227,7 @@ void Menu::BuildMoreMods() {
         }
         Notify("Floating hoop spawned", 1.4f);
     });
-    AddMod(8, "fun_torus", "Spawn: Cube Torus", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
+    AddMod(-1, "fun_torus", "Spawn: Cube Torus", ModType::Action, nullptr, [this, spawnPrim, aimPoint, flatFwd, flatRight]() {
         Vector3 base = aimPoint(4.f) + Vector3(0, 1.8f, 0);
         Vector3 f = flatFwd();
         Vector3 r = flatRight();
@@ -7249,31 +7241,31 @@ void Menu::BuildMoreMods() {
         }
         Notify("Cube torus spawned", 1.4f);
     });
-    AddMod(8, "fun_clearspawned", "Clear Spawned Gun Objects", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "fun_clearspawned", "Clear Spawned Gun Objects", ModType::Action, nullptr, [this]() {
         ClearSpawned();
         Notify("Spawned gun objects cleared", 1.3f);
     });
 
     // ======================= SETTINGS (9) — 37 extra =======================
-    AddSlider(9, "uiscaleslider", "UI Scale Multiplier", 0.5f, 2.f, 0.05f, 1.f, [this](float v) {
+    AddSlider(8, "uiscaleslider", "UI Scale Multiplier", 0.5f, 2.f, 0.05f, 1.f, [this](float v) {
         uiScaleMul = v;
         ApplyUiScale();
     }, "x", 2);
-    AddSlider(9, "uidistslider", "UI Distance Multiplier", 0.5f, 2.f, 0.05f, 1.f, [this](float v) {
+    AddSlider(8, "uidistslider", "UI Distance Multiplier", 0.5f, 2.f, 0.05f, 1.f, [this](float v) {
         uiDistMul = v;
         ApplyUiScale();
     }, "x", 2);
-    AddMod(9, "descbar", "Hide Description Bar", ModType::Toggle, [this](bool on) {
+    AddMod(8, "descbar", "Hide Description Bar", ModType::Toggle, [this](bool on) {
         showDescBar = !on;
         uiDirtyText = true;
         Notify(on ? "Description bar hidden" : "Description bar shown", 1.3f);
     });
-    AddMod(9, "uihaptics", "Hover/Click Haptics", ModType::Toggle, [this](bool on) {
+    AddMod(8, "uihaptics", "Hover/Click Haptics", ModType::Toggle, [this](bool on) {
         uiHaptics = on;
         Notify(on ? "UI haptics ON" : "UI haptics OFF", 1.3f);
     });
     auto autoStyleTimer = std::make_shared<float>(0.f);
-    AddMod(9, "autostyle", "Auto-Cycle Styles", ModType::Toggle, [this, autoStyleTimer](bool on) {
+    AddMod(8, "autostyle", "Auto-Cycle Styles", ModType::Toggle, [this, autoStyleTimer](bool on) {
         *autoStyleTimer = 0.f;
         Notify(on ? "Auto style cycling ON" : "Auto style cycling OFF", 1.3f);
     }, nullptr, nullptr, {}, false, [this, autoStyleTimer](float) {
@@ -7290,55 +7282,55 @@ void Menu::BuildMoreMods() {
         ApplyTheme(idx);
         Notify(std::string("Theme: ") + name, 1.5f);
     };
-    AddMod(9, "theme_galaxy", "Theme: Galaxy", ModType::Action, nullptr, [this, themePreset]() { themePreset(0, "Galaxy"); });
-    AddMod(9, "theme_neon", "Theme: Neon", ModType::Action, nullptr, [this, themePreset]() { themePreset(1, "Neon"); });
-    AddMod(9, "theme_cyber", "Theme: Cyber", ModType::Action, nullptr, [this, themePreset]() { themePreset(2, "Cyber"); });
-    AddMod(9, "theme_sunset", "Theme: Sunset", ModType::Action, nullptr, [this, themePreset]() { themePreset(3, "Sunset"); });
-    AddMod(9, "theme_toxic", "Theme: Toxic", ModType::Action, nullptr, [this, themePreset]() { themePreset(4, "Toxic"); });
-    AddMod(9, "theme_ice", "Theme: Ice", ModType::Action, nullptr, [this, themePreset]() { themePreset(5, "Ice"); });
-    AddMod(9, "theme_blood", "Theme: Blood", ModType::Action, nullptr, [this, themePreset]() { themePreset(6, "Blood"); });
-    AddMod(9, "theme_gold", "Theme: Gold", ModType::Action, nullptr, [this, themePreset]() { themePreset(7, "Gold"); });
-    AddMod(9, "theme_mono", "Theme: Mono", ModType::Action, nullptr, [this, themePreset]() { themePreset(8, "Mono"); });
-    AddMod(9, "theme_emerald", "Theme: Emerald", ModType::Action, nullptr, [this, themePreset]() { themePreset(9, "Emerald"); });
-    AddMod(9, "theme_vaporwave", "Theme: Vaporwave", ModType::Action, nullptr, [this, themePreset]() { themePreset(10, "Vaporwave"); });
-    AddMod(9, "theme_lava", "Theme: Lava", ModType::Action, nullptr, [this, themePreset]() { themePreset(11, "Lava"); });
-    AddMod(9, "theme_frost", "Theme: Frost", ModType::Action, nullptr, [this, themePreset]() { themePreset(12, "Frost"); });
-    AddMod(9, "theme_royal", "Theme: Royal", ModType::Action, nullptr, [this, themePreset]() { themePreset(13, "Royal"); });
-    AddMod(9, "theme_mint", "Theme: Mint", ModType::Action, nullptr, [this, themePreset]() { themePreset(14, "Mint"); });
-    AddMod(9, "theme_candy", "Theme: Candy", ModType::Action, nullptr, [this, themePreset]() { themePreset(15, "Candy"); });
-    AddMod(9, "theme_matrix", "Theme: Matrix", ModType::Action, nullptr, [this, themePreset]() { themePreset(16, "Matrix"); });
-    AddMod(9, "theme_ocean", "Theme: Ocean", ModType::Action, nullptr, [this, themePreset]() { themePreset(17, "Ocean"); });
-    AddMod(9, "theme_amber", "Theme: Amber", ModType::Action, nullptr, [this, themePreset]() { themePreset(18, "Amber"); });
-    AddMod(9, "theme_sakura", "Theme: Sakura", ModType::Action, nullptr, [this, themePreset]() { themePreset(19, "Sakura"); });
-    AddMod(9, "theme_void", "Theme: Void", ModType::Action, nullptr, [this, themePreset]() { themePreset(20, "Void"); });
-    AddMod(9, "theme_aurora", "Theme: Aurora", ModType::Action, nullptr, [this, themePreset]() { themePreset(21, "Aurora"); });
-    AddMod(9, "theme_midnight", "Theme: Midnight", ModType::Action, nullptr, [this, themePreset]() { themePreset(22, "Midnight"); });
-    AddMod(9, "theme_solar", "Theme: Solar", ModType::Action, nullptr, [this, themePreset]() { themePreset(23, "Solar"); });
-    AddMod(9, "theme_crimson", "Theme: Crimson", ModType::Action, nullptr, [this, themePreset]() { themePreset(24, "Crimson"); });
-    AddMod(9, "theme_forest", "Theme: Forest", ModType::Action, nullptr, [this, themePreset]() { themePreset(25, "Forest"); });
-    AddMod(9, "theme_neonpink", "Theme: Neon Pink", ModType::Action, nullptr, [this, themePreset]() { themePreset(26, "Neon Pink"); });
-    AddMod(9, "theme_platinum", "Theme: Platinum", ModType::Action, nullptr, [this, themePreset]() { themePreset(27, "Platinum"); });
-    AddMod(9, "theme_cosmic", "Theme: Cosmic", ModType::Action, nullptr, [this, themePreset]() { themePreset(28, "Cosmic"); });
-    AddMod(9, "theme_rainbow", "Theme: Rainbow", ModType::Action, nullptr, [this, themePreset]() { themePreset(29, "Rainbow"); });
+    AddMod(8, "theme_galaxy", "Theme: Galaxy", ModType::Action, nullptr, [this, themePreset]() { themePreset(0, "Galaxy"); });
+    AddMod(8, "theme_neon", "Theme: Neon", ModType::Action, nullptr, [this, themePreset]() { themePreset(1, "Neon"); });
+    AddMod(8, "theme_cyber", "Theme: Cyber", ModType::Action, nullptr, [this, themePreset]() { themePreset(2, "Cyber"); });
+    AddMod(8, "theme_sunset", "Theme: Sunset", ModType::Action, nullptr, [this, themePreset]() { themePreset(3, "Sunset"); });
+    AddMod(8, "theme_toxic", "Theme: Toxic", ModType::Action, nullptr, [this, themePreset]() { themePreset(4, "Toxic"); });
+    AddMod(8, "theme_ice", "Theme: Ice", ModType::Action, nullptr, [this, themePreset]() { themePreset(5, "Ice"); });
+    AddMod(8, "theme_blood", "Theme: Blood", ModType::Action, nullptr, [this, themePreset]() { themePreset(6, "Blood"); });
+    AddMod(8, "theme_gold", "Theme: Gold", ModType::Action, nullptr, [this, themePreset]() { themePreset(7, "Gold"); });
+    AddMod(8, "theme_mono", "Theme: Mono", ModType::Action, nullptr, [this, themePreset]() { themePreset(8, "Mono"); });
+    AddMod(8, "theme_emerald", "Theme: Emerald", ModType::Action, nullptr, [this, themePreset]() { themePreset(9, "Emerald"); });
+    AddMod(8, "theme_vaporwave", "Theme: Vaporwave", ModType::Action, nullptr, [this, themePreset]() { themePreset(10, "Vaporwave"); });
+    AddMod(8, "theme_lava", "Theme: Lava", ModType::Action, nullptr, [this, themePreset]() { themePreset(11, "Lava"); });
+    AddMod(8, "theme_frost", "Theme: Frost", ModType::Action, nullptr, [this, themePreset]() { themePreset(12, "Frost"); });
+    AddMod(8, "theme_royal", "Theme: Royal", ModType::Action, nullptr, [this, themePreset]() { themePreset(13, "Royal"); });
+    AddMod(8, "theme_mint", "Theme: Mint", ModType::Action, nullptr, [this, themePreset]() { themePreset(14, "Mint"); });
+    AddMod(8, "theme_candy", "Theme: Candy", ModType::Action, nullptr, [this, themePreset]() { themePreset(15, "Candy"); });
+    AddMod(8, "theme_matrix", "Theme: Matrix", ModType::Action, nullptr, [this, themePreset]() { themePreset(16, "Matrix"); });
+    AddMod(8, "theme_ocean", "Theme: Ocean", ModType::Action, nullptr, [this, themePreset]() { themePreset(17, "Ocean"); });
+    AddMod(8, "theme_amber", "Theme: Amber", ModType::Action, nullptr, [this, themePreset]() { themePreset(18, "Amber"); });
+    AddMod(8, "theme_sakura", "Theme: Sakura", ModType::Action, nullptr, [this, themePreset]() { themePreset(19, "Sakura"); });
+    AddMod(8, "theme_void", "Theme: Void", ModType::Action, nullptr, [this, themePreset]() { themePreset(20, "Void"); });
+    AddMod(8, "theme_aurora", "Theme: Aurora", ModType::Action, nullptr, [this, themePreset]() { themePreset(21, "Aurora"); });
+    AddMod(8, "theme_midnight", "Theme: Midnight", ModType::Action, nullptr, [this, themePreset]() { themePreset(22, "Midnight"); });
+    AddMod(8, "theme_solar", "Theme: Solar", ModType::Action, nullptr, [this, themePreset]() { themePreset(23, "Solar"); });
+    AddMod(8, "theme_crimson", "Theme: Crimson", ModType::Action, nullptr, [this, themePreset]() { themePreset(24, "Crimson"); });
+    AddMod(8, "theme_forest", "Theme: Forest", ModType::Action, nullptr, [this, themePreset]() { themePreset(25, "Forest"); });
+    AddMod(8, "theme_neonpink", "Theme: Neon Pink", ModType::Action, nullptr, [this, themePreset]() { themePreset(26, "Neon Pink"); });
+    AddMod(8, "theme_platinum", "Theme: Platinum", ModType::Action, nullptr, [this, themePreset]() { themePreset(27, "Platinum"); });
+    AddMod(8, "theme_cosmic", "Theme: Cosmic", ModType::Action, nullptr, [this, themePreset]() { themePreset(28, "Cosmic"); });
+    AddMod(8, "theme_rainbow", "Theme: Rainbow", ModType::Action, nullptr, [this, themePreset]() { themePreset(29, "Rainbow"); });
 
     auto stylePreset = [this](int idx) {
         int n = (idx < 0 || idx >= UI_STYLE_COUNT) ? 0 : idx;
         if (auto* m = FindMod("uistyle")) m->cycleIndex = n;
         ApplyUiStyle(n);
     };
-    AddMod(9, "style_galaxy", "Style: Galaxy", ModType::Action, nullptr, [stylePreset]() { stylePreset(0); });
-    AddMod(9, "style_classic", "Style: Classic", ModType::Action, nullptr, [stylePreset]() { stylePreset(1); });
-    AddMod(9, "style_rounded", "Style: Rounded", ModType::Action, nullptr, [stylePreset]() { stylePreset(2); });
-    AddMod(9, "style_glass", "Style: Glass", ModType::Action, nullptr, [stylePreset]() { stylePreset(3); });
-    AddMod(9, "style_minimal", "Style: Minimal", ModType::Action, nullptr, [stylePreset]() { stylePreset(4); });
-    AddMod(9, "style_bold", "Style: Bold", ModType::Action, nullptr, [stylePreset]() { stylePreset(5); });
-    AddMod(9, "style_neonpulse", "Style: Neon Pulse", ModType::Action, nullptr, [stylePreset]() { stylePreset(6); });
-    AddMod(9, "style_compact", "Style: Compact", ModType::Action, nullptr, [stylePreset]() { stylePreset(7); });
-    AddMod(9, "style_aurora", "Style: Aurora", ModType::Action, nullptr, [stylePreset]() { stylePreset(8); });
-    AddMod(9, "style_terminal", "Style: Terminal", ModType::Action, nullptr, [stylePreset]() { stylePreset(9); });
-    AddMod(9, "style_luxe", "Style: Luxe", ModType::Action, nullptr, [stylePreset]() { stylePreset(10); });
+    AddMod(8, "style_galaxy", "Style: Galaxy", ModType::Action, nullptr, [stylePreset]() { stylePreset(0); });
+    AddMod(8, "style_classic", "Style: Classic", ModType::Action, nullptr, [stylePreset]() { stylePreset(1); });
+    AddMod(8, "style_rounded", "Style: Rounded", ModType::Action, nullptr, [stylePreset]() { stylePreset(2); });
+    AddMod(8, "style_glass", "Style: Glass", ModType::Action, nullptr, [stylePreset]() { stylePreset(3); });
+    AddMod(8, "style_minimal", "Style: Minimal", ModType::Action, nullptr, [stylePreset]() { stylePreset(4); });
+    AddMod(8, "style_bold", "Style: Bold", ModType::Action, nullptr, [stylePreset]() { stylePreset(5); });
+    AddMod(8, "style_neonpulse", "Style: Neon Pulse", ModType::Action, nullptr, [stylePreset]() { stylePreset(6); });
+    AddMod(8, "style_compact", "Style: Compact", ModType::Action, nullptr, [stylePreset]() { stylePreset(7); });
+    AddMod(8, "style_aurora", "Style: Aurora", ModType::Action, nullptr, [stylePreset]() { stylePreset(8); });
+    AddMod(8, "style_terminal", "Style: Terminal", ModType::Action, nullptr, [stylePreset]() { stylePreset(9); });
+    AddMod(8, "style_luxe", "Style: Luxe", ModType::Action, nullptr, [stylePreset]() { stylePreset(10); });
 
-    AddMod(9, "randstyle", "Random Menu Style", ModType::Action, nullptr, [this, stylePreset]() {
+    AddMod(8, "randstyle", "Random Menu Style", ModType::Action, nullptr, [this, stylePreset]() {
         int n = (int) ((tickCount * 3 + (int) (realNow * 7.f) + 1) % UI_STYLE_COUNT);
         if (n < 0) n += UI_STYLE_COUNT;
         stylePreset(n);

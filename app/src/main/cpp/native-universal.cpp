@@ -336,15 +336,14 @@ bool ResolveIl2Cpp() {
 
 } // namespace
 
-extern "C" __attribute__((visibility("default"))) void IIUniversalStart() {
-    if (!ResolveIl2Cpp()) {
+extern "C" __attribute__((visibility("default"))) bool IIUniversalStart() {    if (!ResolveIl2Cpp()) {
         Log("failed to locate libil2cpp exports");
-        return;
+        return false;
     }
-    if (!UR::InitApi(LookupIl2CppSymbol, nullptr)) return;
+    if (!UR::InitApi(LookupIl2CppSymbol, nullptr)) return false;
     if (!UR::AttachThread()) {
         Log("failed to attach thread to il2cpp");
-        return;
+        return false;
     }
     if (!UR::InitImages()) {
         Log("no IL2CPP images found yet");
@@ -352,16 +351,25 @@ extern "C" __attribute__((visibility("default"))) void IIUniversalStart() {
     Log("images=%zu", UR::Images().size());
     if (!U::Init()) {
         Log("U::Init failed");
-        return;
+        return false;
     }
     std::string ver = U::AppString(U::App_get_unityVersion);
     std::string prod = U::AppString(U::App_get_productName);
     Log("Unity version=%s product=%s", ver.c_str(), prod.c_str());
     UM::Start();
+    return true;
+}
+
+extern "C" __attribute__((visibility("default"))) int IIUniversalIsInitialized() {
+    return (UM::g_menu && UM::g_menu->started && UM::g_menu->initialized) ? 1 : 0;
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
     Log("JNI_OnLoad");
-    IIUniversalStart();
+    if (!IIUniversalStart()) {
+        Log("JNI_OnLoad: initialization failed");
+        return JNI_ERR;
+    }
+    Log("JNI_OnLoad: initialized ok");
     return JNI_VERSION_1_6;
 }

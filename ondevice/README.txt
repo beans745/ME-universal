@@ -1,4 +1,4 @@
-ME Universal Menu v4.4.0 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v4.5.0 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v4.4.0
-                         (md5 78d918f9647d0ff2b502e425d20cc3d4,
-                         14438048 bytes)
+  libIIUniversalMenu.so  ME Universal Menu v4.5.0
+                         (md5 748fcde76cb8a8035cb23882ffb7c9d5,
+                         14137080 bytes)
   me_dlopen.js.in        Stage 1 loader: direct dlopen(RTLD_NOW)
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
   README.txt             This file

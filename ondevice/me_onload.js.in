@@ -121,7 +121,18 @@
       console.log("ME_ONLOAD_ERR JNI_OnLoad returned " + ret);
       return;
     }
-    console.log("ME_ONLOAD_OK ret=" + ret + " vm=" + vm + " base=" + mod.base);
+    var init = -1;
+    try {
+      var initAddr = mod.findExportByName("IIUniversalIsInitialized");
+      if (initAddr) {
+        var fInit = new NativeFunction(initAddr, "int", []);
+        init = fInit();
+      }
+    } catch (eInit) {
+      init = -1;
+    }
+    console.log("ME_INIT " + init);
+    console.log("ME_ONLOAD_OK ret=" + ret + " vm=" + vm + " base=" + mod.base + " init=" + init);
   } catch (e) {
     console.log("ME_ONLOAD_ERR " + e + " " + (e.stack || ""));
   }

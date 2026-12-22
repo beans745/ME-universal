@@ -1,6 +1,5 @@
 ﻿#include "UniversalMenu.hpp"
 #include "Soundboard.hpp"
-#include "Emotes.hpp"
 #include <cstdio>
 
 namespace UM {
@@ -73,7 +72,7 @@ static float StyleItemH(int st) {
     return st == 7 ? 42.f : (st == 4 ? 44.f : (st == 0 ? 50.f : 48.f));
 }
 static float StyleCatH(int st) {
-    // 13 tabs share the sidebar rail: keep every style's tab height at 40-42px.
+    // 12 tabs share the sidebar rail: keep every style's tab height at 40-42px.
     if (st == 4 || st == 7 || st == 9) return 40.f;
     return 42.f;
 }
@@ -215,19 +214,143 @@ const std::vector<int>& Menu::VisibleMods(int cat) const {
     return out;
 }
 int Menu::VisibleModCount(int cat) const {
+    if (searchActive) return (int) searchHits.size();
     return (int) VisibleMods(cat).size();
 }
 Mod* Menu::VisibleModAt(int cat, int visIdx) {
+    if (searchActive) {
+        if (visIdx < 0 || visIdx >= (int) searchHits.size()) return nullptr;
+        const SearchHit& h = searchHits[(size_t) visIdx];
+        if (h.cat < 0 || h.cat >= (int) cats.size()) return nullptr;
+        if (h.mod < 0 || h.mod >= (int) cats[(size_t) h.cat].mods.size()) return nullptr;
+        return &cats[(size_t) h.cat].mods[(size_t) h.mod];
+    }
     if (cat < 0 || cat >= (int) cats.size()) return nullptr;
     const auto& vis = VisibleMods(cat);
     if (visIdx < 0 || visIdx >= (int) vis.size()) return nullptr;
     return &cats[cat].mods[(size_t) vis[(size_t) visIdx]];
 }
 const Mod* Menu::VisibleModAt(int cat, int visIdx) const {
+    if (searchActive) {
+        if (visIdx < 0 || visIdx >= (int) searchHits.size()) return nullptr;
+        const SearchHit& h = searchHits[(size_t) visIdx];
+        if (h.cat < 0 || h.cat >= (int) cats.size()) return nullptr;
+        if (h.mod < 0 || h.mod >= (int) cats[(size_t) h.cat].mods.size()) return nullptr;
+        return &cats[(size_t) h.cat].mods[(size_t) h.mod];
+    }
     if (cat < 0 || cat >= (int) cats.size()) return nullptr;
     const auto& vis = VisibleMods(cat);
     if (visIdx < 0 || visIdx >= (int) vis.size()) return nullptr;
     return &cats[cat].mods[(size_t) vis[(size_t) visIdx]];
+}
+
+static std::string SearchLower(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = (char) (c - 'A' + 'a');
+    }
+    return s;
+}
+
+static std::string SearchTrim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (unsigned char) s[a] <= ' ') a++;
+    while (b > a && (unsigned char) s[b - 1] <= ' ') b--;
+    return s.substr(a, b - a);
+}
+
+void Menu::RefreshSearchHits() {
+    searchHits.clear();
+    searchEpoch = modCacheEpoch;
+    std::string q = SearchLower(SearchTrim(searchQuery));
+    if (q.empty()) return;
+    std::vector<std::string> tokens;
+    size_t pos = 0;
+    while (pos < q.size()) {
+        while (pos < q.size() && q[pos] == ' ') pos++;
+        size_t start = pos;
+        while (pos < q.size() && q[pos] != ' ') pos++;
+        if (pos > start) tokens.push_back(q.substr(start, pos - start));
+    }
+    if (tokens.empty()) return;
+    for (int ci = 0; ci < (int) cats.size() && ci < MAX_CATS; ci++) {
+        const Category& cat = cats[(size_t) ci];
+        for (int mi = 0; mi < (int) cat.mods.size(); mi++) {
+            const Mod& m = cat.mods[(size_t) mi];
+            std::string hay = SearchLower(cat.name + " " + m.label + " " + m.id + " " + m.desc + " " +
+                                          m.group);
+            for (const std::string& v : m.values) hay += " " + SearchLower(v);
+            bool all = true;
+            for (const std::string& t : tokens) {
+                if (hay.find(t) == std::string::npos) { all = false; break; }
+            }
+            if (all) searchHits.push_back(SearchHit{ci, mi});
+        }
+    }
+    Log("search: query=\"%s\" hits=%zu", searchQuery.c_str(), searchHits.size());
+}
+
+void Menu::ExitSearch() {
+    if (!searchActive && searchQuery.empty()) return;
+    searchActive = false;
+    searchQuery.clear();
+    searchDraft.clear();
+    searchHits.clear();
+    searchEpoch = -1;
+    page = 0;
+    hoverSlot = -1;
+    dragSliderSlot = -1;
+    uiPageSlide = 1.f;
+    uiPageDir = -1;
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    uiFadeT = 1.f;
+}
+
+void Menu::OpenSearchKeyboard() {
+    if (searchTyping) return;
+    if (SB::TtsKeyboardOpen()) SB::CloseTtsKeyboard(false);
+    searchTyping = true;
+    searchBackup = searchQuery;
+    searchDraft = searchQuery;
+    hoverSlot = -1;
+    dragSliderSlot = -1;
+    if (ddOpenSlot >= 0) CloseDropdown(false);
+    uiDirtyText = true;
+    PlayUiSound(SFX_TAB, 0.85f);
+    Notify("Search: type words, then DONE", 2.2f);
+}
+
+void Menu::CloseSearchKeyboard(bool commit) {
+    if (!searchTyping) return;
+    searchTyping = false;
+    if (!commit) {
+        searchDraft.clear();
+        searchBackup.clear();
+        uiDirtyText = true;
+        Notify("Search canceled", 1.4f);
+        return;
+    }
+    std::string q = SearchLower(SearchTrim(searchDraft));
+    searchDraft.clear();
+    searchBackup.clear();
+    if (q.empty()) {
+        ExitSearch();
+        Notify("Search cleared", 1.4f);
+        return;
+    }
+    searchQuery = q;
+    searchActive = true;
+    page = 0;
+    hoverSlot = -1;
+    dragSliderSlot = -1;
+    RefreshSearchHits();
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    uiPageSlide = 1.f;
+    uiPageDir = 1;
+    uiFadeT = 1.f;
+    PlayUiSound(SFX_ON, 0.85f);
+    Notify("Search: " + std::to_string(searchHits.size()) + " mods for \"" + q + "\"", 2.4f);
 }
 
 static Rect PrevRect() { return Rect{-284.f, -217.f, -124.f, -175.f}; }
@@ -236,6 +359,7 @@ static Rect CloseRect() { return Rect{492.f, 345.f, 568.f, 379.f}; }
 static Rect HomeRect() { return Rect{-564.f, -271.f, -442.f, -237.f}; }
 static Rect BackRect() { return Rect{-434.f, -271.f, -312.f, -237.f}; }
 static Rect NotifRect() { return Rect{-284.f, 283.f, 560.f, 321.f}; } // matches the sub-tab strip slot
+static Rect SearchRect() { return Rect{158.f, 346.f, 344.f, 378.f}; }
 static Rect DescRect() { return Rect{-284.f, -336.f, 560.f, -228.f}; }
 static Rect ScrollTrackRect() { return Rect{560.f, -160.f, 590.f, 288.f}; }
 static Rect SideInfoRect() { return Rect{-564.f, -374.f, -312.f, -283.f}; }
@@ -447,32 +571,36 @@ static void SetGoActive(void* go, bool active) {
 }
 
 // ---------------------------------------------------------------------------
-// Animated ASCII galaxy background (Galaxy style, default)
-// A 48x24 character grid is rasterised with a 5x7 pixel font into a 288x192
-// RGBA32 point-filtered texture and re-uploaded ~18 times per second. The art
-// is a rotating two-arm spiral galaxy, drifting nebula haze, twinkling stars
-// and a periodic shooting star, drawn as coloured ASCII glyphs on deep space.
+// Animated high-resolution ASCII galaxy background (Galaxy style, default)
+// An 80x40 character grid is rasterised with a 12-level 7x10 pixel font into
+// a 720x480 RGBA32 point-filtered texture and re-uploaded ~9.5 times per second.
+// The art is a rotating two-arm logarithmic spiral galaxy with dust lanes,
+// star-forming knots, drifting nebula clouds, a faint Milky Way band, a vignette,
+// colour-temperature stars, subtle cell scanlines and a periodic shooting star.
 // ---------------------------------------------------------------------------
-static constexpr int ASCII_COLS = 48;
-static constexpr int ASCII_ROWS = 24;
-static constexpr int ASCII_CW = 6;
-static constexpr int ASCII_CH = 8;
-static constexpr int ASCII_TW = ASCII_COLS * ASCII_CW; // 288
-static constexpr int ASCII_TH = ASCII_ROWS * ASCII_CH; // 192
+static constexpr int ASCII_COLS = 80;
+static constexpr int ASCII_ROWS = 40;
+static constexpr int ASCII_CW = 9;
+static constexpr int ASCII_CH = 12;
+static constexpr int ASCII_TW = ASCII_COLS * ASCII_CW; // 720
+static constexpr int ASCII_TH = ASCII_ROWS * ASCII_CH; // 480
 static constexpr int ASCII_COUNT = ASCII_TW * ASCII_TH;
 
-// 5x7 bitmaps for the brightness ramp " .:-=+*#%@"
-static const uint8_t kAsciiGlyph[10][7] = {
-        {0, 0, 0, 0, 0, 0, 0},                                             // ' '
-        {0, 0, 0, 0, 0, 0b00110, 0b00110},                                 // '.'
-        {0, 0b00110, 0b00110, 0, 0b00110, 0b00110, 0},                     // ':'
-        {0, 0, 0, 0b11111, 0, 0, 0},                                       // '-'
-        {0, 0, 0b11111, 0, 0b11111, 0, 0},                                 // '='
-        {0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0},               // '+'
-        {0, 0b00100, 0b10101, 0b01110, 0b10101, 0b00100, 0},               // '*'
-        {0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010},   // '#'
-        {0b11001, 0b11010, 0b00100, 0b00100, 0b01000, 0b01011, 0b10011},   // '%'
-        {0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01110},   // '@'
+// 7x10 bitmaps (MSB = left column) for the 12-level ramp " .:-=+*xX#%@".
+// Rasterised from Consolas 12px, centred in the 9x12 cell with baseline alignment.
+static const uint8_t kAsciiGlyph[12][10] = {
+        {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, // ' '
+        {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00}, // '.'
+        {0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00}, // ':'
+        {0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00}, // '-'
+        {0x00, 0x00, 0x00, 0x3E, 0x00, 0x3E, 0x00, 0x00, 0x00, 0x00}, // '='
+        {0x00, 0x00, 0x08, 0x08, 0x7E, 0x08, 0x08, 0x00, 0x00, 0x00}, // '+'
+        {0x08, 0x3E, 0x1C, 0x3E, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00}, // '*'
+        {0x00, 0x00, 0x00, 0x36, 0x1C, 0x1C, 0x36, 0x00, 0x00, 0x00}, // 'x'
+        {0x00, 0x63, 0x36, 0x1C, 0x1C, 0x36, 0x63, 0x00, 0x00, 0x00}, // 'X'
+        {0x14, 0x14, 0x7E, 0x14, 0x14, 0x7E, 0x24, 0x24, 0x00, 0x00}, // '#'
+        {0x32, 0x56, 0x5C, 0x38, 0x1E, 0x1A, 0x2A, 0x66, 0x00, 0x00}, // '%'
+        {0x1C, 0x32, 0x23, 0x5D, 0x57, 0x5E, 0x5E, 0x40, 0x60, 0x3C}, // '@'
 };
 
 static inline float AsciiHash(int x, int y, int seed) {
@@ -482,6 +610,17 @@ static inline float AsciiHash(int x, int y, int seed) {
     return (float) (h & 0xFFFFFFu) / 16777216.f;
 }
 static inline float AsciiClamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static inline float AsciiSmooth(float a, float b, float x) {
+    float t = AsciiClamp((x - a) / (b - a), 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+static inline Color AsciiStarColor(float temp) {
+    const Color blue(0.74f, 0.87f, 1.00f, 1.f), white(1.00f, 0.98f, 0.95f, 1.f),
+                gold(1.00f, 0.82f, 0.58f, 1.f), rose(1.00f, 0.74f, 0.88f, 1.f);
+    if (temp < 0.50f) return ColLerp(blue, white, temp / 0.50f);
+    if (temp < 0.82f) return ColLerp(white, gold, (temp - 0.50f) / 0.32f);
+    return ColLerp(gold, rose, (temp - 0.82f) / 0.18f);
+}
 
 void Menu::RefreshAsciiVisibility() {
     bool show = asciiReady && asciiBg.img && IsGalaxyStyle(uiStyleIdx) && asciiBgOn;
@@ -526,7 +665,7 @@ void Menu::BuildAsciiBackground() {
         asciiTex = tex;
         asciiArr = arr;
         asciiSpr = spr;
-        Log("ascii bg: %dx%d texture, %dx%d chars, 5x7 font, point=%d clamp=%d spr=%p", ASCII_TW, ASCII_TH,
+        Log("ascii bg: %dx%d texture, %dx%d chars, 7x10 font, 12 levels, point=%d clamp=%d spr=%p", ASCII_TW, ASCII_TH,
             ASCII_COLS, ASCII_ROWS, Tex_set_filterMode.valid() ? 1 : 0, Tex_set_wrapMode.valid() ? 1 : 0, spr);
     }
     if (asciiSpr) {
@@ -544,8 +683,8 @@ void Menu::BuildAsciiBackground() {
 void Menu::UpdateAsciiBackground(float rd) {
     if (!asciiReady || !asciiBg.img || !asciiTex || !asciiArr) return;
     if (!IsGalaxyStyle(uiStyleIdx) || !asciiBgOn) return;
-    // v4.3.2: ~9.5 Hz texture upload (was ~18 Hz) keeps the galaxy smooth while halving
-    // the CPU pixel-fill + Texture2D.SetPixels/Apply cost that contributed to open lag.
+    // ~9.5 Hz texture upload keeps the 80x40 galaxy smooth while keeping the
+    // CPU pixel-fill + Texture2D.SetPixels/Apply cost off the open-menu path.
     float period = reduceMotion ? 0.22f : 0.105f;
     float spd = reduceMotion ? 0.20f : 1.f;
     asciiPhase += rd * spd;
@@ -553,9 +692,10 @@ void Menu::UpdateAsciiBackground(float rd) {
     asciiNextFrame = realNow + period;
 
     const float t = asciiPhase;
-    const float rot = t * 0.38f;
+    const float rot = t * 0.30f;
     // Spiral sits in the lower-right content area, framed by the category sidebar on the left.
-    const float gcx = 30.5f, gcy = 7.6f;
+    const float gcx = 50.8f, gcy = 14.4f;
+    const float cellAspect = (float) ASCII_CH / (float) ASCII_CW; // 1.3333 (9x12 cells)
     Color* px = reinterpret_cast<Color*>(reinterpret_cast<char*>(asciiArr) + 0x20);
     for (int cy = 0; cy < ASCII_ROWS; cy++) {
         float fy = (float) cy + 0.5f;
@@ -563,93 +703,137 @@ void Menu::UpdateAsciiBackground(float rd) {
         for (int cx = 0; cx < ASCII_COLS; cx++) {
             float fx = (float) cx + 0.5f;
             float u = fx / (float) ASCII_COLS;
-            // --- rotating two-arm logarithmic spiral galaxy (aspect-corrected for 24x32 cells)
+            // --- rotating two-arm logarithmic spiral galaxy with dust lanes + star-forming knots
             float dx = fx - gcx;
-            float dy = (fy - gcy) * 1.34f;
+            float dy = (fy - gcy) * cellAspect;
             float r = std::sqrt(dx * dx + dy * dy);
             float theta = std::atan2(dy, dx);
             float th = theta - rot;
-            float arms = 0.5f + 0.5f * std::cos(2.f * th - 3.45f * std::log(r + 0.75f) + 0.4f);
+            float lr = std::log(r + 1.2f);
+            float phase = 2.f * th - 3.45f * lr + 0.4f;
+            float arms = 0.5f + 0.5f * std::cos(phase);
             float armSharp = arms * arms * arms;
-            float disk = std::exp(-r / 5.6f);
-            float core = std::exp(-r * r / 2.9f);
-            float dust = 0.72f + 0.28f * std::sin(th * 5.f + r * 2.1f + t * 0.35f);
-            float gal = core * 1.55f + disk * (0.12f + 0.92f * armSharp) * dust;
-            // --- drifting nebula clouds across the whole panel
-            float n1 = std::sin(u * 6.3f + t * 0.11f) * std::sin(v * 4.1f - t * 0.08f + 1.3f);
-            float n2 = std::sin((u * 11.7f - v * 7.9f) + t * 0.06f + 0.5f);
-            float nebRaw = 0.5f + 0.5f * (0.65f * n1 + 0.35f * n2);
-            float neb = AsciiClamp((nebRaw - 0.42f) / 0.58f, 0.f, 1.f);
+            float armFactor = 0.32f * arms * arms + 0.68f * armSharp;
+            float feather = 0.76f + 0.24f * std::sin(th * 6.f + r * 1.15f + t * 0.28f);
+            float spurs = 0.5f + 0.5f * std::cos(4.f * th - 6.9f * lr + 1.1f + t * 0.15f);
+            float armDetail = armFactor * (0.78f + 0.22f * spurs);
+            float disk = std::exp(-r / 15.0f);
+            float core = std::exp(-r * r / 9.2f);
+            float knotSin = std::sin(lr * 9.5f + th * 2.0f - t * 0.25f);
+            if (knotSin < 0.f) knotSin = 0.f;
+            float k2 = knotSin * knotSin;
+            float knots = disk * armSharp * (k2 * k2 * k2);
+            float gal = core * 1.32f + disk * (0.10f + 1.85f * armDetail * feather) + knots * 0.75f;
+            float lane = 0.5f + 0.5f * std::cos(phase + 2.1f);
+            float laneDark = 1.0f - 0.28f * disk * (lane * lane);
+            float galShade = gal * (0.94f * laneDark + 0.06f);
+            // --- drifting multi-octave nebula clouds across the whole panel
+            float n1 = std::sin(u * 6.8f + t * 0.07f + 1.25f * std::sin(v * 4.6f + 0.7f - t * 0.05f));
+            float n2 = std::sin(u * 12.7f - v * 8.9f + 0.6f + t * 0.09f + 0.8f * std::sin(u * 4.1f + v * 5.2f));
+            float n3 = std::sin(u * 22.0f + v * 17.0f + t * 0.05f);
+            float nebRaw = 0.5f + 0.5f * (0.50f * n1 + 0.32f * n2 + 0.18f * n3);
+            float neb = AsciiClamp((nebRaw - 0.36f) / 0.64f, 0.f, 1.f);
             neb = neb * neb * (3.f - 2.f * neb);
-            // --- pinpoint stars with independent twinkle phases
+            // --- faint diagonal Milky Way band
+            float bt = (v - (0.48f + 0.26f * (u - 0.5f)) + 0.045f * std::sin(u * 5.1f + t * 0.04f)) / 0.30f;
+            float band = std::exp(-bt * bt);
+            // --- deep-space colour with violet core haze + soft vignette
+            float haze = std::exp(-r / 15.8f) * laneDark;
+            float vx = (u - 0.5f) / 0.5f, vy = (v - 0.5f) / 0.5f;
+            float vig = 1.0f - 0.22f * AsciiSmooth(0.15f, 1.15f, 0.5f * (vx * vx + vy * vy));
+            float bgR = AsciiClamp((0.008f + 0.045f * haze * (0.65f + 0.35f * n2) + 0.024f * neb +
+                                    0.012f * band + 0.004f * band * n3) * vig, 0.f, 1.f);
+            float bgG = AsciiClamp((0.011f + 0.025f * haze + 0.030f * neb + 0.018f * band +
+                                    0.008f * band * (0.5f + 0.5f * n1)) * vig, 0.f, 1.f);
+            float bgB = AsciiClamp((0.036f + 0.095f * haze + 0.078f * neb + 0.040f * band + 0.014f * v) * vig,
+                                   0.f, 1.f);
+            Color bg(bgR, bgG, bgB, 1.f);
+            // --- pinpoint stars with independent twinkle phases + colour temperatures
             float sh = AsciiHash(cx, cy, 17);
-            float star = 0.f;
-            float starCol = 0.f;
-            if (sh < 0.085f) {
-                float tw = 0.5f + 0.5f * std::sin(t * (1.4f + 3.2f * AsciiHash(cx, cy, 29)) +
-                                                    6.283f * AsciiHash(cx, cy, 43));
-                float mag = 0.30f + 0.70f * AsciiHash(cx, cy, 53);
-                star = mag * (0.35f + 0.65f * tw);
-                starCol = AsciiHash(cx, cy, 61);
+            float star = 0.f, scol = 0.f, shoot = 0.f;
+            if (sh < 0.125f) {
+                float mag = AsciiHash(cx, cy, 53);
+                mag *= mag;
+                float tw = 0.5f + 0.5f * std::sin(t * (0.9f + 3.4f * AsciiHash(cx, cy, 29)) +
+                                                    6.2831853f * AsciiHash(cx, cy, 43));
+                star = (0.18f + 0.72f * mag) * (0.28f + 0.72f * tw);
+                if (mag > 0.84f) star *= 1.35f;
+                scol = AsciiHash(cx, cy, 61);
             }
-            // --- shooting star every ~15s, streaking across the upper sky
-            float mt = std::fmod(t, 15.f);
-            if (mt > 10.8f && mt < 11.9f) {
-                float k = (mt - 10.8f) / 1.1f;
-                float mx = 6.f + k * 32.f;
-                float my = 22.2f - k * 9.f;
-                float sdx = fx - mx;
-                float sdy = (fy - my) * 1.2f;
+            // --- shooting star with a tapered trail every ~14s across the upper sky
+            float mt = std::fmod(t, 14.f);
+            if (mt > 11.2f && mt < 12.4f) {
+                float k = (mt - 11.2f) / 1.2f;
+                float hx = 8.0f + k * 63.0f;
+                float hy = 36.8f - k * 13.5f;
+                float tx = hx - 8.2f, ty = hy + 1.76f;
+                float vx2 = hx - tx, vy2 = hy - ty;
+                float l2 = vx2 * vx2 + vy2 * vy2;
+                float pax = fx - tx, pay = fy - ty;
+                float proj = AsciiClamp((pax * vx2 + pay * vy2) / l2, 0.f, 1.f);
+                float qx = tx + proj * vx2, qy = ty + proj * vy2;
+                float sdx = fx - qx, sdy = fy - qy;
                 float sd = std::sqrt(sdx * sdx + sdy * sdy);
-                if (sd < 1.25f) star = std::max(star, (1.25f - sd) * 1.25f);
+                if (sd < 1.35f) {
+                    float tr = 1.0f - sd / 1.35f;
+                    if (tr < 0.f) tr = 0.f;
+                    float sstr = tr * tr * (0.30f + 0.70f * proj * proj) * 2.1f;
+                    if (sstr > star) star = sstr;
+                    if (sstr > shoot) shoot = sstr;
+                }
             }
-            float b = gal + neb * 0.34f + star;
-            int ci = (int) (b * 8.4f);
+            float b = galShade + neb * 0.12f + band * 0.03f + star;
+            int ci = (int) (b * 10.2f);
             if (ci < 0) ci = 0;
-            if (ci > 9) ci = 9;
-            // --- deep-space cell background with faint violet haze around the core
-            float haze = std::exp(-r / 9.5f);
-            Color bg(0.008f + 0.040f * haze * (0.7f + 0.3f * n2) + 0.006f * neb,
-                     0.010f + 0.018f * haze + 0.004f * v,
-                     0.030f + 0.080f * haze + 0.018f * v + 0.010f * neb, 1.f);
+            if (ci > 11) ci = 11;
             Color col = bg;
             if (ci > 0) {
-                float armMix = 0.5f + 0.5f * std::sin(th * 2.f + r * 0.55f + t * 0.22f);
-                Color armCol = ColLerp(Color(0.32f, 0.72f, 1.00f), Color(1.00f, 0.42f, 0.88f), armMix);
-                float coreW = AsciiClamp(std::exp(-r * r / 3.6f) * 1.25f, 0.f, 1.f);
-                Color galCol = ColLerp(armCol, Color(1.00f, 0.90f, 0.72f), coreW);
-                Color starC = ColLerp(Color(0.78f, 0.90f, 1.00f), Color(1.00f, 0.80f, 0.94f), starCol);
-                Color nebCol = ColLerp(Color(0.32f, 0.28f, 0.95f), Color(0.62f, 0.30f, 0.98f), 0.5f + 0.5f * n2);
-                float wG = std::max(0.f, gal);
+                float armMix = 0.5f + 0.5f * std::sin(th * 2.0f + r * 0.42f + t * 0.20f);
+                Color armCol = ColLerp(Color(0.28f, 0.78f, 1.00f, 1.f), Color(1.00f, 0.38f, 0.86f, 1.f), armMix);
+                float coreW = AsciiClamp(std::exp(-r * r / 10.2f) * 1.25f, 0.f, 1.f);
+                Color galCol = ColLerp(armCol, Color(1.00f, 0.89f, 0.68f, 1.f), coreW);
+                if (knots > 0.02f) {
+                    galCol = ColLerp(galCol, Color(1.00f, 0.42f, 0.74f, 1.f), AsciiClamp(knots * 2.2f, 0.f, 1.f));
+                }
+                Color starC = shoot > 0.01f
+                              ? ColLerp(Color(0.80f, 0.94f, 1.00f, 1.f), Color(1.f, 1.f, 1.f, 1.f), AsciiClamp(shoot, 0.f, 1.f))
+                              : AsciiStarColor(scol);
+                float t1 = 0.5f + 0.5f * n1, t2 = 0.5f + 0.5f * n2;
+                Color nebCol = ColLerp(ColLerp(Color(0.16f, 0.44f, 0.98f, 1.f), Color(0.40f, 0.32f, 1.00f, 1.f), t1),
+                                       Color(0.80f, 0.30f, 0.94f, 1.f), AsciiClamp(t2 * 0.9f, 0.f, 1.f));
+                float wG = galShade > 0.f ? galShade : 0.f;
                 float wS = star * 1.3f;
-                float wN = neb * 0.42f;
+                float wN = neb * 0.12f + band * 0.03f;
                 float inv = 1.f / (wG + wS + wN + 1e-4f);
                 float cr = (galCol.r * wG + starC.r * wS + nebCol.r * wN) * inv;
                 float cg = (galCol.g * wG + starC.g * wS + nebCol.g * wN) * inv;
                 float cb = (galCol.b * wG + starC.b * wS + nebCol.b * wN) * inv;
-                float whiten = AsciiClamp((b - 0.92f) * 1.4f, 0.f, 0.62f);
+                float whiten = AsciiClamp((b - 1.02f) * 1.2f, 0.f, 0.62f);
                 cr += (1.f - cr) * whiten;
                 cg += (1.f - cg) * whiten;
                 cb += (1.f - cb) * whiten;
-                float lum = AsciiClamp(0.48f + 0.62f * b, 0.42f, 1.0f);
+                float lum = AsciiClamp(0.54f + 0.56f * b, 0.46f, 1.0f);
                 col = Color(AsciiClamp(cr * lum, 0.f, 1.f), AsciiClamp(cg * lum, 0.f, 1.f),
                             AsciiClamp(cb * lum, 0.f, 1.f), 1.f);
             }
-            // --- rasterise the 6x8 cell background and the glyph pixels
+            // --- rasterise the 9x12 cell background (subtle bottom scanline) and 7x10 glyph
             int px0 = cx * ASCII_CW, py0 = cy * ASCII_CH;
+            Color scan(bgR * 0.86f, bgG * 0.86f, bgB * 0.86f, 1.f);
             for (int gy = 0; gy < ASCII_CH; gy++) {
                 Color* row = px + (size_t) (py0 + gy) * ASCII_TW + px0;
-                for (int gx = 0; gx < ASCII_CW; gx++) row[gx] = bg;
+                Color bgRow = (gy == 0) ? scan : bg;
+                for (int gx = 0; gx < ASCII_CW; gx++) row[gx] = bgRow;
             }
             if (ci > 0) {
                 const uint8_t* glyph = kAsciiGlyph[ci];
-                for (int ry = 0; ry < 7; ry++) {
+                for (int ry = 0; ry < 10; ry++) {
                     uint8_t bits = glyph[ry];
                     if (!bits) continue;
-                    int py = py0 + (ASCII_CH - 1 - ry);
-                    Color* row = px + (size_t) py * ASCII_TW + px0;
-                    for (int gx = 0; gx < 5; gx++)
-                        if (bits & (1 << (4 - gx))) row[gx] = col;
+                    int py = py0 + 10 - ry;
+                    Color* row = px + (size_t) py * ASCII_TW + px0 + 1;
+                    for (int gx = 0; gx < 7; gx++) {
+                        if (bits & (1 << (6 - gx))) row[gx] = col;
+                    }
                 }
             }
         }
@@ -659,7 +843,8 @@ void Menu::UpdateAsciiBackground(float rd) {
     else if (Tex_Apply2.valid()) CallI<void>(Tex_Apply2, asciiTex, false, false);
     else if (Tex_Apply0.valid()) CallI<void>(Tex_Apply0, asciiTex);
     asciiFrames++;
-    if (asciiFrames == 1) Log("ascii bg: first frame drawn (%dx%d chars, galaxy rotating)", ASCII_COLS, ASCII_ROWS);
+    if (asciiFrames == 1) Log("ascii bg: first frame drawn (%dx%d chars, 12-level galaxy, %dx%d texture)",
+                              ASCII_COLS, ASCII_ROWS, ASCII_TW, ASCII_TH);
 }
 
 void Menu::CreateUI() {
@@ -729,6 +914,7 @@ void Menu::CreateUI() {
         BuildUiImage(topBar, "IIUniTopBar", 138.f, 331.f, 856.f, 3.f);
         BuildUiImage(brandBg, "IIUniBrandBg", -262.f, 362.f, 46.f, 46.f);
         BuildUiImage(activeBg, "IIUniActiveBg", 412.f, 362.f, 116.f, 30.f);
+        BuildUiImage(searchBg, "IIUniSearchBg", 251.f, 362.f, 186.f, 32.f);
         Rect dr = DescRect();
         BuildUiImage(descBg, "IIUniDescBg", dr.cx(), dr.cy(), dr.w(), dr.h());
         BuildUiImage(descAccent, "IIUniDescAccent", dr.x0 + 12.f, dr.cy(), 4.f, dr.h() - 24.f);
@@ -776,6 +962,7 @@ void Menu::CreateUI() {
     BuildUiText(headerT, "IIUniHeader", -102.f, 372.f, 260.f, 28.f, 24, 3, true);
     BuildUiText(headerSubT, "IIUniHeaderSub", -42.f, 346.f, 380.f, 20.f, 14, 3, false);
     BuildUiText(activeT, "IIUniActive", 412.f, 362.f, 108.f, 26.f, 13, 4, true);
+    BuildUiText(searchT, "IIUniSearch", 251.f, 362.f, 174.f, 26.f, 13, 4, true);
     BuildUiText(pageT, "IIUniPage", 138.f, -196.f, 380.f, 36.f, 17, 4, true);
     BuildUiText(descTitleT, "IIUniDescTitle", 134.f, -250.f, 760.f, 22.f, 15, 3, true);
     BuildUiText(descT, "IIUniDesc", 134.f, -296.f, 760.f, 64.f, 15, 3, false);
@@ -837,6 +1024,7 @@ void Menu::CreateUI() {
             if (Text_set_resizeTextMaxSize.valid()) CallI<void>(Text_set_resizeTextMaxSize, t.text, mx);
         };
         bestFit(notifT, 11, 16);
+        bestFit(searchT, 9, 13);
         for (int i = 0; i < ITEM_SLOTS; i++) {
             bestFit(itemT[i], 12, 20);
             bestFit(itemValT[i], 9, 14);
@@ -851,8 +1039,9 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME universal");
-    SetUiTextString(headerSubT, "v4.4.0");
+    SetUiTextString(headerSubT, "v4.5.0");
     SetUiTextString(activeT, "0 ACTIVE");
+    SetUiTextString(searchT, "SEARCH");
     SetUiTextString(descTitleT, "WELCOME");
     SetUiTextString(descT, "Point at a category, mod or button to see what it does. Trigger: select/drag. R-Stick: pages. L-Stick: tabs. B: close.");
     SetUiTextString(pageT, "PAGE 1 / 1");
@@ -896,7 +1085,6 @@ void Menu::CreateUI() {
 }
 
 void Menu::DestroyUI() {
-    EM::DestroyWheel(*this);
     if (uiRoot && IsAlive(uiRoot)) Destroy(uiRoot);
     uiRoot = nullptr;
     uiCanvas = nullptr;
@@ -972,6 +1160,7 @@ void Menu::DestroyUI() {
         itemGlow[i] = UiImage{}; itemTrack[i] = UiImage{}; itemValBg[i] = UiImage{}; itemValT[i] = UiText{};
     }
     brandBg = UiImage{}; activeBg = UiImage{}; descBg = UiImage{}; descAccent = UiImage{};
+    searchBg = UiImage{}; searchT = UiText{};
     pageTrackBg = UiImage{}; pageThumbBg = UiImage{}; sideInfoBg = UiImage{}; sideRule = UiImage{};
     brandT = UiText{}; headerSubT = UiText{}; activeT = UiText{}; descTitleT = UiText{}; sideInfoT = UiText{};
     kbKeys.clear();
@@ -1005,11 +1194,12 @@ void Menu::RefreshLayout() {
     } else {
         catGroup[catIndex] = 0;
     }
+    if (searchActive && searchEpoch != modCacheEpoch) RefreshSearchHits();
     int nMods = cats.empty() ? 0 : VisibleModCount(catIndex);
     int pages = std::max(1, (nMods + ITEM_SLOTS - 1) / ITEM_SLOTS);
     if (page < 0) page = 0;
     if (page >= pages) page = pages - 1;
-    catLastPage[catIndex] = page;
+    if (!searchActive) catLastPage[catIndex] = page;
 
     // Dropdown popup validity: close it if the row no longer holds a dropdown mod.
     if (ddOpenSlot >= 0) {
@@ -1032,11 +1222,13 @@ void Menu::RefreshLayout() {
         SetGoActive(catDot[i].go, vis);
     }
     for (int g = 0; g < MAX_GROUPS; g++) {
-        bool vis = g < nGroups && nGroups > 1;
+        bool vis = g < nGroups && nGroups > 1 && !searchActive;
         SetGoActive(grpBg[g].go, vis);
         SetGoActive(grpAccent[g].go, vis);
         SetGoActive(grpT[g].go, vis);
     }
+    SetGoActive(searchBg.go, true);
+    SetGoActive(searchT.go, true);
     for (int i = 0; i < ITEM_SLOTS; i++) {
         bool vis = page * ITEM_SLOTS + i < nMods;
         SetGoActive(itemGlow[i].go, vis);
@@ -1144,10 +1336,19 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v4.4.0";
+    sub += "v4.5.0";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME universal");
     SetUiTextString(activeT, std::to_string(activeMods) + " ACTIVE");
+    {
+        std::string sl = "SEARCH";
+        if (searchActive) {
+            std::string q = searchQuery;
+            if (q.size() > 18) q = q.substr(0, 17) + "~";
+            sl = "SEARCH: " + q;
+        }
+        SetUiTextString(searchT, sl);
+    }
 
     std::string ntext;
     const auto& topGroups = GroupNames(catIndex);
@@ -1205,10 +1406,21 @@ void Menu::RefreshTexts() {
         if (mp) {
             const Mod& m = *mp;
             dtitle = std::string(ModTypeName(m)) + "  /  " + ModRowLabel(m);
+            if (searchActive) {
+                int gi = page * ITEM_SLOTS + (hoverSlot - 100);
+                if (gi >= 0 && gi < (int) searchHits.size()) {
+                    int ci = searchHits[(size_t) gi].cat;
+                    if (ci >= 0 && ci < (int) cats.size())
+                        dtitle = "SEARCH  /  " + cats[(size_t) ci].name + "  /  " + ModTypeName(m);
+                }
+            }
             dbody = ModDesc(m);
             if (m.type == ModType::Slider) dbody += "  (Click or drag along the bar to adjust.)";
             if (m.IsDropdown()) dbody += "  (Click the row to open the option list.)";
         }
+    } else if (hoverSlot == 206) {
+        dtitle = searchActive ? "SEARCH  /  " + searchQuery : "SEARCH MODS";
+        dbody = "Searches every category by name, description and options. Click to open the on-panel keyboard, type one or more words and press DONE. Home, Back or any category tab exits search.";
     } else if (hoverSlot == 200) {
         dtitle = "PREVIOUS PAGE";
         dbody = "Shows the previous group of mods in this tab. Tip: use the scrollbar, R-Stick or PageUp / UpArrow.";
@@ -1270,13 +1482,26 @@ void Menu::RefreshTexts() {
     for (int i = 0; i < ITEM_SLOTS; i++) {
         const Mod* mp = cats.empty() ? nullptr : VisibleModAt(catIndex, page * ITEM_SLOTS + i);
         if (mp) {
-            SetUiTextString(itemT[i], ModRowLabel(*mp));
+            std::string lbl = ModRowLabel(*mp);
+            if (searchActive) {
+                int gi = page * ITEM_SLOTS + i;
+                if (gi >= 0 && gi < (int) searchHits.size()) {
+                    int ci = searchHits[(size_t) gi].cat;
+                    if (ci >= 0 && ci < (int) cats.size())
+                        lbl = "[" + cats[(size_t) ci].name + "] " + lbl;
+                }
+            }
+            SetUiTextString(itemT[i], lbl);
             SetUiTextString(itemValT[i], ModRowValue(*mp));
         }
         Rect r = ItemRect(i);
         PositionSliderSlot(i, r.cx(), r.cy(), 1.f);
     }
-    SetUiTextString(pageT, "PAGE " + std::to_string(page + 1) + " / " + std::to_string(pages));
+    if (searchActive)
+        SetUiTextString(pageT, std::to_string(nMods) + " RESULTS  |  PAGE " + std::to_string(page + 1) +
+                                   " / " + std::to_string(pages));
+    else
+        SetUiTextString(pageT, "PAGE " + std::to_string(page + 1) + " / " + std::to_string(pages));
 
     // ---- dropdown popup overlay text
     {
@@ -1535,6 +1760,15 @@ void Menu::RefreshColors(bool force) {
             SetUiImageColor(activeBg, Color(0.07f + acc.r * 0.03f, 0.09f + acc.g * 0.03f,
                                             0.17f + acc.b * 0.04f, 0.72f * op), force);
             SetUiTextColor(activeT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.88f * op), force);
+        }
+        if (searchActive || searchTyping) {
+            SetUiImageColor(searchBg, Color(0.055f + acc.r * 0.06f, 0.24f + acc.g * 0.06f,
+                                            0.30f + acc.b * 0.06f, 0.96f * op), force);
+            SetUiTextColor(searchT, Color(0.78f, 0.98f, 1.f, op), force);
+        } else {
+            SetUiImageColor(searchBg, Color(0.06f + acc.r * 0.03f, 0.08f + acc.g * 0.03f,
+                                            0.16f + acc.b * 0.04f, 0.78f * op), force);
+            SetUiTextColor(searchT, Color(kColTextDim.r, kColTextDim.g, kColTextDim.b, 0.92f * op), force);
         }
     }
 
@@ -1951,7 +2185,6 @@ void Menu::RefreshColors(bool force) {
             }
         }
     }
-    EM::RefreshWheelColors(*this, force);
 }
 
 int Menu::HitTestUI(float px, float py) const {
@@ -1966,7 +2199,7 @@ int Menu::HitTestUI(float px, float py) const {
         }
     }
     int nCats = std::min((int) cats.size(), MAX_CATS);
-    if (!cats.empty() && catIndex >= 0 && catIndex < (int) cats.size()) {
+    if (!cats.empty() && catIndex >= 0 && catIndex < (int) cats.size() && !searchActive) {
         const auto& gnames = GroupNames(catIndex);
         int nGroups = (int) gnames.size();
         if (nGroups > 1) {
@@ -1976,6 +2209,7 @@ int Menu::HitTestUI(float px, float py) const {
     }
     for (int i = 0; i < nCats; i++)
         if (CatRect(i).contains(px, py)) return i;
+    if (SearchRect().contains(px, py)) return 206;
     if (PrevRect().contains(px, py)) return 200;
     if (NextRect().contains(px, py)) return 201;
     if (CloseRect().contains(px, py)) return 202;
@@ -1993,7 +2227,13 @@ void Menu::SetCategory(int idx) {
     int nCats = std::min((int) cats.size(), MAX_CATS);
     if (idx < 0 || idx >= nCats) return;
     if (ddOpenSlot >= 0) CloseDropdown(false);
-    if (catIndex == idx) { PlayUiSound(SFX_CLICK, 0.7f); return; }
+    bool wasSearch = searchActive;
+    if (wasSearch) ExitSearch();
+    if (catIndex == idx) {
+        if (wasSearch) { uiDirtyLayout = true; uiDirtyText = true; }
+        PlayUiSound(SFX_CLICK, 0.7f);
+        return;
+    }
     PushNavHistory();
     if (catIndex >= 0 && catIndex < MAX_CATS) catLastPage[catIndex] = page;
     catIndex = idx;
@@ -2020,6 +2260,7 @@ void Menu::SetGroup(int g) {
     const auto& gnames = GroupNames(catIndex);
     int nGroups = (int) gnames.size();
     if (nGroups <= 1 || g < 0 || g >= nGroups) return;
+    if (searchActive) ExitSearch();
     if (ddOpenSlot >= 0) CloseDropdown(false);
     if (catGroup[catIndex] == g) { PlayUiSound(SFX_CLICK, 0.7f); return; }
     PushNavHistory();
@@ -2077,10 +2318,12 @@ void Menu::PushNavHistory() {
 void Menu::NavHome() {
     if (cats.empty()) return;
     if (ddOpenSlot >= 0) CloseDropdown(false);
+    bool wasSearch = searchActive;
+    if (wasSearch) ExitSearch();
     bool atHome = catIndex == 0 && page == 0 && catGroup[0] == 0;
     if (atHome) {
         PlayUiSound(SFX_CLICK, 0.8f);
-        Notify("Already at Home (Main tab)", 1.3f);
+        Notify(wasSearch ? "Search closed" : "Already at Home (Main tab)", 1.3f);
         return;
     }
     PushNavHistory();
@@ -2106,6 +2349,14 @@ void Menu::NavHome() {
 void Menu::NavBack() {
     if (cats.empty()) return;
     if (ddOpenSlot >= 0) { CloseDropdown(false); return; }
+    if (searchActive) {
+        ExitSearch();
+        hoverSlot = -1;
+        dragSliderSlot = -1;
+        PlayUiSound(SFX_BACK, 0.9f);
+        Notify("Search closed", 1.4f);
+        return;
+    }
     if (navHistCount <= 0) {
         PlayUiSound(SFX_ERROR, 0.7f);
         Notify("Back: no previous location yet", 1.5f);
@@ -2203,6 +2454,10 @@ void Menu::HandleSlotClick(int slot) {
     if (uiHaptics) Haptic(0.22f, 0.02f);
     uiAnimActive = true;
     dragSliderSlot = -1;
+    if (slot == 206) {
+        OpenSearchKeyboard();
+        return;
+    }
     if (slot == 399) {
         CloseDropdown(true);
         return;
@@ -2472,6 +2727,7 @@ void Menu::ApplyUiStyle(int idx) {
     slice(notifBg);
     slice(brandBg);
     slice(activeBg);
+    slice(searchBg);
     slice(descBg);
     slice(sideInfoBg);
     slice(pageThumbBg);
@@ -2986,6 +3242,8 @@ void Menu::ResetAnimatedPositions() {
     PositionUiText(headerSubT, -42.f, 346.f, 380.f, 20.f);
     PositionUiImage(activeBg, 412.f, 362.f, 116.f, 30.f);
     PositionUiText(activeT, 412.f, 362.f, 108.f, 26.f);
+    PositionUiImage(searchBg, 251.f, 362.f, 186.f, 32.f);
+    PositionUiText(searchT, 251.f, 362.f, 174.f, 26.f);
     PositionUiImage(closeBg, 530.f, 362.f, 76.f, 34.f);
     PositionUiText(closeT, 530.f, 362.f, 72.f, 32.f);
     PositionUiImage(sideRule, -438.f, 338.f, 240.f, 2.f);
@@ -2994,6 +3252,7 @@ void Menu::ResetAnimatedPositions() {
     PositionUiImage(sideInfoBg, sir.cx(), sir.cy(), sir.w(), sir.h());
     PositionUiText(sideInfoT, -438.f, -328.5f, 226.f, 86.f);
     scale1(brandBg); scale1(activeBg); scale1(closeBg);
+    scale1(searchBg); scale1(searchT);
     scale1(brandT); scale1(activeT); scale1(closeT);
 
     // ---- category rail
@@ -3510,6 +3769,8 @@ void Menu::HideNormalContentForKeyboard() {
     SetGoActive(backT.go, false);
     SetGoActive(pageTrackBg.go, false);
     SetGoActive(pageThumbBg.go, false);
+    SetGoActive(searchBg.go, false);
+    SetGoActive(searchT.go, false);
     for (int g = 0; g < MAX_GROUPS; g++) {
         SetGoActive(grpBg[g].go, false);
         SetGoActive(grpAccent[g].go, false);
@@ -3581,10 +3842,11 @@ void Menu::RefreshKeyboard(float rd) {
     SetUiImageColor(kbPanel, Color(0.030f, 0.040f, 0.075f, 0.985f));
     SetUiImageColor(kbPreviewBg, Color(0.050f, 0.070f, 0.130f, 0.98f));
 
-    std::string typed = SB::TypedTtsText();
+    std::string typed = searchTyping ? searchDraft : SB::TypedTtsText();
     std::string pv;
     if (typed.empty()) {
-        pv = "Robot Voice Text: point at keys and pull Trigger to type...";
+        pv = searchTyping ? "Search mods: point at keys and pull Trigger to type..."
+                          : "Robot Voice Text: point at keys and pull Trigger to type...";
     } else {
         std::string shown = typed;
         if (shown.size() > 72) shown = "..." + shown.substr(shown.size() - 68);
@@ -3592,9 +3854,15 @@ void Menu::RefreshKeyboard(float rd) {
     }
     SetUiTextString(kbPreviewT, pv);
     char hint[256];
-    snprintf(hint, sizeof(hint),
-             "Robot Voice  |  %zu / %d chars  |  Trigger types  |  DONE saves  |  CANCEL restores",
-             typed.size(), SB::TtsMaxChars());
+    if (searchTyping) {
+        snprintf(hint, sizeof(hint),
+                 "Search Mods  |  %zu / 40 chars  |  Trigger types  |  DONE searches  |  CANCEL restores",
+                 typed.size());
+    } else {
+        snprintf(hint, sizeof(hint),
+                 "Robot Voice  |  %zu / %d chars  |  Trigger types  |  DONE saves  |  CANCEL restores",
+                 typed.size(), SB::TtsMaxChars());
+    }
     SetUiTextString(kbHintT, hint);
 
     float kH = rd > 0.f ? 1.f - std::exp(-rd * 18.f) : 1.f;
@@ -3685,31 +3953,55 @@ void Menu::HandleKeyboardPointer() {
             KbKey& k = kbKeys[(size_t) kbHover];
             if ((size_t) kbHover < kbPressT.size()) kbPressT[(size_t) kbHover] = 1.f;
             Haptic(0.32f, 0.025f);
+            auto appendTyped = [&](const std::string& s) {
+                if (!searchTyping) {
+                    SB::TtsTypingAppend(s);
+                    uiDirtyText = true;
+                    return;
+                }
+                for (unsigned char ch : s) {
+                    if (ch < 32 || ch > 126) continue;
+                    if (searchDraft.size() >= 40) break;
+                    if (ch == ' ' && (searchDraft.empty() || searchDraft.back() == ' ')) continue;
+                    searchDraft.push_back((char) ch);
+                }
+                uiDirtyText = true;
+            };
             if (k.action == 0) {
                 PlayUiSound(SFX_CLICK, 0.62f);
-                SB::TtsTypingAppend(k.out);
-                uiDirtyText = true;
+                appendTyped(k.out);
             } else if (k.action == 1) {
                 PlayUiSound(SFX_CLICK, 0.62f);
-                SB::TtsTypingAppend(" ");
-                uiDirtyText = true;
+                appendTyped(" ");
             } else if (k.action == 2) {
                 PlayUiSound(SFX_CLICK, 0.52f);
-                SB::TtsTypingBackspace();
-                uiDirtyText = true;
+                if (searchTyping) {
+                    if (!searchDraft.empty()) searchDraft.pop_back();
+                    uiDirtyText = true;
+                } else {
+                    SB::TtsTypingBackspace();
+                    uiDirtyText = true;
+                }
             } else if (k.action == 3) {
                 PlayUiSound(SFX_CYCLE, 0.6f);
-                SB::TtsTypingClear();
-                uiDirtyText = true;
+                if (searchTyping) {
+                    searchDraft.clear();
+                    uiDirtyText = true;
+                } else {
+                    SB::TtsTypingClear();
+                    uiDirtyText = true;
+                }
             } else if (k.action == 4) {
                 PlayUiSound(SFX_OFF, 0.8f);
                 kbHover = -1;
-                SB::CloseTtsKeyboard(false);
+                if (searchTyping) CloseSearchKeyboard(false);
+                else SB::CloseTtsKeyboard(false);
                 uiDirtyText = true;
             } else if (k.action == 5) {
                 PlayUiSound(SFX_ON, 0.85f);
                 kbHover = -1;
-                SB::CloseTtsKeyboard(true);
+                if (searchTyping) CloseSearchKeyboard(true);
+                else SB::CloseTtsKeyboard(true);
                 uiDirtyText = true;
             }
         }
@@ -3724,7 +4016,7 @@ void Menu::HandleMenuPointer() {
         dragSliderSlot = -1;
         return;
     }
-    if (SB::TtsKeyboardOpen() && !kbKeys.empty()) {
+    if ((SB::TtsKeyboardOpen() || searchTyping) && !kbKeys.empty()) {
         HandleKeyboardPointer();
         return;
     }

@@ -1963,7 +1963,121 @@ void LSetFlood(bool on) {
     LUpdateToggleMod();
 }
 
+std::string LTargetLabel() {
+    if (g_lag.targetMode == LT_ALL) return "All players";
+    if (g_lag.targetMode == LT_NEAREST) return "Nearest player";
+    if (g_lag.targetMode == LT_AIMED) return "Aimed player";
+    if (g_lag.selected >= 0 && g_lag.selected < (int) g_lag.targets.size())
+        return g_lag.targets[g_lag.selected].name;
+    return "Selected player";
+}
+
 } // namespace
+
+// ---------------------------------------------------------------------------
+// v4.5: remote-only Trolling actions (target another player in the lobby)
+// ---------------------------------------------------------------------------
+void Menu::TrollTargetCycle(int dir) {
+    LDetectBackend();
+    LRefreshTargetList(true);
+    int n = (int) g_lag.targets.size();
+    if (n <= 0) {
+        Notify("No other players found (join a private lobby first)", 2.4f);
+        return;
+    }
+    if (g_lag.targetMode != LT_SELECTED || g_lag.selected < 0 || g_lag.selected >= n)
+        g_lag.selected = dir >= 0 ? 0 : n - 1;
+    else
+        g_lag.selected = (g_lag.selected + (dir >= 0 ? 1 : n - 1)) % n;
+    g_lag.targetMode = LT_SELECTED;
+    if (auto* m = FindMod("lag_target_mode")) m->cycleIndex = LT_SELECTED;
+    Notify("Troll target: " + g_lag.targets[g_lag.selected].name, 2.2f);
+    Log("troll target: %s (%d/%d)", g_lag.targets[g_lag.selected].name.c_str(), g_lag.selected + 1, n);
+}
+
+void Menu::TrollTargetBurst(int kind) {
+    LDetectBackend();
+    LRefreshTargetList(true);
+    if (g_lag.targets.empty()) {
+        Notify("No other players found (private lobby only)", 2.4f);
+        return;
+    }
+    int savedMethod = g_lag.method;
+    int method = savedMethod;
+    switch (kind) {
+        case 0: method = LM_GAME_EFFECT; break;
+        case 1: method = LM_GAME_RPC; break;
+        case 2: method = LM_GAME_PREFAB; break;
+        case 3: method = LM_PHOTON_EVENTS; break;
+        default: method = LM_AUTO; break;
+    }
+    g_lag.method = method;
+    if ((method == LM_GAME_PREFAB || method == LM_AUTO) && g_lag.prefabCount < 0)
+        g_lag.prefabCount = NetSpawnLagCandidates();
+    int count = method == LM_GAME_PREFAB ? 12 : 60;
+    int sent = 0;
+    bool ok = LSendBatch(count, sent);
+    g_lag.method = savedMethod;
+    const char* what = kind == 0 ? "effect spam" : kind == 1 ? "RPC storm" :
+                       kind == 2 ? "prefab storm" : kind == 3 ? "event burst" : "lag burst";
+    std::string target = LTargetLabel();
+    std::string msg = std::string("Troll ") + what + " -> " + target;
+    if (ok && sent > 0) msg += " (" + std::to_string(sent) + " sent)";
+    else if (!g_lag.lastError.empty()) msg += " failed: " + g_lag.lastError;
+    else msg += " failed";
+    Notify(msg, 3.2f);
+    Log("troll burst: kind=%d target=%s sent=%d ok=%d err=%s", kind, target.c_str(), sent,
+        ok ? 1 : 0, g_lag.lastError.c_str());
+}
+
+void Menu::TrollTargetKick() {
+    LDetectBackend();
+    LRefreshTargetList(true);
+    if (g_lag.targets.empty()) {
+        Notify("No other players found", 2.2f);
+        return;
+    }
+    if (g_lag.targetMode == LT_ALL) {
+        Notify("Pick Nearest, Aimed or Selected target mode first", 3.f);
+        return;
+    }
+    std::vector<int> actors;
+    std::vector<void*> players;
+    LResolveTargets(actors, players);
+    std::vector<void*> live;
+    for (void* pl : players) if (pl) live.push_back(pl);
+    if (live.empty()) {
+        Notify("Target player not resolved", 2.2f);
+        return;
+    }
+    void* pn = LPhotonClass();
+    if (!pn) {
+        Notify("Kick needs Photon PUN", 2.2f);
+        return;
+    }
+    MethodRef mLocal = FindMethod(pn, "get_LocalPlayer", {}, false);
+    MethodRef mSet = FindMethod(pn, "SetMasterClient", {TS::Wildcard()}, false);
+    MethodRef mClose = FindMethod(pn, "CloseConnection", {TS::Wildcard()}, false);
+    if (!mClose.valid()) {
+        Notify("Photon CloseConnection unavailable", 2.2f);
+        return;
+    }
+    bool lok = false;
+    void* lp = LInvokeGet(mLocal, nullptr, nullptr, &lok);
+    if (lp && mSet.valid()) {
+        void* pa[1] = {lp};
+        LInvokeOk(mSet, nullptr, pa);
+    }
+    int n = 0;
+    for (void* pl : live) {
+        void* pa[1] = {pl};
+        if (LInvokeOk(mClose, nullptr, pa)) n++;
+    }
+    std::string target = LTargetLabel();
+    if (n > 0) Notify("Kick requested for " + target + " (private lobby)", 2.6f);
+    else Notify("Kick rejected by Photon", 2.2f);
+    Log("troll kick: target=%s players=%zu sent=%d", target.c_str(), live.size(), n);
+}
 
 // ---------------------------------------------------------------------------
 // mods
@@ -1993,7 +2107,7 @@ void Menu::BuildLagMods() {
     g_rpcHeavyNext = 0.f;
     g_rpcLastLogged = -1;
 
-    if (auto* m = AddMod(12, "lag_target_mode", "Lag Target", ModType::Cycle, nullptr, nullptr,
+    if (auto* m = AddMod(11, "lag_target_mode", "Lag Target", ModType::Cycle, nullptr, nullptr,
                          [this](int idx) {
                              g_lag.targetMode = idx < 0 ? 0 : (idx > 3 ? 3 : idx);
                              g_lag.nextTargetRefresh = 0.f;
@@ -2013,7 +2127,7 @@ void Menu::BuildLagMods() {
             return std::string();
         };
     }
-    AddMod(12, "lag_next_target", "Target: Next Player", ModType::Action, nullptr, [this]() {
+    AddMod(11, "lag_next_target", "Target: Next Player", ModType::Action, nullptr, [this]() {
         LRefreshTargetList(true);
         if (g_lag.targets.empty()) { Notify("No players found", 2.f); return; }
         g_lag.selected = (g_lag.selected + 1) % (int) g_lag.targets.size();
@@ -2022,7 +2136,7 @@ void Menu::BuildLagMods() {
         Notify("Lag target: " + g_lag.targets[g_lag.selected].name, 2.f);
     }, nullptr, {}, false, nullptr,
         "Cycles the selected player forward and switches the target mode to Selected Player.");
-    AddMod(12, "lag_prev_target", "Target: Previous Player", ModType::Action, nullptr, [this]() {
+    AddMod(11, "lag_prev_target", "Target: Previous Player", ModType::Action, nullptr, [this]() {
         LRefreshTargetList(true);
         if (g_lag.targets.empty()) { Notify("No players found", 2.f); return; }
         g_lag.selected = (g_lag.selected + (int) g_lag.targets.size() - 1) % (int) g_lag.targets.size();
@@ -2031,7 +2145,7 @@ void Menu::BuildLagMods() {
         Notify("Lag target: " + g_lag.targets[g_lag.selected].name, 2.f);
     }, nullptr, {}, false, nullptr,
         "Cycles the selected player backward and switches the target mode to Selected Player.");
-    AddMod(12, "lag_status", "Lag Status / Players", ModType::Action, nullptr, [this]() {
+    AddMod(11, "lag_status", "Lag Status / Players", ModType::Action, nullptr, [this]() {
         LRefreshTargetList(true);
         LRefreshRpcEntries(false);
         std::string s = LStatusLine();
@@ -2049,7 +2163,7 @@ void Menu::BuildLagMods() {
         "Shows the detected backend, current target and method, discovered game RPC counts "
         "(total / effect-capable / [PunRPC]-confirmed), prefab-storm candidates, total game-load "
         "events sent, and the names of up to five other players in the lobby.");
-    AddMod(12, "lag_method", "Lag Method", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+    AddMod(11, "lag_method", "Lag Method", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         g_lag.method = (idx < 0 || idx >= kMethodCount) ? 0 : idx;
         if (g_lag.method == LM_GAME_PREFAB || g_lag.method == LM_AUTO) {
             g_lag.prefabCount = NetSpawnLagCandidates();
@@ -2065,22 +2179,22 @@ void Menu::BuildLagMods() {
         "target position and recycles them so the target's game must instantiate/render/physics them "
         "non-stop (lobby-wide). The remaining methods are network-only floods kept as fallbacks. "
         "Private/offline lobbies only.");
-    AddMod(12, "lag_payload", "Lag Payload Size", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+    AddMod(11, "lag_payload", "Lag Payload Size", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         g_lag.payloadIdx = idx < 0 ? 0 : (idx > 4 ? 4 : idx);
     }, {"96 B", "192 B (default)", "320 B", "480 B", "768 B"}, false, nullptr,
         "Padding size for Photon event Hashtables, raw RPC strings, and Game Effect Spam string "
         "arguments. Larger payloads force more serialization/deserialization and allocation on the "
         "target's client, but Photon rejects events above its configured event-size limit; lower "
         "the size if no events are sent.");
-    AddSlider(12, "lag_intensity", "Lag Intensity", 1.f, 40.f, 1.f, 10.f,
+    AddSlider(11, "lag_intensity", "Lag Intensity", 1.f, 40.f, 1.f, 10.f,
               [this](float v) { g_lag.intensity = v; }, "x", 0,
               "Calls/events per flood burst (10 = light stream, 40 = heavy). Game Prefab Storm spawns "
               "1-12 objects per burst and caps active storm objects at 20 + intensity x 1.5.");
-    AddSlider(12, "lag_interval", "Lag Interval", 0.02f, 0.75f, 0.01f, 0.08f,
+    AddSlider(11, "lag_interval", "Lag Interval", 0.02f, 0.75f, 0.01f, 0.08f,
               [this](float v) { g_lag.interval = v; }, "s", 2,
               "Seconds between flood bursts while Lag Flood is ON. 0.02 s is the most aggressive "
               "setting; 0.75 s is a slow trickle.");
-    AddMod(12, "lag_flood", "Lag Flood", ModType::Toggle, [this](bool on) {
+    AddMod(11, "lag_flood", "Lag Flood", ModType::Toggle, [this](bool on) {
         LSetFlood(on);
         if (on) {
             LRefreshTargetList(true);
@@ -2096,7 +2210,7 @@ void Menu::BuildLagMods() {
         "Prefab Storm floods the room with real networked objects at the target position. DANGER: "
         "private/offline lobbies only; this can freeze, rubber-band or disconnect other players "
         "(and Prefab Storm also loads your own client).");
-    AddMod(12, "lag_burst", "Lag Burst (one shot)", ModType::Action, nullptr, [this]() {
+    AddMod(11, "lag_burst", "Lag Burst (one shot)", ModType::Action, nullptr, [this]() {
         LDetectBackend();
         LRefreshTargetList(true);
         LRefreshRpcEntries(false);
@@ -2115,7 +2229,7 @@ void Menu::BuildLagMods() {
         "Sends one immediate burst with the selected target/method. Game RPC/Effect bursts send "
         "intensity x 25 RPC calls (capped at 300); Prefab Storm spawns up to 12 networked objects; "
         "network methods send intensity x 25 events (capped at 600).");
-    AddMod(12, "lag_game_scan", "Scan Game RPCs (Game Lag)", ModType::Action, nullptr, [this]() {
+    AddMod(11, "lag_game_scan", "Scan Game RPCs (Game Lag)", ModType::Action, nullptr, [this]() {
         LDetectBackend();
         LRefreshRpcEntries(true);
         int prefabs = NetSpawnLagCandidates();
@@ -2137,7 +2251,7 @@ void Menu::BuildLagMods() {
         "Rescans all PhotonViews and their components for real [PunRPC] methods (with a fallback "
         "name scan when attribute metadata is unavailable) and refreshes the safe networked-prefab "
         "list used by Game Prefab Storm. Reports confirmed/effect counts and example method names.");
-    AddMod(12, "lag_prefab_cleanup", "Cleanup Game Prefab Storm", ModType::Action, nullptr, [this]() {
+    AddMod(11, "lag_prefab_cleanup", "Cleanup Game Prefab Storm", ModType::Action, nullptr, [this]() {
         int n = NetSpawnLagCleanup();
         char b[96];
         snprintf(b, sizeof(b), "Game prefab storm: %d object(s) removed", n);
@@ -2146,7 +2260,7 @@ void Menu::BuildLagMods() {
     }, nullptr, {}, false, nullptr,
         "Destroys every networked prefab spawned by Game Prefab Storm (PhotonNetwork.Destroy) "
         "without touching objects spawned by the normal Net Spawner tab.");
-    AddMod(12, "lag_stop", "Stop Lag / Reset Counters", ModType::Action, nullptr, [this]() {
+    AddMod(11, "lag_stop", "Stop Lag / Reset Counters", ModType::Action, nullptr, [this]() {
         LSetFlood(false);
         int cleaned = NetSpawnLagCleanup();
         g_lag.sentLast = 0;

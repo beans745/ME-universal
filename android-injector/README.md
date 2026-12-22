@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v4.4.0** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v4.5.0** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -41,7 +41,7 @@ download is needed.
      request (this is common with the **ReBalance SU Hider** module on Quest).
      Temporarily disable that module or add ME Injector to the manager's
      allowlist, then press **START** again.
-3. The app extracts the bundled v4.4.0 payload to `/data/local/tmp/me` (first
+3. The app extracts the bundled v4.5.0 payload to `/data/local/tmp/me` (first
    run or when the bundle changes, ~40 MB) and opens the interactive injector
    menu in the output panel.
 4. Open your Unity game first, then inject:
@@ -73,7 +73,7 @@ Verified on Quest 3S (Android 14, SukiSU / KernelSU):
 - Root launch tries `su`, `/system/bin/su`, `/system/xbin/su`, `/sbin/su`,
   `/debug_ramdisk/su`, and the KernelSU / Magisk paths. Root help explains
   exactly how to grant access if `su` is hidden by a module.
-- v4.4.0 stealth engine verified on a dummy root process: maps show
+- Stealth engine verified on a dummy root process: maps show
   `/memfd:libart-jit-64.so (deleted)`, threads are `UnityWorker`, `audio`,
   `Work-0`, `codec`, `JobWorker`, helper process is `media.codec`, and all
   agent mappings/threads disappear after the injector is stopped.

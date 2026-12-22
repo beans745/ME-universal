@@ -2812,7 +2812,7 @@ std::string BuildMenuSnapshotJson() {
         const auto& gnames = m->GroupNames(ci);
         int curGroup = (ci >= 0 && ci < Menu::MAX_CATS) ? m->catGroup[ci] : 0;
         if (curGroup < 0 || curGroup >= (int) gnames.size()) curGroup = 0;
-        int visible = m->VisibleModCount(ci);
+        int visible = (int) m->VisibleMods(ci).size();
         int pages = std::max(1, (visible + Menu::ITEM_SLOTS - 1) / Menu::ITEM_SLOTS);
         js += "{\"index\":" + std::to_string(ci) + ",\"name\":\"" + JsonEscape(cat.name) + "\"";
         js += ",\"groupCurrent\":" + std::to_string(curGroup);

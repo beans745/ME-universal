@@ -51,9 +51,10 @@ Quick start (Windows)
   3. In the game, press A on the right controller to open the menu.
      - Every menu section now has sub-tabs along the top of the mod list to
        group its mods (for example "Net Prefabs" under Server); L-Stick
-       switches tabs, R-Stick scrolls pages. The Trolling tab (#13) is
-       after the game tab, and HOME / BACK buttons sit bottom-left above
-       the status card (see the version sections below).
+       switches tabs, R-Stick scrolls pages. The SEARCH button sits in the top
+       bar and opens the on-panel keyboard. The Trolling tab (#12) is after
+       the game tab and contains remote-player pranks; HOME / BACK buttons sit
+       bottom-left above the status card (see the version sections below).
      - The Net Prefab scanner and spawner now live in Server > Net Prefabs.
        Spawning is for PRIVATE LOBBIES ONLY (account-ban risk).
   4. Stealth injection leaves no server or forward to stop. If an older
@@ -114,6 +115,92 @@ Quick start (Linux)
 
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
+
+ME universal v4.5.0 "Higher-res ASCII galaxy + search + fast GT cosmetics + remote Trolling"
+-----------------------------------------------------------------------------------------
+  - Higher-quality animated ASCII galaxy background (Galaxy style):
+      * Rebuilt the background art from a 48x24 / 288x192 grid using a 5x7
+        glyph atlas into an 80x40 grid rasterised at 720x480 (4.3x the
+        characters, 6.25x the pixels) with a 12-level 7x10 Consolas-style
+        ramp " .:-=+*xX#%@", centred in 9x12 cells with subtle bottom
+        scanlines and colour-temperature stars.
+      * Richer scene: rotating two-arm log spiral with dust lanes and
+        star-forming knots, multi-octave drifting nebula, faint diagonal
+        Milky Way band, vignette, arm/core cyan-magenta-gold palette and a
+        tapered shooting-star trail every ~14s. Upload rate stays ~9.5 Hz.
+      * Live-verified in Gorilla Tag (Quest 3S): "ascii bg: 720x480 texture,
+        80x40 chars, 7x10 font, 12 levels" and "first frame drawn (80x40
+        chars, 12-level galaxy, 720x480 texture)" with the menu rendering
+        normally and no startup errors.
+  - Menu search:
+      * New SEARCH button in the top bar opens the on-panel keyboard;
+        DONE commits, CANCEL backs out, CLEAR/empty exits. Search matches
+        case-insensitive multi-word queries across category, mod label, id,
+        description, group and cycle-option values in every category.
+      * Results replace the current list with paging and result counts;
+        Home, Back or any category tab exits search. The sub-tab strip hides
+        while search results are shown. Search query/hits are logged.
+  - Gorilla Tag cosmetics speed + correctness:
+      * Give-all now drives the raw IL2CPP catalog and inventory lists
+        directly: _allCosmetics scan, unlockedCosmetics HashSet + concat
+        allow-list string, per-slot List<CosmeticItem> appends and wardrobe
+        refresh. List appends batch-write structs into the backing array and
+        update _size/_version once (fallback to List.Add on growth); HashSet
+        Add/Remove MethodRefs are cached per class.
+      * Measured in Gorilla Tag with 2245 catalog items: ~420 ms total
+        (catalog 23 ms, owned 151 ms, concat 90 ms, lists 137 ms, refresh
+        17 ms; was ~11.6 s). Repeat give-all reports owned +0 / lists +0,
+        Restore Saved Cosmetics restores lists/concat/owned, and re-giving
+        works. Fixed Unity IL2CPP 152-byte CosmeticItem struct offsets and
+        full concatStringCosmeticsAllowed read/write.
+  - Gorilla Tag pointer aim direction:
+      * GT's rightHandTransform is the OpenXR grip pose; live calibration
+        showed camera-forward in hand-local space is about (0.04, -0.91,
+        0.41). Pointer now aims along -Up + 0.44*Forward (and the fallback
+        rotates (0,-1,0.44) by camera*inverse-hand rotation) instead of out
+        the palm/back/side.
+  - Hand platforms latch while held:
+      * Pulling either grip anchors that hand's platform position, rotation
+        and size once; while the grip stays held the platform stays fixed in
+        place even if the hand moves. Releasing deactivates and clears the
+        latch; the next grip-down re-anchors fresh.
+  - Injection success verification:
+      * PC injector, on-device me.sh and stage-2 loader now require
+        IIUniversalIsInitialized(), a mapped libIIUniversalMenu.so and a
+        recent UniversalMenu "initialized:" log line for the target PID
+        before reporting success. A mapped-but-uninitialized library is
+        reported as failure and requires a game restart; fixes false
+        "loaded" reports such as the Oculus injector case.
+  - Removed emotes:
+      * Deleted Emotes.cpp/.hpp from the build, removed BuildEmoteMods and
+        all EM:: hooks, and dropped the Emotes category/mods and wheel.
+        Categories are now 12 tabs: Settings=8, Server=9, game/Universal=10,
+        Trolling=11. No emote or hold-Y wheel behavior remains.
+  - Trolling reworked to target other players only:
+      * Trolling tab now holds remote-player and lobby pranks; local
+        self-pranks/chaos/spawn/grease/admin/room-props entries were removed.
+      * Kept target selection controls (Target mode / Prev / Next / Status)
+        and added remote actions: Effect Spam, RPC Storm, Prefab Storm at
+        Target, Event Burst, Lag Burst, Kick Player plus lobby pranks (Fake
+        Presence/Countdown/Broadcast, Event Ping Burst x5, Auto Broadcast,
+        Kick Everyone, Lag Everyone). Lag mods build before Trolling so the
+        target card is available.
+  - Bundle/versions updated to v4.5.0:
+      * ME-Injector.apk v4.5.0 (versionCode 450), payload bundle
+        720615c3b0885c67a1e0f9452273629b (40036581 bytes),
+        libIIUniversalMenu.so md5 748fcde76cb8a8035cb23882ffb7c9d5
+        (14137080 bytes), ME-Injector.apk md5
+        21817c72061d46aa4cb294552aaa19a3 (40075617 bytes).
+      * Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+  - Live verification: fresh Gorilla Tag PID injected once with the cleaned
+    v4.5.0 library (12 categories, 681 mods, no emote mods), ASCII background
+    720x480/80x40/12-level confirmed, cosmetics give-all/repeat/restore
+    verified. In-headset VR checks for pointer direction, hand-platform
+    latch, search keyboard interaction and remote Trolling actions in a
+    private lobby are still recommended; use private/offline lobbies only.
+  - Preserved: UI/styles/web GUI, two-stage stealth injection, TDiB block,
+    hidden sensorhub/45129 untouched, dev.vrfrida untouched.
 
 ME universal v4.4.0 "Stealth Frida: hidden agent mapping, threads and process"
 -------------------------------------------------------------------------------
@@ -586,7 +673,7 @@ What is in this folder
                            installed on the headset and NOT needed for
                            injection. For the standalone on-device root
                            injector use android-injector\ME-Injector.apk
-                           (v4.4.0, bundles the same payload as me-device.zip).
+                           (v4.5.0, bundles the same payload as me-device.zip).
   android-injector\        Standalone root-wrapper APK project + signed
                            ME-Injector.apk (root/su required, no PC needed).
   ondevice\                On-device arm64 stealth bundle (me-device.zip,

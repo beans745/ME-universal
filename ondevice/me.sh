@@ -1,16 +1,16 @@
 #!/system/bin/sh
-# ME Universal Menu v4.4.0 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v4.5.0 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="4.4.0"
+VERSION="4.5.0"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="78d918f9647d0ff2b502e425d20cc3d4"
+LIB_MD5="748fcde76cb8a8035cb23882ffb7c9d5"
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14438048
+LIB_SIZE=14137080
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"
@@ -77,6 +77,31 @@ is_known_pkg() {
     com.TH3GangGames.FearingGorillaVR|com.AnotherAxiom.GorillaTag|woosterGames.animalCompany|com.UniversalProductions.Gameoftheyear|com.pangames.kord) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# The menu logs "initialized: game=..." from Menu::Start before JNI_OnLoad
+# returns.  A mapped library without that marker is a failed injection, not a
+# loaded menu; require a game restart instead of re-injecting.
+menu_init_line() {
+  _mpid="$1"; _msince="${2:-0}"
+  logcat -d -v epoch -s UniversalMenu:V 2>/dev/null | \
+    awk -v p="$_mpid" -v s="$_msince" \
+      '$2 == p && $6 == "initialized:" && ($1 + 0) >= (s + 0) { print; exit }'
+}
+
+menu_initialized() {
+  [ -n "$(menu_init_line "$1" "${2:-0}")" ]
+}
+
+menu_state() {
+  _pid="$1"
+  if ! grep -q "libIIUniversalMenu.so" "/proc/$_pid/maps" 2>/dev/null; then
+    echo "not-loaded"
+  elif menu_initialized "$_pid"; then
+    echo "loaded"
+  else
+    echo "mapped-uninitialized"
+  fi
 }
 
 is_system_pkg() {
@@ -383,9 +408,15 @@ inject_proc() {
     return 1
   fi
   if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
-    say "ME Universal Menu is already loaded in $(label_for_pkg "$pkg") (pid $pid)."
-    say "Close and reopen the game if you want to reload it."
-    return 0
+    if menu_initialized "$pid"; then
+      say "ME Universal Menu is already loaded in $(label_for_pkg "$pkg") (pid $pid)."
+      say "Close and reopen the game if you want to reload it."
+      return 0
+    fi
+    warn "libIIUniversalMenu.so is mapped in $(label_for_pkg "$pkg") (pid $pid),"
+    warn "but the menu never logged 'initialized:'. This injection failed."
+    warn "Close and reopen the game, then inject again."
+    return 1
   fi
 
   ensure_payload || return 1
@@ -477,6 +508,7 @@ inject_proc() {
   fi
 
   # Stage 2: fresh attach calls JNI_OnLoad with the existing JavaVM, then detach.
+  OL_START="$(date +%s 2>/dev/null || echo 0)"
   : > "$OL_LOG" 2>/dev/null || true
   ( cd "$STEALTH_DIR" && exec ./media.codec -p "$pid" -s "./$OL_NAME" ) > "$OL_LOG" 2>&1 &
   FPID=$!
@@ -498,6 +530,31 @@ inject_proc() {
   if [ "$S2_OK" != "1" ]; then
     warn "JNI_OnLoad stage failed."
     cat "$LOG" 2>/dev/null >&2
+    return 1
+  fi
+  if grep -q "ME_INIT" "$OL_LOG" 2>/dev/null && ! grep -q "ME_INIT 1" "$OL_LOG" 2>/dev/null; then
+    warn "JNI_OnLoad returned success, but IIUniversalIsInitialized() did not report ready."
+    warn "The library is mapped but the menu did not start. Close and reopen the game."
+    return 1
+  fi
+  # JNI_OnLoad returns JNI_ERR on init failure, but only claim success once the
+  # menu itself has logged its startup marker for this PID.
+  READY=0
+  j=0
+  while [ "$j" -lt 40 ]; do
+    if menu_initialized "$pid" "$((OL_START - 2))"; then READY=1; break; fi
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    nap
+    j=$((j + 1))
+  done
+  if [ "$READY" != "1" ]; then
+    if kill -0 "$pid" 2>/dev/null; then
+      warn "JNI_OnLoad returned success, but no UniversalMenu 'initialized:' marker"
+      warn "was logged for pid $pid. The library is mapped but the menu did not start."
+      warn "Close and reopen the game before trying again."
+    else
+      warn "Game process exited after JNI_OnLoad. Check logs: sh $SELF logs"
+    fi
     return 1
   fi
   # Match the desktop injector's post-JNI_OnLoad stability check.
@@ -627,7 +684,13 @@ show_status() {
     printf '%s' "$UP_LIST" | while IFS='|' read -r pid pkg uid user; do
       [ -n "${pkg:-}" ] || continue
       loaded="not loaded"
-      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then loaded="MENU LOADED"; fi
+      if grep -q "libIIUniversalMenu.so" "/proc/$pid/maps" 2>/dev/null; then
+        if menu_initialized "$pid"; then
+          loaded="MENU LOADED"
+        else
+          loaded="MAPPED (NOT INIT)"
+        fi
+      fi
       if [ "$pkg" = "com.jittles.thedayitbegan" ]; then loaded="blocked"; fi
       printf '    %-24s %-42s pid %-7s user %s  [%s]\n' "$(label_for_pkg "$pkg")" "$pkg" "$pid" "$user" "$loaded"
     done

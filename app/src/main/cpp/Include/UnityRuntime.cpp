@@ -59,7 +59,12 @@ static void RefreshMemRangesLocked() {
 
 static bool RangeCoversLocked(uintptr_t a, size_t size, int need) {
     // need: 0 = readable, 1 = executable, 2 = writable
+    // arm64 TBI pointer tagging (Unity 6 IL2CPP uses 0xb4...... class/object tags)
+    // is ignored by the hardware but must be stripped before comparing with
+    // /proc/self/maps ranges.
+    a &= 0x00FFFFFFFFFFFFFFULL;
     if (!a) return false;
+    if (size > (uintptr_t) -1 - a) return false;
     for (const auto& r : g_memRanges) {
         if (a < r.start || a >= r.end) continue;
         if (need == 0 && !r.r) return false;
@@ -93,6 +98,50 @@ static bool MemStringEquals(const void* addr, const char* expect) {
     RefreshMemRangesLocked();
     if (!RangeCoversLocked((uintptr_t) addr, n + 1, 0)) return false;
     return memcmp(addr, expect, n + 1) == 0;
+}
+
+static bool MemCStringEquals(const char* a, const char* b) {
+    if (!a || !b) return false;
+    std::lock_guard<std::mutex> lk(g_memMutex);
+    RefreshMemRangesLocked();
+    for (int i = 0; i < 512; i++) {
+        if (!RangeCoversLocked((uintptr_t) a + i, 1, 0) ||
+            !RangeCoversLocked((uintptr_t) b + i, 1, 0))
+            return false;
+        unsigned char ca = (unsigned char) a[i];
+        unsigned char cb = (unsigned char) b[i];
+        if (ca != cb) return false;
+        if (ca == 0) return true;
+    }
+    return false;
+}
+
+static std::string MemStringCopy(const char* s, size_t maxLen = 200) {
+    std::string out;
+    if (!s) return out;
+    std::lock_guard<std::mutex> lk(g_memMutex);
+    RefreshMemRangesLocked();
+    for (size_t i = 0; i < maxLen; i++) {
+        if (!RangeCoversLocked((uintptr_t) s + i, 1, 0)) break;
+        char c = s[i];
+        if (c == 0) break;
+        out.push_back(c);
+    }
+    return out;
+}
+
+// Il2CppClass always starts with image, gc_desc, name, namespaze pointers.
+// Validate that much before handing a class pointer back to libil2cpp.
+static bool LooksLikeClass(const void* cls) {
+    if (!cls || !IsReadableAddress(cls, 0x28)) return false;
+    const void* image = nullptr;
+    const void* name = nullptr;
+    ptrdiff_t nameOff = 16;
+    memcpy(&image, cls, sizeof(image));
+    memcpy(&name, reinterpret_cast<const char*>(cls) + nameOff, sizeof(name));
+    if (!image || !IsReadableAddress(image, 8)) return false;
+    if (!name || !IsReadableAddress(name, 1)) return false;
+    return true;
 }
 
 static bool ReadPtrAt(const void* base, size_t off, void*& out) {
@@ -139,6 +188,7 @@ bool InitApi(SymbolLookup lookup, void* userData) {
     UR_REQ(class_get_methods);
     UR_OPT(class_get_fields);
     UR_OPT(class_get_flags);
+    UR_OPT(class_value_size);
     UR_OPT(class_is_assignable_from);
     UR_REQ(method_get_name);
     UR_REQ(method_get_param_count);
@@ -290,9 +340,9 @@ void ClearClassCache() { g_classCache.clear(); }
 // ---------------------------------------------------------------------------
 // Reflection
 // ---------------------------------------------------------------------------
-TypeInfo ParseType(const void* type) {
+static TypeInfo ParseTypeImpl(const void* type, int depth) {
     TypeInfo out;
-    if (!type || !IsReadableAddress(type, 12)) return out;
+    if (depth > 8 || !type || !IsReadableAddress(type, 12)) return out;
     uint32_t bits = 0;
     memcpy(&bits, reinterpret_cast<const char*>(type) + 8, sizeof(bits));
     int kind = (int) ((bits >> 16) & 0xFF);
@@ -308,31 +358,46 @@ TypeInfo ParseType(const void* type) {
         const void* inner = nullptr;
         memcpy(&inner, type, sizeof(inner));
         if (inner && IsReadableAddress(inner, 12)) {
-            auto parsed = ParseType(inner);
-            parsed.byref = true;
-            out = parsed;
-            return out;
+            auto parsed = ParseTypeImpl(inner, depth + 1);
+            if (parsed.kind) {
+                parsed.byref = true;
+                return parsed;
+            }
         }
     }
     if (kind == 0x0f) { // PTR: data points at element type
         const void* inner = nullptr;
         memcpy(&inner, type, sizeof(inner));
         if (inner && IsReadableAddress(inner, 12)) {
-            auto parsed = ParseType(inner);
-            parsed.byref = true; // pointers behave like byref for matching purposes
-            out = parsed;
-            return out;
+            auto parsed = ParseTypeImpl(inner, depth + 1);
+            if (parsed.kind) {
+                parsed.byref = true; // pointers behave like byref for matching purposes
+                return parsed;
+            }
         }
     }
     out.kind = kind;
     out.byref = byref;
-    if (kind == 0x11 || kind == 0x12 || kind == 0x15) {
-        if (api.class_from_il2cpp_type && (kind == 0x11 || kind == 0x12))
-            out.klass = api.class_from_il2cpp_type(type);
-        if (!out.klass && api.type_get_class_or_element_class)
-            out.klass = api.type_get_class_or_element_class(type);
+    if (kind == 0x11 || kind == 0x12) {
+        if (api.class_from_il2cpp_type) {
+            void* cls = api.class_from_il2cpp_type(type);
+            if (LooksLikeClass(cls)) out.klass = cls;
+        }
+        if (!out.klass && api.type_get_class_or_element_class) {
+            void* cls = api.type_get_class_or_element_class(type);
+            if (LooksLikeClass(cls)) out.klass = cls;
+        }
     }
+    // IL2CPP_TYPE_GENERICINST (0x15) is intentionally not resolved here:
+    // some IL2CPP builds (e.g. Fearing Gorilla) crash inside
+    // il2cpp_type_get_class_or_element_class for un-inflated generic
+    // signatures such as GetComponentsInChildren<T>(). Generic-instance
+    // parameters can still match wildcard specs without a concrete klass.
     return out;
+}
+
+TypeInfo ParseType(const void* type) {
+    return ParseTypeImpl(type, 0);
 }
 
 static bool MatchesType(const void* type, const TS& spec) {
@@ -349,12 +414,14 @@ static bool MatchesType(const void* type, const TS& spec) {
         case TK::Cls: {
             if (!spec.klass) return ti.kind == 0x11 || ti.kind == 0x12;
             if (ti.klass && ti.klass == spec.klass) return true;
-            if (ti.klass && api.class_get_name) {
+            if (ti.klass && api.class_get_name && LooksLikeClass(ti.klass) && LooksLikeClass(spec.klass)) {
                 const char* a = api.class_get_name(ti.klass);
                 const char* b = api.class_get_name(spec.klass);
-                const char* an = api.class_get_namespace ? api.class_get_namespace(ti.klass) : "";
-                const char* bn = api.class_get_namespace ? api.class_get_namespace(spec.klass) : "";
-                if (a && b && strcmp(a, b) == 0 && strcmp(an ? an : "", bn ? bn : "") == 0) return true;
+                if (!MemCStringEquals(a, b)) return false;
+                const char* an = api.class_get_namespace ? api.class_get_namespace(ti.klass) : nullptr;
+                const char* bn = api.class_get_namespace ? api.class_get_namespace(spec.klass) : nullptr;
+                if (!an && !bn) return true;
+                return MemCStringEquals(an, bn);
             }
             return false;
         }
@@ -363,11 +430,12 @@ static bool MatchesType(const void* type, const TS& spec) {
 }
 
 static std::string ClassQualifiedName(const void* cls) {
-    if (!cls) return "?";
-    const char* ns = api.class_get_namespace ? api.class_get_namespace(cls) : "";
-    const char* name = api.class_get_name ? api.class_get_name(cls) : "?";
-    if (ns && *ns) return std::string(ns) + "." + (name ? name : "?");
-    return name ? name : "?";
+    if (!LooksLikeClass(cls)) return "?";
+    std::string ns = api.class_get_namespace ? MemStringCopy(api.class_get_namespace(cls)) : "";
+    std::string name = api.class_get_name ? MemStringCopy(api.class_get_name(cls)) : "?";
+    if (name.empty()) name = "?";
+    if (!ns.empty()) return ns + "." + name;
+    return name;
 }
 
 static std::string QualifiedMethodName(const void* cls, const char* name) {
@@ -376,18 +444,17 @@ static std::string QualifiedMethodName(const void* cls, const char* name) {
 
 static std::string ParamSummary(const void* m) {
     std::string s = "(";
-    if (api.method_get_param_count) {
+    if (m && IsReadableAddress(m, 0x20) && api.method_get_param_count && api.method_get_param) {
         uint32_t pc = api.method_get_param_count(m);
+        if (pc > 64) pc = 64;
         for (uint32_t i = 0; i < pc; i++) {
             if (i) s += ", ";
             const void* pt = api.method_get_param(m, i);
             TypeInfo ti = ParseType(pt);
-            if (ti.klass) {
-                if (api.class_get_namespace) {
-                    const char* ns = api.class_get_namespace(ti.klass);
-                    if (ns && *ns) { s += ns; s += '.'; }
-                }
-                s += api.class_get_name(ti.klass);
+            if (ti.klass && LooksLikeClass(ti.klass)) {
+                std::string ns = api.class_get_namespace ? MemStringCopy(api.class_get_namespace(ti.klass)) : "";
+                if (!ns.empty()) { s += ns; s += '.'; }
+                s += api.class_get_name ? MemStringCopy(api.class_get_name(ti.klass)) : "?";
             } else {
                 s += "kind";
                 s += std::to_string(ti.kind);
@@ -401,7 +468,7 @@ static std::string ParamSummary(const void* m) {
 
 static MethodRef TryBuildMethodRef(const void* cls, const void* m, const char* name) {
     MethodRef r;
-    if (!m) return r;
+    if (!m || !IsReadableAddress(m, 0x20)) return r;
     void* fn = nullptr;
     memcpy(&fn, m, sizeof(fn));
     if (fn && IsExecutableAddress(fn)) {
@@ -434,7 +501,7 @@ static MethodRef TryBuildMethodRef(const void* cls, const void* m, const char* n
         }
     }
     // Some internal-call wrappers have no methodPointer: try the raw icall.
-    if (api.resolve_icall) {
+    if (api.resolve_icall && LooksLikeClass(cls)) {
         std::string qn = QualifiedMethodName(cls, name);
         void* icall = SafeResolveIcall(qn.c_str());
         if (icall) {
@@ -454,17 +521,29 @@ MethodRef FindMethod(const void* cls, const char* name, std::initializer_list<TS
         if (logMissing) Log("FindMethod: missing class for %s", name ? name : "?");
         return res;
     }
+    if (!api.class_get_methods || !api.class_get_parent || !api.method_get_name ||
+        !api.method_get_param_count || !api.method_get_param) {
+        if (logMissing) Log("FindMethod: reflection API missing for %s", name);
+        return res;
+    }
+    if (!LooksLikeClass(cls)) {
+        if (logMissing) Log("FindMethod: invalid class pointer for %s", name);
+        return res;
+    }
     std::vector<TS> specs(params);
     const void* nullFnMatch = nullptr;
     const void* cur = cls;
     for (int depth = 0; cur && depth < 64; depth++) {
+        if (!LooksLikeClass(cur)) break;
         void* iter = nullptr;
         const void* m = nullptr;
-        while ((m = api.class_get_methods(cur, &iter))) {
+        int guard = 0;
+        while (++guard < 20000 && (m = api.class_get_methods(cur, &iter))) {
+            if (!m || !IsReadableAddress(m, 0x20)) continue;
             const char* mn = api.method_get_name(m);
-            if (!mn || strcmp(mn, name) != 0) continue;
+            if (!mn || !MemStringEquals(mn, name)) continue;
             uint32_t pc = api.method_get_param_count(m);
-            if (pc != specs.size()) continue;
+            if (pc > 64 || pc != specs.size()) continue;
             bool ok = true;
             for (uint32_t i = 0; i < pc; i++) {
                 if (!MatchesType(api.method_get_param(m, i), specs[i])) { ok = false; break; }
@@ -480,11 +559,14 @@ MethodRef FindMethod(const void* cls, const char* name, std::initializer_list<TS
         std::string overloads;
         const void* c = cls;
         for (int depth = 0; c && depth < 8; depth++) {
+            if (!LooksLikeClass(c)) break;
             void* iter = nullptr;
             const void* m = nullptr;
-            while ((m = api.class_get_methods(c, &iter))) {
+            int guard = 0;
+            while (++guard < 20000 && (m = api.class_get_methods(c, &iter))) {
+                if (!m || !IsReadableAddress(m, 0x20)) continue;
                 const char* mn = api.method_get_name(m);
-                if (!mn || strcmp(mn, name) != 0) continue;
+                if (!mn || !MemStringEquals(mn, name)) continue;
                 if (!overloads.empty()) overloads += "; ";
                 overloads += ParamSummary(m);
                 void* firstPtr = nullptr;
@@ -531,14 +613,18 @@ MethodRef ResolveIcallMethod(const void* cls, const char* name, std::initializer
 }
 
 void* FindField(const void* cls, const char* name) {
-    if (!cls || !name || !api.class_get_fields) return nullptr;
+    if (!cls || !name || !api.class_get_fields || !api.class_get_parent || !api.field_get_name) return nullptr;
+    if (!LooksLikeClass(cls)) return nullptr;
     const void* c = cls;
     for (int depth = 0; c && depth < 32; depth++) {
+        if (!LooksLikeClass(c)) break;
         void* iter = nullptr;
         const void* f = nullptr;
-        while ((f = api.class_get_fields(c, &iter))) {
-            const char* fn = api.field_get_name ? api.field_get_name(f) : nullptr;
-            if (fn && strcmp(fn, name) == 0) return const_cast<void*>(f);
+        int guard = 0;
+        while (++guard < 20000 && (f = api.class_get_fields(c, &iter))) {
+            if (!f || !IsReadableAddress(f, 0x10)) continue;
+            const char* fn = api.field_get_name(f);
+            if (fn && MemStringEquals(fn, name)) return const_cast<void*>(f);
         }
         c = api.class_get_parent(c);
     }
@@ -552,8 +638,24 @@ bool GetStaticFieldRaw(const void* field, void* out, size_t size) {
     return true;
 }
 
+// IL2CPP's field_set_value / field_static_set_value take a reference-typed
+// value as the object pointer itself, but a value-typed value as a pointer to
+// the raw bytes. Normalize callers' "pointer to value buffer" convention.
+static bool UrFieldIsReference(const void* field) {
+    if (!field || !api.field_get_type) return false;
+    int k = ParseType(api.field_get_type(field)).kind;
+    return k == 0x0e || k == 0x12 || k == 0x14 || k == 0x15 || k == 0x1c || k == 0x1d;
+}
+
 bool SetStaticFieldRaw(const void* field, const void* in, size_t size) {
     if (!field || !in || !api.field_static_set) return false;
+    if (UrFieldIsReference(field)) {
+        if (size < sizeof(void*)) return false;
+        void* obj = nullptr;
+        memcpy(&obj, in, sizeof(obj));
+        api.field_static_set(field, obj);
+        return true;
+    }
     api.field_static_set(field, in);
     return true;
 }
@@ -567,6 +669,13 @@ bool GetInstanceFieldRaw(void* obj, const void* field, void* out, size_t size) {
 
 bool SetInstanceFieldRaw(void* obj, const void* field, const void* in, size_t size) {
     if (!obj || !field || !in || !api.field_set_value) return false;
+    if (UrFieldIsReference(field)) {
+        if (size < sizeof(void*)) return false;
+        void* ref = nullptr;
+        memcpy(&ref, in, sizeof(ref));
+        api.field_set_value(obj, field, ref);
+        return true;
+    }
     api.field_set_value(obj, field, in);
     return true;
 }

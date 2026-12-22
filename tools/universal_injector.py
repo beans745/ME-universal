@@ -176,7 +176,7 @@ def print_logo(subtitle=""):
     palette = ["51", "45", "39", "33", "99", "141", "213"]
     for i, line in enumerate(lines):
         print(_paint(line, "1;38;5;%s" % palette[i % len(palette)]))
-    tag = "ME UNIVERSAL MENU  v4.4.0  \u00b7  Stealth Frida %s" % FRIDA_VERSION
+    tag = "ME UNIVERSAL MENU  v4.5.0  \u00b7  Stealth Frida %s" % FRIDA_VERSION
     if subtitle:
         tag += "  \u00b7  " + subtitle
     if not _UNICODE:
@@ -762,7 +762,18 @@ ONLOAD_JS = AGENT_API_PATCH_JS + r"""
       console.log('ME_ONLOAD_ERR JNI_OnLoad returned ' + ret);
       return;
     }
-    console.log('ME_ONLOAD_OK ret=' + ret + ' vm=' + vm + ' base=' + m.base);
+    var init = -1;
+    try {
+      var initAddr = m.findExportByName('IIUniversalIsInitialized');
+      if (initAddr) {
+        var fInit = new NativeFunction(initAddr, 'int', []);
+        init = fInit();
+      }
+    } catch (eInit) {
+      init = -1;
+    }
+    console.log('ME_INIT ' + init);
+    console.log('ME_ONLOAD_OK ret=' + ret + ' vm=' + vm + ' base=' + m.base + ' init=' + init);
   } catch (e) {
     console.log('ME_ONLOAD_ERR ' + e + ' ' + (e.stack || ''));
   }
@@ -1504,6 +1515,44 @@ def is_loaded_in_proc(pid):
     return bool(lines) and lines[-1] == "loaded"
 
 
+_UM_INIT_RE = re.compile(
+    r"^\s*([0-9]+(?:\.[0-9]+)?)\s+(\d+)\s+(\d+)\s+\w\s+UniversalMenu:\s+initialized:")
+
+
+def menu_init_log(pid, since_epoch=None):
+    """Return the UniversalMenu 'initialized:' line for pid, or '' if absent."""
+    try:
+        rc, out = sh("logcat -d -v epoch -s UniversalMenu:V 2>/dev/null", timeout=20)
+    except Exception:
+        return ""
+    for line in reversed((out or "").splitlines()):
+        m = _UM_INIT_RE.match(line)
+        if not m or int(m.group(2)) != int(pid):
+            continue
+        if since_epoch is not None and float(m.group(1)) < float(since_epoch):
+            continue
+        return line
+    return ""
+
+
+def menu_state_in_proc(pid):
+    """loaded / mapped-uninitialized / not-loaded, based on maps + startup log."""
+    if not is_loaded_in_proc(pid):
+        return "not-loaded"
+    return "loaded" if menu_init_log(pid) else "mapped-uninitialized"
+
+
+def _wait_menu_initialized(pid, since_epoch, timeout_s=8.0):
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if not _proc_alive(pid):
+            return False
+        if menu_init_log(pid, since_epoch=since_epoch):
+            return True
+        time.sleep(0.4)
+    return False
+
+
 _ZYMB_BUILD_CACHE = None
 SYSTEM_PROC_NAMES = ("sh", "am", "logcat", "cmd", "app_process64", "app_process", "toybox", "su")
 
@@ -1615,8 +1664,14 @@ def inject_frida(game, pid, target):
     if not ok:
         raise RuntimeError("dlopen stage failed:\n  " + _last_stage_lines(out))
     if "ME_DLOPEN_OK already" in out:
-        _info("Menu is already loaded in this game session.")
-        return "already"
+        state = menu_state_in_proc(pid)
+        if state == "loaded":
+            _info("Menu is already loaded in this game session.")
+            return "already"
+        raise RuntimeError(
+            "libIIUniversalMenu.so is already mapped in PID %d, but the menu never "
+            "logged 'initialized:'. This session cannot be injected again. Restart "
+            "the game and run the injector on the fresh process." % pid)
     m = re.search(r"ME_DLOPEN_OK\s+base=(\S+)\s+size=(\d+)", out or "")
     if m:
         _ok("dlopen ok " + clr("(base=%s size=%s)" % (m.group(1), m.group(2)), "gray"))
@@ -1630,6 +1685,7 @@ def inject_frida(game, pid, target):
 
     # Stage 2: separate fresh attach calls JNI_OnLoad with the existing JavaVM.
     print("    " + clr("calling JNI_OnLoad (separate attach)...", "gray"))
+    t_stage2 = time.time()
     ok, out = _run_stealth_stage(pid, onload_js, "ME_ONLOAD_OK", "ME_ONLOAD_ERR",
                                  polls=125, timeout_s=50, label="JNI_OnLoad")
     if not ok:
@@ -1643,6 +1699,29 @@ def inject_frida(game, pid, target):
     if ret <= 0:
         raise RuntimeError("JNI_OnLoad returned invalid value %r." % ret)
     _ok("JNI_OnLoad returned %s " % ret + clr("(base=%s)" % m2.group(3), "gray"))
+    # IIUniversalIsInitialized() is the authoritative check: JNI_OnLoad is only
+    # allowed to report success after Menu::Start has set initialized=true.
+    init_m = re.search(r"ME_INIT\s+(-?\d+)", out or "")
+    if init_m:
+        init_val = int(init_m.group(1))
+        if init_val != 1:
+            logs = recent_um_logs(15)
+            extra = ("\nRecent UniversalMenu logs:\n  " + "\n  ".join(logs)) if logs else ""
+            if not _proc_alive(pid):
+                raise RuntimeError("Target process died after JNI_OnLoad.%s" % extra)
+            raise RuntimeError(
+                "JNI_OnLoad returned success, but IIUniversalIsInitialized() returned %d. "
+                "The library is mapped but the menu did not start; restart the game before "
+                "trying again.%s" % (init_val, extra))
+    elif not _wait_menu_initialized(pid, t_stage2 - 5.0, timeout_s=8.0):
+        logs = recent_um_logs(15)
+        extra = ("\nRecent UniversalMenu logs:\n  " + "\n  ".join(logs)) if logs else ""
+        if not _proc_alive(pid):
+            raise RuntimeError("Target process died after JNI_OnLoad.%s" % extra)
+        raise RuntimeError(
+            "JNI_OnLoad returned success, but no UniversalMenu 'initialized:' marker "
+            "was logged for PID %d. The library is mapped but the menu did not start; "
+            "restart the game before trying again.%s" % (pid, extra))
     time.sleep(3.5)
     if not _proc_alive(pid):
         logs = recent_um_logs(15)
@@ -1676,7 +1755,13 @@ def inject_pkg(pkg, label=None, preferred_user=None, allow_launch=True, interact
     validate_unity_il2cpp(pkg, proc)
     _ok("Validated: 64-bit arm64-v8a Unity IL2CPP (libil2cpp.so found)")
     game = {"label": label, "pkg": pkg, "wait": wait}
-    if pid and is_loaded_in_proc(pid):
+    state = menu_state_in_proc(pid) if pid else "not-loaded"
+    if state == "mapped-uninitialized":
+        raise RuntimeError(
+            "libIIUniversalMenu.so is mapped in %s (PID %d), but the menu never "
+            "logged 'initialized:'. The previous injection failed; restart the "
+            "game before injecting again." % (label, pid))
+    if state == "loaded":
         if known and interactive:
             _warn("%s is already running with the menu loaded (PID %d)." % (label, pid))
             ans = input("  " + clr("Restart the game to load the deployed build? [y/N]: ", "bold")).strip().lower()
@@ -1835,8 +1920,11 @@ def _proc_rows(rows, fg_pid, supported):
             tags.append(clr("GAME: " + supported[base], "green"))
         if pid == fg_pid or base in supported:
             try:
-                if is_loaded_in_proc(pid):
+                state = menu_state_in_proc(pid)
+                if state == "loaded":
                     tags.append(clr("MENU LOADED", "magenta"))
+                elif state == "mapped-uninitialized":
+                    tags.append(clr("MENU MAPPED (NOT INIT)", "red"))
             except Exception:
                 pass
         tag_txt = ("  " + " ".join(tags)) if tags else ""
@@ -1911,7 +1999,11 @@ def cmd_status():
     if fg:
         proc = find_proc(fg["pkg"])
         if proc:
-            extra = "PID %d | menu %s" % (proc["pid"], "LOADED" if is_loaded_in_proc(proc["pid"]) else "not loaded")
+            state = menu_state_in_proc(proc["pid"])
+            extra = "PID %d | menu %s" % (
+                proc["pid"],
+                "LOADED" if state == "loaded" else
+                ("MAPPED (not initialized)" if state == "mapped-uninitialized" else "not loaded"))
             try:
                 info = inspect_unity_il2cpp(fg["pkg"], proc["pid"])
                 extra += " | IL2CPP %s" % ("arm64 OK" if info["arm64"] and info["il2cpp"] else "not supported")
@@ -1932,8 +2024,11 @@ def cmd_status():
         pid = find_pid(game["pkg"])
         if pid:
             state = clr("RUNNING", "green") + " (PID %d)" % pid
-            if is_loaded_in_proc(pid):
+            mstate = menu_state_in_proc(pid)
+            if mstate == "loaded":
                 state += " | " + clr("menu LOADED", "magenta")
+            elif mstate == "mapped-uninitialized":
+                state += " | " + clr("menu MAPPED (not initialized)", "red")
             else:
                 state += " | menu not loaded"
         else:
@@ -2172,7 +2267,7 @@ def main():
         return 0
     if first in ("version", "--version", "-v"):
         print_logo()
-        print("  ME universal injector " + clr("v4.4.0", "white") + "  " + clr("\u00b7", "gray") +
+        print("  ME universal injector " + clr("v4.5.0", "white") + "  " + clr("\u00b7", "gray") +
               "  stealth Frida " + clr(FRIDA_VERSION, "green"))
         return 0
     if first in ("check", "--check", "check-frida"):

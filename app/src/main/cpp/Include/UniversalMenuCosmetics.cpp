@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -169,7 +172,7 @@ bool CWriteInstStr(void* obj, const void* field, const std::string& val) {
 // packed reflection invoker: packs string/bool/int/object args according to the
 // method's real parameter types, then calls il2cpp_runtime_invoke.
 // ---------------------------------------------------------------------------
-enum CArgKind { CARG_STR = 0, CARG_BOOL, CARG_INT, CARG_OBJ };
+enum CArgKind { CARG_STR = 0, CARG_BOOL, CARG_INT, CARG_OBJ, CARG_VAL };
 
 struct CArg {
     int kind = CARG_STR;
@@ -181,6 +184,9 @@ struct CArg {
     static CArg Bool(bool v) { CArg a; a.kind = CARG_BOOL; a.b = v; return a; }
     static CArg Int(int v) { CArg a; a.kind = CARG_INT; a.i = v; return a; }
     static CArg Obj(void* v) { CArg a; a.kind = CARG_OBJ; a.o = v; return a; }
+    // Raw value-type data pointer (for structs stored inline in managed arrays):
+    // passed through untouched as the argument address.
+    static CArg Val(void* raw) { CArg a; a.kind = CARG_VAL; a.o = raw; return a; }
 };
 
 bool CCall(const MethodRef& m, void* self, const std::vector<CArg>& args,
@@ -200,7 +206,8 @@ bool CCall(const MethodRef& m, void* self, const std::vector<CArg>& args,
         const CArg& a = args[i];
         switch (a.kind) {
             case CARG_STR: {
-                if (kind != 0x0e && kind != 0x12 && kind != 0x1c) return false;
+                if (kind != 0x0e && kind != 0x12 && kind != 0x1c && kind != 0x13 && kind != 0x1e)
+                    return false;
                 void* s = pins.str(a.s.c_str());
                 if (!s) return false;
                 pv[i] = s;
@@ -254,9 +261,19 @@ bool CCall(const MethodRef& m, void* self, const std::vector<CArg>& args,
                 if (kind == 0x0e || kind == 0x12 || kind == 0x1c || kind == 0x14 || kind == 0x1d ||
                     kind == 0x15) {
                     pv[i] = a.o;
+                } else if (kind == 0x11) {
+                    // Boxed value type (e.g. Gorilla Tag CosmeticItem struct): the raw
+                    // value lives after the 0x10-byte Il2CppObject header.
+                    if (!a.o) return false;
+                    pv[i] = (char*) a.o + 0x10;
                 } else {
                     return false;
                 }
+                break;
+            }
+            case CARG_VAL: {
+                if (!a.o) return false;
+                pv[i] = a.o;
                 break;
             }
             default:
@@ -361,6 +378,7 @@ struct CosItem {
     std::string label;
     std::string slot;
     void* obj = nullptr;
+    int catIdx = -1; // GT: index into CosmeticsController._allCosmetics
 };
 
 struct CosSlot {
@@ -410,6 +428,7 @@ struct CosState {
     std::vector<CSavedBool> savedBools;
     std::vector<CSavedInt> savedInts;
     std::vector<CSavedListItem> addedListItems;
+    std::vector<CSavedListItem> addedObjListIds;
     std::vector<std::pair<void*, void*>> addedObjListItems;
     std::vector<std::pair<std::string, std::string>> savedTdib;
     bool savedTdibValid = false;
@@ -725,20 +744,35 @@ bool CListAddString(void* list, const std::string& s) {
     if (!list || !CReadable(list, 0x10)) return false;
     void* cls = CClassOf(list);
     if (!cls) return false;
-    MethodRef add = FindMethod(cls, "Add", {TS::String()}, false);
-    if (!add.valid()) add = FindMethod(cls, "Add", {TS::Wildcard(0)}, false);
+    static std::unordered_map<void*, MethodRef> cache;
+    auto it = cache.find(cls);
+    if (it == cache.end()) {
+        MethodRef add = FindMethod(cls, "Add", {TS::String()}, false);
+        if (!add.valid()) add = FindMethod(cls, "Add", {TS::Wildcard(0)}, false);
+        it = cache.emplace(cls, add).first;
+    }
+    MethodRef add = it->second;
     if (!add.valid()) return false;
     bool ok = false;
-    CCall(add, list, {CArg::Str(s)}, &ok, nullptr);
-    return ok;
+    void* r = nullptr;
+    CCall(add, list, {CArg::Str(s)}, &ok, &r);
+    // HashSet<string>.Add returns bool (false when already present); List<string>.Add
+    // returns void. Treat a false result as "not added" so Restore only removes ours.
+    return ok && (!r || CUnboxBool(r, true));
 }
 
 bool CListRemoveString(void* list, const std::string& s) {
     if (!list || !CReadable(list, 0x10)) return false;
     void* cls = CClassOf(list);
     if (!cls) return false;
-    MethodRef rem = FindMethod(cls, "Remove", {TS::String()}, false);
-    if (!rem.valid()) rem = FindMethod(cls, "Remove", {TS::Wildcard(0)}, false);
+    static std::unordered_map<void*, MethodRef> cache;
+    auto it = cache.find(cls);
+    if (it == cache.end()) {
+        MethodRef rem = FindMethod(cls, "Remove", {TS::String()}, false);
+        if (!rem.valid()) rem = FindMethod(cls, "Remove", {TS::Wildcard(0)}, false);
+        it = cache.emplace(cls, rem).first;
+    }
+    MethodRef rem = it->second;
     if (!rem.valid()) return false;
     bool ok = false;
     CCall(rem, list, {CArg::Str(s)}, &ok, nullptr);
@@ -775,6 +809,348 @@ void CGTAddFieldCollection(void* inst, void* cls, const char* fieldName, std::ve
     CExtractCollection(coll, raw, 0);
 }
 
+// GT's CosmeticItem is a *struct* (152 bytes), so List<CosmeticItem>.get_Item
+// boxes a fresh copy on every call and List<T>.Contains falls back to
+// reflection-based ValueType.Equals. Both made give-all take seconds. Resolve
+// the list + field handles once and read the raw array storage directly:
+// IL2CPP field offsets include the 0x10-byte Il2CppObject header, so the byte
+// offset inside the struct data is (fieldOffset - 0x10).
+struct GtCatalog {
+    void* list = nullptr;
+    void* itemCls = nullptr;
+    void* fName = nullptr;
+    void* fLabel = nullptr;
+    void* fCat = nullptr;
+    void* fThrow = nullptr;
+    void* raw = nullptr; // element 0 of the backing CosmeticItem[] array
+    int count = 0;
+    int elemSize = 0;
+    int nameOff = -1, labelOff = -1, catOff = -1, thrOff = -1;
+    MethodRef getItem, getCount;
+    bool valid() const { return list && itemCls && fName && getItem.valid() && getCount.valid(); }
+    bool hasRaw() const { return raw && elemSize > 0 && nameOff >= 0 && count > 0; }
+    const char* elem(int i) const {
+        return (raw && i >= 0 && i < count) ? ((const char*) raw + (size_t) i * (size_t) elemSize) : nullptr;
+    }
+};
+
+// Read the backing array + logical size of a List<T> without going through
+// get_Count/get_Item (which box value types).
+bool CListRaw(void* list, void*& arr, int& size) {
+    arr = nullptr;
+    size = 0;
+    if (!list || !CReadable(list, 0x20)) return false;
+    void* lcls = CClassOf(list);
+    if (!lcls) return false;
+    void* fItems = FindField(lcls, "_items");
+    void* fSize = FindField(lcls, "_size");
+    if (!fItems || !fSize) return false;
+    void* a = nullptr;
+    int32_t n = 0;
+    if (!GetInstanceFieldRaw(list, fItems, &a, sizeof(a)) || !a || !CReadable(a, 0x20)) return false;
+    if (!GetInstanceFieldRaw(list, fSize, &n, sizeof(n)) || n < 0 || n > 16384) return false;
+    if (api.array_length) {
+        uint32_t cap = api.array_length(a);
+        if (cap > 0 && (uint32_t) n > cap) return false;
+    }
+    arr = a;
+    size = (int) n;
+    return true;
+}
+
+bool CListSetSize(void* list, int size) {
+    if (!list || size < 0 || !CReadable(list, 0x20)) return false;
+    void* lcls = CClassOf(list);
+    if (!lcls) return false;
+    void* fSize = FindField(lcls, "_size");
+    if (!fSize) return false;
+    int32_t n = size;
+    return SetInstanceFieldRaw(list, fSize, &n, sizeof(n));
+}
+
+std::string CGTReadRawStr(const char* elem, int off) {
+    if (!elem || off < 0 || !CReadable(elem + off, sizeof(void*))) return "";
+    void* sp = nullptr;
+    memcpy(&sp, elem + off, sizeof(sp));
+    if (!sp || !CReadable(sp, 0x14)) return "";
+    std::string s = ReadStringRaw(sp);
+    if (s.size() > 160) s.resize(160);
+    return s;
+}
+
+int CGTFieldOff(const void* f) {
+    if (!f || !api.field_get_offset) return -1;
+    size_t off = api.field_get_offset(f);
+    if (off < 0x10 || off > 0x4000) return -1;
+    return (int) (off - 0x10);
+}
+
+bool CGTLoadCatalog(void* cls, void* inst, GtCatalog& out) {
+    out = GtCatalog{};
+    if (!cls || !inst) return false;
+    void* f = FindField(cls, "_allCosmetics");
+    if (!f) f = FindField(cls, "allCosmetics");
+    if (!f || !CReadRefField(inst, f, out.list) || !CReadable(out.list, 0x10)) return false;
+    void* lcls = CClassOf(out.list);
+    if (!lcls) return false;
+    out.getCount = FindMethod(lcls, "get_Count", {}, false);
+    out.getItem = FindMethod(lcls, "get_Item", {TS::Int()}, false);
+    if (!out.getCount.valid() || !out.getItem.valid()) return false;
+    void* arr = nullptr;
+    int n = 0;
+    if (CListRaw(out.list, arr, n)) {
+        out.raw = (char*) arr + 0x20;
+        out.count = n;
+    } else {
+        bool ok = false;
+        void* r = nullptr;
+        CCall(out.getCount, out.list, {}, &ok, &r);
+        out.count = ok ? CUnboxInt(r, 0) : 0;
+    }
+    if (out.count <= 0) return false;
+    if (out.count > 4096) out.count = 4096;
+    // One boxed item gives us the exact element class; pin it while reading.
+    CPins pins;
+    void* firstRaw = nullptr;
+    bool iok = false;
+    CCall(out.getItem, out.list, {CArg::Int(0)}, &iok, &firstRaw);
+    void* first = firstRaw ? pins.add(firstRaw) : nullptr;
+    if (!iok || !first || !CReadable(first, 0x10)) return false;
+    out.itemCls = CClassOf(first);
+    if (!out.itemCls) return false;
+    out.fName = FindField(out.itemCls, "itemName");
+    out.fLabel = FindField(out.itemCls, "displayName");
+    out.fCat = FindField(out.itemCls, "itemCategory");
+    out.fThrow = FindField(out.itemCls, "isThrowable");
+    if (!out.fName) return false;
+    if (api.class_value_size) {
+        uint32_t align = 0;
+        int sz = api.class_value_size(out.itemCls, &align);
+        if (sz > 0 && sz <= 1024) out.elemSize = sz;
+    }
+    out.nameOff = CGTFieldOff(out.fName);
+    out.labelOff = CGTFieldOff(out.fLabel);
+    out.catOff = CGTFieldOff(out.fCat);
+    out.thrOff = CGTFieldOff(out.fThrow);
+    return true;
+}
+
+bool CGTGetItem(GtCatalog& cat, int idx, void*& out) {
+    out = nullptr;
+    if (!cat.valid() || idx < 0 || idx >= cat.count) return false;
+    bool ok = false;
+    CCall(cat.getItem, cat.list, {CArg::Int(idx)}, &ok, &out);
+    return ok && out && CReadable(out, 0x10);
+}
+
+std::string CGTItemName(GtCatalog& cat, void* obj) {
+    return (cat.fName && obj) ? CReadInstStr(obj, cat.fName) : std::string();
+}
+
+int CGTItemCat(GtCatalog& cat, void* obj) {
+    int v = -1;
+    if (cat.fCat && obj && GetInstanceFieldRaw(obj, cat.fCat, &v, sizeof(v))) return v;
+    return -1;
+}
+
+bool CGTItemThrowable(GtCatalog& cat, void* obj) {
+    uint8_t b = 0;
+    return cat.fThrow && obj && GetInstanceFieldRaw(obj, cat.fThrow, &b, sizeof(b)) && b != 0;
+}
+
+std::string CGTCatSlotName(GtCatalog& cat, int c) {
+    static std::unordered_map<int, std::string> cache;
+    auto it = cache.find(c);
+    if (it != cache.end()) return it->second;
+    std::string n = (c >= 0 && cat.fCat) ? CEnumName(cat.fCat, c) : std::string();
+    cache[c] = n;
+    return n;
+}
+
+std::string CGTItemSlotName(GtCatalog& cat, void* obj) {
+    return CGTCatSlotName(cat, CGTItemCat(cat, obj));
+}
+
+void* CGTGetLocalRig() {
+    void* rigCls = g_menu ? g_menu->gtRigCls : nullptr;
+    if (!rigCls) rigCls = FindClassAnywhere("VRRig");
+    if (!rigCls) return nullptr;
+    void* f = FindField(rigCls, "gLocalRig");
+    void* rig = nullptr;
+    if (f && GetStaticFieldRaw(f, &rig, sizeof(rig)) && rig && IsAlive(rig)) return rig;
+    bool ok = false;
+    CCall(FindMethod(rigCls, "get_LocalRig", {}, false), nullptr, {}, &ok, &rig);
+    if (ok && rig && IsAlive(rig)) return rig;
+    return nullptr;
+}
+
+void* CGTGetOwnedSet(void* rig) {
+    if (!rig) return nullptr;
+    void* rigCls = g_menu ? g_menu->gtRigCls : nullptr;
+    if (!rigCls) rigCls = CClassOf(rig);
+    if (!rigCls) return nullptr;
+    void* f = FindField(rigCls, "_playerOwnedCosmetics");
+    void* set = nullptr;
+    if (f) CReadRefField(rig, f, set);
+    return (set && CReadable(set, 0x10)) ? set : nullptr;
+}
+
+// Append a raw CosmeticItem struct (stored inline in _allCosmetics) to a
+// List<CosmeticItem>. CARG_VAL hands List<T>.Add the struct data address
+// directly, so no boxing, GC rooting or struct equality is involved.
+// Cached MethodRef for Lists of the same managed class (Add is looked up once).
+MethodRef CGTListAddMethod(void* lcls) {
+    static std::unordered_map<void*, MethodRef> cache;
+    auto it = cache.find(lcls);
+    if (it != cache.end()) return it->second;
+    MethodRef m = FindMethod(lcls, "Add", {TS::Wildcard(0)}, false);
+    cache.emplace(lcls, m);
+    return m;
+}
+
+bool CGTListAddValue(void* list, const void* rawValue) {
+    if (!list || !rawValue || !CReadable(list, 0x10)) return false;
+    void* lcls = CClassOf(list);
+    if (!lcls) return false;
+    MethodRef add = CGTListAddMethod(lcls);
+    if (!add.valid()) return false;
+    bool aok = false;
+    CCall(add, list, {CArg::Val(const_cast<void*>(rawValue))}, &aok, nullptr);
+    return aok;
+}
+
+// Batch appender for List<CosmeticItem>: copies raw struct bytes straight into
+// the backing array (zero il2cpp invokes) and only falls back to List.Add when
+// the array needs to grow. _size is kept current; _version is bumped once.
+struct CGtListBatch {
+    void* list = nullptr;
+    void* lcls = nullptr;
+    MethodRef add;
+    void* arr = nullptr;
+    char* base = nullptr;
+    int size = 0, cap = 0, elemSize = 0;
+    size_t offItems = 0, offSize = 0, offVer = 0;
+    bool hasVer = false, dirtyVer = false, ok = false;
+    std::unordered_set<std::string> have;
+
+    void reload() {
+        arr = *(void**) ((char*) list + offItems);
+        size = *(int32_t*) ((char*) list + offSize);
+        base = arr ? ((char*) arr + 0x20) : nullptr;
+        cap = arr ? (int) (api.array_length ? api.array_length(arr) : *(int32_t*) ((char*) arr + 0x18)) : 0;
+    }
+    void init(void* l, int es, int nameOff) {
+        list = l;
+        elemSize = es;
+        ok = false;
+        if (!list || !CReadable(list, 0x20) || elemSize <= 0) return;
+        lcls = CClassOf(list);
+        if (!lcls) return;
+        void* fi = FindField(lcls, "_items");
+        void* fs = FindField(lcls, "_size");
+        if (!fi || !fs || !api.field_get_offset) return;
+        offItems = api.field_get_offset(fi);
+        offSize = api.field_get_offset(fs);
+        void* fv = FindField(lcls, "_version");
+        if (fv) { offVer = api.field_get_offset(fv); hasVer = offVer > 0; }
+        reload();
+        if (!arr || !base || size < 0 || cap <= 0) return;
+        have.reserve((size_t) size * 2 + 16);
+        for (int i = 0; i < size; i++) {
+            std::string id = CGTReadRawStr(base + (size_t) i * (size_t) elemSize, nameOff);
+            if (!id.empty()) have.insert(std::move(id));
+        }
+        ok = true;
+    }
+    bool append(const void* raw) {
+        if (!ok || !raw) return false;
+        if (size >= cap) {
+            if (!add.valid()) add = CGTListAddMethod(lcls);
+            if (!add.valid()) return false;
+            bool aok = false;
+            CCall(add, list, {CArg::Val(const_cast<void*>(raw))}, &aok, nullptr);
+            if (!aok) return false;
+            reload();
+            return true;
+        }
+        memcpy(base + (size_t) size * (size_t) elemSize, raw, (size_t) elemSize);
+        size++;
+        *(int32_t*) ((char*) list + offSize) = size;
+        dirtyVer = true;
+        return true;
+    }
+    void flush() {
+        if (!ok || !dirtyVer) return;
+        if (hasVer) {
+            int32_t v = *(int32_t*) ((char*) list + offVer);
+            *(int32_t*) ((char*) list + offVer) = v + 1;
+        }
+        dirtyVer = false;
+    }
+};
+
+// Remove every List<CosmeticItem> entry whose itemName is in ids. When the
+// catalog layout is known the backing array is compacted in place (O(n));
+// otherwise fall back to boxed Remove calls.
+void CGTListRemoveIds(void* list, const std::unordered_set<std::string>& ids, const GtCatalog* cat = nullptr) {
+    if (!list || ids.empty() || !CReadable(list, 0x10)) return;
+    if (cat && cat->hasRaw()) {
+        void* arr = nullptr;
+        int n = 0;
+        if (!CListRaw(list, arr, n) || n <= 0) return;
+        char* base = (char*) arr + 0x20;
+        int w = 0;
+        for (int i = 0; i < n; i++) {
+            char* src = base + (size_t) i * (size_t) cat->elemSize;
+            std::string id = CGTReadRawStr(src, cat->nameOff);
+            if (!id.empty() && ids.count(id)) continue;
+            if (w != i) memmove(base + (size_t) w * (size_t) cat->elemSize, src, (size_t) cat->elemSize);
+            w++;
+        }
+        if (w == n) return;
+        memset(base + (size_t) w * (size_t) cat->elemSize, 0, (size_t) (n - w) * (size_t) cat->elemSize);
+        if (!CListSetSize(list, w)) return;
+        void* lcls = CClassOf(list);
+        void* fVer = lcls ? FindField(lcls, "_version") : nullptr;
+        if (fVer) {
+            int32_t ver = 0;
+            if (GetInstanceFieldRaw(list, fVer, &ver, sizeof(ver))) {
+                ver++;
+                SetInstanceFieldRaw(list, fVer, &ver, sizeof(ver));
+            }
+        }
+        return;
+    }
+    void* lcls = CClassOf(list);
+    if (!lcls) return;
+    MethodRef gc = FindMethod(lcls, "get_Count", {}, false);
+    MethodRef gi = FindMethod(lcls, "get_Item", {TS::Int()}, false);
+    MethodRef rem = FindMethod(lcls, "Remove", {TS::Wildcard(0)}, false);
+    if (!gc.valid() || !gi.valid() || !rem.valid()) return;
+    bool ok = false;
+    void* r = nullptr;
+    CCall(gc, list, {}, &ok, &r);
+    int n = ok ? CUnboxInt(r, 0) : 0;
+    if (n <= 0 || n > 4096) return;
+    void* first = nullptr;
+    bool iok = false;
+    CCall(gi, list, {CArg::Int(0)}, &iok, &first);
+    if (!iok || !first) return;
+    void* itemCls = CClassOf(first);
+    if (!itemCls) return;
+    void* fName = FindField(itemCls, "itemName");
+    if (!fName) return;
+    for (int i = n - 1; i >= 0; i--) {
+        void* obj = nullptr;
+        bool gok = false;
+        CCall(gi, list, {CArg::Int(i)}, &gok, &obj);
+        if (!gok || !obj) continue;
+        std::string id = CReadInstStr(obj, fName);
+        if (id.empty() || !ids.count(id)) continue;
+        CCall(rem, list, {CArg::Obj(obj)}, nullptr, nullptr);
+    }
+}
+
 void CScanGT(void* cls) {
     g_cos.adapter = CA_GT;
     g_cos.adapterName = "Gorilla Tag";
@@ -782,8 +1158,58 @@ void CScanGT(void* cls) {
     g_cos.adapterInst = CGTInstance(cls);
     std::vector<CosItem> raw;
     void* inst = g_cos.adapterInst;
-    if (inst) {
-        // 1) Direct getters / list fields (allCosmetics, v2, itemLists).
+    GtCatalog cat;
+    bool fast = inst && CGTLoadCatalog(cls, inst, cat);
+    if (fast && cat.hasRaw()) {
+        // Raw array scan: no boxing, no get_Item calls.
+        std::unordered_set<std::string> seen;
+        seen.reserve((size_t) cat.count * 2);
+        raw.reserve((size_t) cat.count);
+        for (int i = 0; i < cat.count; i++) {
+            const char* e = cat.elem(i);
+            std::string id = CGTReadRawStr(e, cat.nameOff);
+            if (id.empty() || id.size() > 120) continue;
+            if (!seen.insert(id).second) continue;
+            CosItem it;
+            it.id = id;
+            it.label = id;
+            if (cat.labelOff >= 0) {
+                std::string dn = CGTReadRawStr(e, cat.labelOff);
+                if (!dn.empty() && dn.size() <= 120) it.label = dn;
+            }
+            int c = -1;
+            if (cat.catOff >= 0) memcpy(&c, e + cat.catOff, sizeof(c));
+            std::string slot = CGTCatSlotName(cat, c);
+            it.slot = slot.empty() ? "All" : slot;
+            it.catIdx = i;
+            raw.push_back(std::move(it));
+        }
+    } else if (fast) {
+        std::unordered_set<std::string> seen;
+        seen.reserve((size_t) cat.count);
+        raw.reserve((size_t) cat.count);
+        for (int i = 0; i < cat.count; i++) {
+            void* obj = nullptr;
+            if (!CGTGetItem(cat, i, obj)) continue;
+            CPins pin;
+            void* p = pin.add(obj);
+            std::string id = CGTItemName(cat, p);
+            if (id.empty() || id.size() > 120) continue;
+            if (!seen.insert(id).second) continue;
+            CosItem it;
+            it.id = id;
+            it.label = id;
+            if (cat.fLabel) {
+                std::string dn = CReadInstStr(p, cat.fLabel);
+                if (!dn.empty() && dn.size() <= 120) it.label = dn;
+            }
+            std::string slot = CGTItemSlotName(cat, p);
+            it.slot = slot.empty() ? "All" : slot;
+            it.catIdx = i;
+            raw.push_back(std::move(it));
+        }
+    } else if (inst) {
+        // Fallback for builds without _allCosmetics: old generic extraction.
         static const char* kGetters[] = {"get_allCosmetics", "get_v2_allCosmetics", nullptr};
         for (int i = 0; kGetters[i]; i++) {
             void* coll = nullptr;
@@ -800,8 +1226,6 @@ void CScanGT(void* cls) {
         CGTAddFieldCollection(inst, cls, "v2_allCosmetics", raw);
         CGTAddFieldCollection(inst, cls, "allCosmeticsDict", raw);
         CGTAddFieldCollection(inst, cls, "itemLists", raw);
-        // 2) PlayFab catalog fallback (ItemId / DisplayName / ItemClass): only ids
-        //    that are missing from the in-game CosmeticItem catalog.
         {
             std::vector<CosItem> catRaw;
             CGTAddFieldCollection(inst, cls, "catalogItems", catRaw);
@@ -812,7 +1236,6 @@ void CScanGT(void* cls) {
                 if (!known) CAddRawItem(raw, c);
             }
         }
-        // 3) Display name -> item id dictionary fills missing ids and labels.
         void* dnField = FindField(cls, "allCosmeticsItemIDsfromDisplayNamesDict");
         if (dnField) {
             void* dict = nullptr;
@@ -845,14 +1268,24 @@ void CScanGT(void* cls) {
     }
     COrganizeSlots(raw);
     g_cos.detail = "CosmeticsController items=" + std::to_string(raw.size()) +
-                   (inst ? "" : " (instance not found - enter a lobby)");
+                   (inst ? (fast ? "" : " (fallback catalog)") : " (instance not found - enter a lobby)");
 }
 
 bool CGTApplyItem(const CosItem& it) {
     void* cls = g_cos.adapterClass;
     void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
     g_cos.adapterInst = inst;
-    if (!cls || !inst || !it.obj) return false;
+    if (!cls || !inst) return false;
+    // Catalog entries are structs boxed by get_Item; re-fetch the entry from the
+    // live list by index so a stale/unrooted box can never be passed to the game.
+    void* itemObj = it.obj;
+    GtCatalog cat;
+    CPins itemPins;
+    if (it.catIdx >= 0 && CGTLoadCatalog(cls, inst, cat) && it.catIdx < cat.count) {
+        void* fresh = nullptr;
+        if (CGTGetItem(cat, it.catIdx, fresh)) itemObj = itemPins.add(fresh);
+    }
+    if (!itemObj) return false;
     void* set = nullptr;
     void* sf = FindField(cls, "currentWornSet");
     if (!sf) sf = FindField(cls, "tryOnSet");
@@ -886,7 +1319,7 @@ bool CGTApplyItem(const CosItem& it) {
             MethodRef mr = CMakeMethod(cur, m, mn);
             if (!mr.valid()) continue;
             bool ok = false;
-            CCall(mr, inst, {CArg::Obj(set), CArg::Obj(it.obj), CArg::Int(0), CArg::Int(1)}, &ok, nullptr);
+            CCall(mr, inst, {CArg::Obj(set), CArg::Obj(itemObj), CArg::Int(0), CArg::Int(1)}, &ok, nullptr);
             if (ok) any = true;
         }
         cur = api.class_get_parent(cur);
@@ -967,204 +1400,285 @@ bool CUnlockEntryFields(void* obj) {
     return did;
 }
 
-void CGTUnlockAll(const std::vector<CosItem>& raw) {
-    void* cls = g_cos.adapterClass;
-    void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
-    if (!cls || !inst) return;
-    struct Unlocker { MethodRef m; int pattern = 0; };
-    std::vector<Unlocker> unlockers;
-    const void* cur = cls;
-    for (int depth = 0; cur && depth < 6; depth++) {
-        void* iter = nullptr;
-        const void* m = nullptr;
-        while ((m = api.class_get_methods(cur, &iter))) {
-            const char* mn = api.method_get_name ? api.method_get_name(m) : nullptr;
-            if (!mn) continue;
-            std::string lower = CLower(mn);
-            if (CIsForbiddenName(lower)) continue;
-            if (lower != "unlockitem" && lower != "unlock" && lower != "addtempunlocktowardrobe")
-                continue;
-            uint32_t pc = api.method_get_param_count ? api.method_get_param_count(m) : 0;
-            int pattern = -1;
-            int k0 = pc >= 1 ? CParamKind(m, 0) : -1;
-            int k1 = pc >= 2 ? CParamKind(m, 1) : -1;
-            bool k1IntLike = (k1 == 0x02 || k1 == 0x05 || k1 == 0x08 || k1 == 0x11);
-            if (pc == 1) {
-                if (k0 == 0x0e) pattern = 0;                        // (string)
-                else if (k0 == 0x12 || k0 == 0x1c) pattern = 2;     // (CosmeticItem)
-                else if (k0 == 0x08 || k0 == 0x11) pattern = 4;     // (int index/enum)
-            } else if (pc == 2) {
-                if (k0 == 0x0e && k1IntLike) pattern = 1;           // (string, bool/int)
-                else if ((k0 == 0x12 || k0 == 0x1c) && k1IntLike) pattern = 3; // (CosmeticItem, bool)
-                else if ((k0 == 0x08 || k0 == 0x11) && k1IntLike) pattern = 5; // (int, bool)
-            }
-            if (pattern < 0) continue;
-            MethodRef mr = CMakeMethod(cur, m, mn);
-            if (!mr.valid()) continue;
-            unlockers.push_back({mr, pattern});
-        }
-        cur = api.class_get_parent(cur);
-    }
-    int done = 0;
-    int idx = 0;
-    bool fieldsDone = false;
-    for (auto& it : raw) {
-        if (done >= 350) break;
-        int thisIdx = idx++;
-        for (auto& u : unlockers) {
-            bool ok = false;
-            switch (u.pattern) {
-                case 0: CCall(u.m, inst, {CArg::Str(it.id)}, &ok, nullptr); break;
-                case 1: CCall(u.m, inst, {CArg::Str(it.id), CArg::Int(1)}, &ok, nullptr); break;
-                case 2: if (it.obj) CCall(u.m, inst, {CArg::Obj(it.obj)}, &ok, nullptr); break;
-                case 3: if (it.obj) CCall(u.m, inst, {CArg::Obj(it.obj), CArg::Int(1)}, &ok, nullptr); break;
-                case 4: CCall(u.m, inst, {CArg::Int(thisIdx)}, &ok, nullptr); break;
-                case 5: CCall(u.m, inst, {CArg::Int(thisIdx), CArg::Int(1)}, &ok, nullptr); break;
-                default: break;
-            }
-            if (ok) { done++; break; }
-        }
-        if (it.obj && CUnlockEntryFields(it.obj)) fieldsDone = true;
-    }
-    g_cos.unlockApplied = done > 0 || fieldsDone;
-    Log("cos gt: unlock calls ok=%d unlockers=%zu fields=%d items=%zu",
-        done, unlockers.size(), fieldsDone ? 1 : 0, raw.size());
-    if (g_menu) {
-        if (done > 0 || fieldsDone)
-            g_menu->Notify("GT unlock applied (" + std::to_string(done) + " call(s), " +
-                           std::to_string(fieldsDone ? 1 : 0) + " entry set(s))", 3.f);
-        else if (unlockers.empty())
-            g_menu->Notify("GT UnlockItem method not found (server-side)", 2.8f);
-        else
-            g_menu->Notify("GT UnlockItem rejected (server-authoritative)", 2.8f);
-    }
-}
-
 void CGTRefreshWardrobe() {
     void* cls = g_cos.adapterClass;
     void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
     if (!cls || !inst) return;
-    CCall(FindMethod(cls, "UpdateWardrobeModelsAndButtons", {}, false), inst, {}, nullptr, nullptr);
+    // RefreshWardrobesAfterUnlockChange does the button/model refresh and fires
+    // OnCosmeticsUpdated; older builds only have the two individual updates.
+    MethodRef r = FindMethod(cls, "RefreshWardrobesAfterUnlockChange", {}, false);
+    if (r.valid())
+        CCall(r, inst, {}, nullptr, nullptr);
+    else
+        CCall(FindMethod(cls, "UpdateWardrobeModelsAndButtons", {}, false), inst, {}, nullptr, nullptr);
     CCall(FindMethod(cls, "UpdateWornCosmetics", {}, false), inst, {}, nullptr, nullptr);
 }
 
-bool CGTAddObjToList(void* list, void* obj) {
-    if (!list || !obj || !CReadable(list, 0x10)) return false;
-    void* lcls = CClassOf(list);
-    if (!lcls) return false;
-    for (auto& kv : g_cos.addedObjListItems)
-        if (kv.first == list && kv.second == obj) return false;
-    MethodRef contains = FindMethod(lcls, "Contains", {TS::Wildcard(0)}, false);
-    if (!contains.valid()) return false;
-    bool cok = false;
-    void* cr = nullptr;
-    CCall(contains, list, {CArg::Obj(obj)}, &cok, &cr);
-    if (!cok) return false;
-    if (CUnboxBool(cr)) return false;
-    MethodRef add = FindMethod(lcls, "Add", {TS::Wildcard(0)}, false);
-    if (!add.valid()) return false;
-    bool aok = false;
-    CCall(add, list, {CArg::Obj(obj)}, &aok, nullptr);
-    if (!aok) return false;
-    g_cos.addedObjListItems.push_back({list, obj});
-    return true;
-}
-
-// Give every detected Gorilla Tag cosmetic to the local player: the wardrobe
-// gate is concatStringCosmeticsAllowed plus the unlocked* lists. This is the
-// local, reversible path (server-authoritative unlocks are not required in
-// private/offline rooms).
-void CGTGiveAllToSelf(const std::vector<CosItem>& raw) {
+// Give a specific set of GT cosmetic ids to the local player. The real gate is
+// VRRig._playerOwnedCosmetics (IsItemAllowed checks it), so that HashSet is the
+// primary write. unlockedCosmetics/category lists are filled in the same pass
+// so the game's own wardrobe shows the items. Everything is saved for Restore.
+//
+// Fast path: read item ids/categories straight out of _allCosmetics' backing
+// array, dedupe list membership with hash sets, and append the raw struct data
+// via List<T>.Add. No boxing and no reflection-based struct equality.
+void CGTGiveIds(const std::vector<std::string>& ids) {
+    auto tStart = std::chrono::steady_clock::now();
+    auto tMark = tStart;
+    auto msSince = [&](const char* label) -> long long {
+        auto now = std::chrono::steady_clock::now();
+        long long ms = (long long) std::chrono::duration_cast<std::chrono::milliseconds>(now - tMark).count();
+        tMark = now;
+        if (label) Log("cos gt timing: %s %lld ms", label, ms);
+        return ms;
+    };
     void* cls = g_cos.adapterClass;
     void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
     g_cos.adapterInst = inst;
-    if (!cls || !inst) {
+    if (!cls || !inst || ids.empty()) {
         if (g_menu) g_menu->Notify("Gorilla Tag controller not found - enter a room first", 3.f);
         return;
     }
-    struct GtEntry { std::string id; void* obj; std::string slot; std::string label; };
-    std::vector<GtEntry> items;
-    for (auto& it : raw) {
-        if (it.id.empty() || it.id == "NOTHING" || it.id == "null") continue;
-        bool dup = false;
-        for (auto& e : items) {
-            if (e.id != it.id) continue;
-            dup = true;
-            if (!e.obj && it.obj) e.obj = it.obj;
-            if (e.slot == "All" && !it.slot.empty()) e.slot = it.slot;
-            break;
+    GtCatalog cat;
+    bool haveCat = CGTLoadCatalog(cls, inst, cat);
+    bool useRaw = haveCat && cat.hasRaw();
+    struct GtGive { std::string id; int idx; int cat; bool thr; };
+    std::vector<GtGive> items;
+    std::unordered_set<std::string> wanted(ids.begin(), ids.end());
+    std::unordered_set<std::string> seen;
+    if (useRaw) {
+        items.reserve(wanted.size());
+        for (int i = 0; i < cat.count && items.size() < 4096; i++) {
+            const char* e = cat.elem(i);
+            std::string id = CGTReadRawStr(e, cat.nameOff);
+            if (id.empty() || !wanted.count(id)) continue;
+            if (!seen.insert(id).second) continue;
+            int c = -1;
+            if (cat.catOff >= 0) memcpy(&c, e + cat.catOff, sizeof(c));
+            uint8_t thr = 0;
+            if (cat.thrOff >= 0) thr = (uint8_t) e[cat.thrOff];
+            items.push_back({id, i, c, thr != 0});
         }
-        if (!dup) items.push_back({it.id, it.obj, it.slot, it.label});
+    } else if (haveCat) {
+        items.reserve(wanted.size());
+        for (int i = 0; i < cat.count && items.size() < 4096; i++) {
+            void* obj = nullptr;
+            if (!CGTGetItem(cat, i, obj)) continue;
+            CPins pin;
+            void* p = pin.add(obj);
+            std::string id = CGTItemName(cat, p);
+            if (id.empty() || !wanted.count(id)) continue;
+            if (!seen.insert(id).second) continue;
+            items.push_back({id, i, CGTItemCat(cat, p), CGTItemThrowable(cat, p)});
+        }
+    }
+    if (items.empty()) {
+        for (auto& id : ids)
+            if (!id.empty() && id != "NOTHING" && id != "null" && seen.insert(id).second)
+                items.push_back({id, -1, -1, false});
     }
     if (items.empty()) {
         if (g_menu) g_menu->Notify("No Gorilla Tag cosmetics in the catalog to give", 3.f);
         return;
     }
-    int concatAdded = 0, listAdded = 0, entrySets = 0, objs = 0;
-    // 1) concatStringCosmeticsAllowed: the local allow-list the wardrobe checks.
+    msSince("catalog");
+
+    int ownedAdded = 0, concatAdded = 0, listAdded = 0;
+    // 1) VRRig._playerOwnedCosmetics - the actual IsItemAllowed gate.
+    void* rig = CGTGetLocalRig();
+    void* owned = CGTGetOwnedSet(rig);
+    if (owned) {
+        for (auto& it : items) {
+            if (CListAddString(owned, it.id)) {
+                g_cos.addedListItems.push_back({owned, it.id});
+                ownedAdded++;
+            }
+        }
+    }
+    msSince("owned");
+    // 2) concatStringCosmeticsAllowed. GT raw-concatenates ids without spaces;
+    //    read the FULL string (CReadInstStr clips to 160 chars) and write once.
     void* cf = FindField(cls, "concatStringCosmeticsAllowed");
     if (!cf) cf = FindField(cls, "concatStringOfCosmeticsAllowed");
     if (cf && CFieldKind(cf) == 0x0e) {
-        std::string orig = CReadInstStr(inst, cf);
+        void* csp = nullptr;
+        std::string orig;
+        if (GetInstanceFieldRaw(inst, cf, &csp, sizeof(csp)) && csp && CReadable(csp, 0x14))
+            orig = ReadStringRaw(csp);
+        if (orig.size() > 512 * 1024) orig.resize(512 * 1024);
         std::string next = orig;
-        std::string padded = " " + orig + " ";
+        size_t need = orig.size();
+        for (auto& it : items) need += it.id.size();
+        next.reserve(need);
         for (auto& it : items) {
-            if (next.size() > 55000) break;
-            if (padded.find(" " + it.id + " ") != std::string::npos) continue;
-            if (!next.empty() && next.back() != ' ') next.push_back(' ');
+            if (next.find(it.id) != std::string::npos) continue;
             next += it.id;
-            padded += it.id + " ";
             concatAdded++;
         }
         if (concatAdded > 0) {
-            bool seen = false;
+            bool saved = false;
             for (auto& s : g_cos.savedStrings)
-                if (s.obj == inst && s.field == cf) { seen = true; break; }
-            if (!seen && g_cos.savedStrings.size() < 64)
+                if (s.obj == inst && s.field == cf) { saved = true; break; }
+            if (!saved && g_cos.savedStrings.size() < 64)
                 g_cos.savedStrings.push_back({inst, cf, orig});
             if (!CWriteInstStr(inst, cf, next)) concatAdded = 0;
         }
     }
-    // 2) unlockedCosmetics + per-slot unlocked lists.
-    struct GtListSpec { const char* field; const char* slotKey; };
-    static const GtListSpec kLists[] = {
-            {"unlockedCosmetics", ""},
-            {"unlockedHats", "hat"},
-            {"unlockedFaces", "face"},
-            {"unlockedBadges", "badge"},
-            {"unlockedHoldable", "holdable"},
-            {nullptr, nullptr}
-    };
-    for (int li = 0; kLists[li].field; li++) {
-        void* f = FindField(cls, kLists[li].field);
-        if (!f) continue;
-        void* list = nullptr;
-        if (!CReadRefField(inst, f, list) || !CReadable(list, 0x10)) continue;
-        for (auto& it : items) {
-            if (!it.obj) continue;
-            if (kLists[li].slotKey[0]) {
-                std::string sl = CLower(it.slot);
-                if (sl.find(kLists[li].slotKey) == std::string::npos) continue;
+    msSince("concat");
+    // 3) unlockedCosmetics + the matching per-category unlocked list.
+    if (useRaw) {
+        static const struct { int cat; const char* field; } kMap[] = {
+                {1, "unlockedHats"}, {3, "unlockedFaces"}, {2, "unlockedBadges"},
+                {4, "unlockedPaws"}, {6, "unlockedFurs"}, {7, "unlockedShirts"},
+                {10, "unlockedPants"}, {9, "unlockedArms"}, {8, "unlockedBacks"},
+                {5, "unlockedChests"}, {11, "unlockedTagFX"}, {12, "unlockedEars"},
+                {13, "unlockedNoses"}, {14, "unlockedGlasses"}, {15, "unlockedEyes"},
+                {16, "unlockedMouths"}, {17, "unlockedHair"}, {18, "unlockedFacialHair"},
+                {19, "unlockedNeck"}, {20, "unlockedHoverboards"},
+        };
+        void* uList = nullptr;
+        void* uf = FindField(cls, "unlockedCosmetics");
+        if (uf) CReadRefField(inst, uf, uList);
+        if (uList && !CReadable(uList, 0x10)) uList = nullptr;
+        void* catLists[21] = {};
+        for (auto& m : kMap) {
+            if (m.cat < 1 || m.cat > 20) continue;
+            void* f = FindField(cls, m.field);
+            void* l = nullptr;
+            if (f) CReadRefField(inst, f, l);
+            if (l && CReadable(l, 0x10)) catLists[m.cat] = l;
+        }
+        void* throwList = nullptr;
+        {
+            void* f = FindField(cls, "unlockedThrowables");
+            void* l = nullptr;
+            if (f) CReadRefField(inst, f, l);
+            if (l && CReadable(l, 0x10)) throwList = l;
+        }
+        // Explicit id sets + direct backing-array appends, one batch per list.
+        std::unordered_map<void*, CGtListBatch> batches;
+        auto getBatch = [&](void* list) -> CGtListBatch* {
+            auto it = batches.find(list);
+            if (it == batches.end()) {
+                CGtListBatch b;
+                b.init(list, cat.elemSize, cat.nameOff);
+                it = batches.emplace(list, b).first;
             }
-            if (CGTAddObjToList(list, it.obj)) listAdded++;
+            return it->second.ok ? &it->second : nullptr;
+        };
+        for (auto& it : items) {
+            if (it.idx < 0 || it.idx >= cat.count) continue;
+            const char* e = cat.elem(it.idx);
+            if (!e) continue;
+            void* targets[2] = {uList, nullptr};
+            if (it.cat >= 1 && it.cat <= 20)
+                targets[1] = (it.cat == 4 && it.thr) ? throwList : catLists[it.cat];
+            for (void* list : targets) {
+                if (!list) continue;
+                CGtListBatch* b = getBatch(list);
+                if (!b || b->have.count(it.id)) continue;
+                if (b->append(e)) {
+                    b->have.insert(it.id);
+                    g_cos.addedObjListIds.push_back({list, it.id});
+                    listAdded++;
+                }
+            }
+        }
+        for (auto& kv : batches) kv.second.flush();
+    } else if (haveCat) {
+        // Fallback for builds without raw list access: boxed Add path.
+        void* uf = FindField(cls, "unlockedCosmetics");
+        void* uList = nullptr;
+        if (uf) CReadRefField(inst, uf, uList);
+        static const struct { int cat; const char* field; } kMap[] = {
+                {1, "unlockedHats"}, {3, "unlockedFaces"}, {2, "unlockedBadges"},
+                {4, "unlockedPaws"}, {6, "unlockedFurs"}, {7, "unlockedShirts"},
+                {10, "unlockedPants"}, {9, "unlockedArms"}, {8, "unlockedBacks"},
+                {5, "unlockedChests"}, {11, "unlockedTagFX"}, {12, "unlockedEars"},
+                {13, "unlockedNoses"}, {14, "unlockedGlasses"}, {15, "unlockedEyes"},
+                {16, "unlockedMouths"}, {17, "unlockedHair"}, {18, "unlockedFacialHair"},
+                {19, "unlockedNeck"}, {20, "unlockedHoverboards"},
+        };
+        auto addTo = [&](void* list, const std::string& id, void* obj) {
+            if (!list || !CReadable(list, 0x10) || !obj) return;
+            void* lcls = CClassOf(list);
+            if (!lcls) return;
+            MethodRef add = FindMethod(lcls, "Add", {TS::Wildcard(0)}, false);
+            if (!add.valid()) return;
+            bool aok = false;
+            CCall(add, list, {CArg::Obj(obj)}, &aok, nullptr);
+            if (aok) {
+                g_cos.addedObjListIds.push_back({list, id});
+                listAdded++;
+            }
+        };
+        for (auto& it : items) {
+            if (it.idx < 0) continue;
+            void* obj = nullptr;
+            if (!CGTGetItem(cat, it.idx, obj)) continue;
+            CPins pin;
+            void* p = pin.add(obj);
+            addTo(uList, it.id, p);
+            const char* field = nullptr;
+            for (auto& m : kMap)
+                if (m.cat == it.cat) { field = m.field; break; }
+            if (it.cat == 4 && it.thr) field = "unlockedThrowables";
+            if (field) {
+                void* f = FindField(cls, field);
+                void* list = nullptr;
+                if (f) CReadRefField(inst, f, list);
+                addTo(list, it.id, p);
+            }
         }
     }
-    // 3) Catalog entry flags (owned/unlocked/purchased, zero cost, canTryOn).
-    for (auto& it : items) {
-        if (!it.obj) continue;
-        objs++;
-        if (CUnlockEntryFields(it.obj)) entrySets++;
-    }
+    msSince("lists");
     CGTRefreshWardrobe();
+    msSince("refresh");
     g_cos.unlockApplied = true;
     g_cos.lastError.clear();
-    Log("cos gt give-all: items=%zu objs=%d concat=+%d lists=+%d entries=%d",
-        items.size(), objs, concatAdded, listAdded, entrySets);
+    Log("cos gt give: ids=%zu cat=%d raw=%d owned=+%d concat=+%d lists=+%d rig=%p set=%p total=%lld ms",
+        items.size(), haveCat ? 1 : 0, useRaw ? 1 : 0, ownedAdded, concatAdded, listAdded, rig, owned,
+        (long long) std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - tStart).count());
     if (g_menu) {
-        g_menu->Notify("Gave " + std::to_string(items.size()) + " cosmetic(s) to you | allow-list +" +
-                       std::to_string(concatAdded) + " | unlocked lists +" + std::to_string(listAdded) +
-                       " | entries " + std::to_string(entrySets), 4.5f);
+        g_menu->Notify("GT cosmetics: " + std::to_string(items.size()) + " item(s) | owned +" +
+                       std::to_string(ownedAdded) + " | lists +" + std::to_string(listAdded) +
+                       " | allow-list +" + std::to_string(concatAdded), 4.5f);
     }
+}
+
+void CGTGiveAllToSelf(const std::vector<CosItem>& raw) {
+    std::vector<std::string> ids;
+    std::unordered_set<std::string> seen;
+    for (auto& it : raw) {
+        if (it.id.empty() || it.id == "NOTHING" || it.id == "null") continue;
+        if (seen.insert(it.id).second) ids.push_back(it.id);
+    }
+    if (ids.empty()) {
+        // Catalog may not have been scanned yet; read it directly.
+        void* cls = g_cos.adapterClass;
+        void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
+        GtCatalog cat;
+        if (cls && inst && CGTLoadCatalog(cls, inst, cat)) {
+            for (int i = 0; i < cat.count; i++) {
+                void* obj = nullptr;
+                if (!CGTGetItem(cat, i, obj)) continue;
+                std::string id = CGTItemName(cat, obj);
+                if (!id.empty() && seen.insert(id).second) ids.push_back(id);
+            }
+        }
+    }
+    if (ids.empty()) {
+        if (g_menu) g_menu->Notify("No Gorilla Tag cosmetics in the catalog to give", 3.f);
+        return;
+    }
+    CGTGiveIds(ids);
+}
+
+void CGTUnlockAll(const std::vector<CosItem>& raw) {
+    // GT UnlockItem is server-authoritative and O(n^2) (FindIndex + repeated
+    // string concat), so use the fast local owned-set/list path instead.
+    CGTGiveAllToSelf(raw);
 }
 
 void CGTUnequipIds(const std::vector<std::string>& ids) {
@@ -2200,7 +2714,7 @@ void CUnlockAll() {
 }
 
 void CGiveAllToSelf() {
-    CDetect(true);
+    CDetect(false);
     if (g_cos.adapter == CA_GT) {
         std::vector<CosItem> raw;
         for (auto& s : g_cos.slots)
@@ -2239,7 +2753,7 @@ void CUnlockSelected() {
     int flat = CFlatBase(g_cos.slotIdx) + g_cos.itemIdx;
     bool ok = false;
     if (g_cos.adapter == CA_GT) {
-        CGTUnlockAll({*it});
+        CGTGiveIds({it->id});
         return;
     }
     if (g_cos.adapter == CA_GENERIC) ok = CUnlockOne(*it, flat);
@@ -2310,6 +2824,22 @@ void CClearAllImpl(bool notifyUser) {
 }
 
 void CRestoreGeneric() {
+    if (!g_cos.addedObjListIds.empty()) {
+        GtCatalog cat;
+        bool haveCat = false;
+        if (g_cos.adapter == CA_GT) {
+            void* cls = g_cos.adapterClass;
+            void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
+            if (cls && inst) haveCat = CGTLoadCatalog(cls, inst, cat) && cat.hasRaw();
+        }
+        std::unordered_map<void*, std::unordered_set<std::string>> byList;
+        for (auto& it : g_cos.addedObjListIds)
+            if (it.list) byList[it.list].insert(it.id);
+        for (auto& kv : byList)
+            if (kv.first && IsAlive(kv.first))
+                CGTListRemoveIds(kv.first, kv.second, haveCat ? &cat : nullptr);
+        g_cos.addedObjListIds.clear();
+    }
     for (auto it = g_cos.addedObjListItems.rbegin(); it != g_cos.addedObjListItems.rend(); ++it) {
         void* list = it->first;
         void* obj = it->second;
@@ -2369,7 +2899,8 @@ bool CRestoreCore() {
             break;
         case CA_GT:
             any = !g_cos.savedStrings.empty() || !g_cos.savedBools.empty() ||
-                  !g_cos.savedInts.empty() || !g_cos.addedObjListItems.empty();
+                  !g_cos.savedInts.empty() || !g_cos.addedObjListItems.empty() ||
+                  !g_cos.addedObjListIds.empty() || !g_cos.addedListItems.empty();
             CRestoreGeneric();
             if (any) CGTRefreshWardrobe();
             break;
@@ -2554,10 +3085,10 @@ void Menu::BuildCosmeticMods() {
         CGiveAllToSelf();
     }, nullptr, {}, true, nullptr,
         "Auto-detects the cosmetic system, then gives every detected item to you locally. "
-        "Gorilla Tag: adds every catalog id to concatStringCosmeticsAllowed, adds every item to "
-        "unlockedCosmetics plus the slot lists, clears owned/cost flags and refreshes the "
-        "wardrobe. Generic games: runs the unlock/owned path. Never calls Purchase/Buy. Use "
-        "Restore Saved Cosmetics to undo.");
+        "Gorilla Tag: adds every catalog id to VRRig._playerOwnedCosmetics (the IsItemAllowed "
+        "gate) and concatStringCosmeticsAllowed, fills unlockedCosmetics plus every category "
+        "list, and refreshes the wardrobe once. Generic games: runs the unlock/owned path. "
+        "Never calls Purchase/Buy. Use Restore Saved Cosmetics to undo.");
     AddMod(3, "cos_unlock_all", "Unlock All Cosmetics", ModType::Action, nullptr, [this]() {
         CUnlockAll();
     }, nullptr, {}, true, nullptr,

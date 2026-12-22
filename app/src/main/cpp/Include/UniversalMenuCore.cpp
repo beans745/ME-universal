@@ -1,6 +1,5 @@
 ﻿#include "UniversalMenu.hpp"
 #include "Soundboard.hpp"
-#include "Emotes.hpp"
 #include <cstdio>
 
 namespace UM {
@@ -95,13 +94,12 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v4.4.0 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v4.5.0 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     BuildMods();
     ApplyBuiltinDescriptions();
     SB::Init();
-    EM::Init(*this);
     InstallHooks();
     initialized = true;
     Log("initialized: game=%s cats=%zu mods=%d ui=%d tm=%d image=%d xr=%d input=%d",
@@ -205,14 +203,14 @@ void Menu::Tick() {
     if (open) HandleMenuPointer();
     else {
         UpdatePointerDot(Vector3(0, 0, 0), false, Color(1, 1, 1, 1));
-        EM::HandleWheelInput(*this);
         if (input.clickEdge) HandleWorldClick();
     }
 
     ModsTick(dt, realDt);
 
+    if (!open && searchTyping) CloseSearchKeyboard(false);
     if (uiCreated) {
-        bool wantKb = open && SB::TtsKeyboardOpen();
+        bool wantKb = open && (SB::TtsKeyboardOpen() || searchTyping);
         if (wantKb != kbUiShown) SetKeyboardUiVisible(wantKb);
         if (kbUiShown) RefreshKeyboard(realDt);
     }
@@ -865,7 +863,7 @@ void Menu::UpdateInput() {
             v = XRNodeVec2(CIP_Primary2DAxis, 5);
             in.rightStick = (std::fabs(v.x) > 0.02f || std::fabs(v.y) > 0.02f) ? v : Vector2(0, 0);
             in.leftTrigger = XRNodeFloat(CIP_TriggerFloat, 4) > 0.45f;
-            // Left controller secondary button (Y): hold to open the emote wheel.
+            // Left controller secondary button (Y).
             in.leftSecondary = XRNodeBool(CIP_SecondaryButtonPress, 4);
             v = XRNodeVec2(CIP_Primary2DAxis, 4);
             in.leftStick = (std::fabs(v.x) > 0.02f || std::fabs(v.y) > 0.02f) ? v : Vector2(0, 0);
@@ -874,11 +872,16 @@ void Menu::UpdateInput() {
             in.hasRay = false;
             if (aimHandT && IsAlive(aimHandT)) {
                 Vector3 o = GetPosition(aimHandT);
-                // Gorilla Tag's right-hand controller transform is the OpenXR grip pose:
-                // +Z runs along the handle (straight up when held normally), +X points out
-                // the back of the gorilla hand and -X out the palm/front. Using forward shot
-                // the pointer upward; using +X shot it out the back of the hand.
-                Vector3 d = Normalized(isGt ? -GetRight(aimHandT) : GetForward(aimHandT));
+                // Gorilla Tag's right-hand controller transform is the OpenXR grip pose.
+                // Measured live while aiming at the menu: +X points out the back of the
+                // hand, -X out of the palm, +Z is up along the handle, and -Y (Up) is
+                // the forward pointing axis toward the panel. The controller's real aim
+                // pose is pitched ~24 degrees up from -Y toward +Z (the OpenXR grip to
+                // aim-pose offset), which matches the camera-forward calibration vector
+                // (-Y + 0.44*+Z). ±X sent the pointer out the palm/back of the hand and
+                // ±Z sent it out the side.
+                Vector3 d = Normalized(isGt ? (-GetUp(aimHandT) + GetForward(aimHandT) * 0.44f)
+                                             : GetForward(aimHandT));
                 if (Length(d) > 0.5f) {
                     in.ray.origin = o;
                     in.ray.direction = d;
@@ -899,7 +902,8 @@ void Menu::UpdateInput() {
                     Quaternion trackToWorld = Mul(camQ, Inv(hq));
                     Vector3 origin = GetPosition(camT) + Rotate(trackToWorld, rp - hp);
                     Quaternion wq = Mul(trackToWorld, rq);
-                    Vector3 d = Normalized(Rotate(wq, isGt ? Vector3(-1, 0, 0) : Vector3(0, 0, 1)));
+                    Vector3 d = Normalized(Rotate(wq, isGt ? Normalized(Vector3(0, -1, 0.44f))
+                                                            : Vector3(0, 0, 1)));
                     if (Length(d) > 0.5f) {
                         in.ray.origin = origin;
                         in.ray.direction = d;
@@ -942,7 +946,8 @@ void Menu::UpdateInput() {
                 in.hasRay = false;
                 if (aimHandT && IsAlive(aimHandT)) {
                     Vector3 o = GetPosition(aimHandT);
-                    Vector3 d = Normalized(isGt ? -GetRight(aimHandT) : GetForward(aimHandT));
+                    Vector3 d = Normalized(isGt ? (-GetUp(aimHandT) + GetForward(aimHandT) * 0.44f)
+                                                 : GetForward(aimHandT));
                     if (Length(d) > 0.5f) {
                         in.ray.origin = o;
                         in.ray.direction = d;
@@ -1072,16 +1077,15 @@ bool Menu::IsOurObject(void* go) {
 }
 
 // v4.2 curation: keep only the requested feature set.
-//  - Cat 3 is now Cosmetics (cos_* only): all local gun mods are removed.
-//  - Cat 8 is now Emotes (emote_* only): local spawners/FX/builder mods removed.
-//  - Cat 12 keeps network pranks (troll_net_*) plus the universal lag mods (lag_*).
+//  - Cat 3 is Cosmetics (cos_* only): all local gun mods are removed.
+//  - Emotes are removed entirely.
+//  - Cat 11 keeps network pranks (troll_net_*) plus the universal lag mods (lag_*).
 //  - Client-side monster spawners (gunmonster / monster_*) are removed everywhere.
 static bool IsModIdAllowed(int cat, const char* id) {
     if (!id || !*id) return false;
     if (strcmp(id, "gunmonster") == 0 || strncmp(id, "monster_", 8) == 0) return false;
     if (cat == 3) return strncmp(id, "cos_", 4) == 0;
-    if (cat == 8) return strncmp(id, "emote_", 6) == 0;
-    if (cat == 12) return strncmp(id, "troll_net_", 10) == 0 || strncmp(id, "lag_", 4) == 0;
+    if (cat == 11) return strncmp(id, "troll_net_", 10) == 0 || strncmp(id, "lag_", 4) == 0;
     return true;
 }
 
@@ -1340,7 +1344,6 @@ void Menu::ResetAllMods() {
     // cycle reset below cannot restart mic playback on the first file.
     if (ddOpenSlot >= 0) CloseDropdown(false);
     SB::Reset();
-    EM::Reset(*this);
     for (auto& c : cats) {
         for (auto& m : c.mods) {
             if (m.type == ModType::Toggle && m.enabled) {
@@ -1658,7 +1661,6 @@ void Menu::ModsTick(float d, float rd) {
     } else {
         hasLastPos = false;
     }
-    EM::Tick(*this, realDt);
 }
 
 } // namespace UM

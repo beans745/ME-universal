@@ -61,7 +61,7 @@ struct InputState {
     bool rightTrigger = false, rightTriggerPrev = false, rightTriggerEdge = false;
     bool rightSecondary = false, rightSecondaryPrev = false, rightSecondaryEdge = false;
     bool rightGrip = false, leftTrigger = false;
-    // Left controller secondary button (Y) / desktop Y key: hold to open the emote wheel.
+    // Left controller secondary button (Y) / desktop Y key.
     bool leftSecondary = false, leftSecondaryPrev = false, leftSecondaryEdge = false;
     Vector2 leftStick{0.f, 0.f}, rightStick{0.f, 0.f};
     bool mouseLeft = false, mouseLeftPrev = false, mouseLeftEdge = false;
@@ -1085,7 +1085,11 @@ public:
         void* glowGo = nullptr; void* glowRend = nullptr; void* glowMat = nullptr;
         void* coreGo = nullptr; void* coreRend = nullptr; void* coreMat = nullptr;
         bool active = false;
+        bool latched = false;
         float phase = 0.f;
+        Vector3 anchorPos;
+        Quaternion anchorRot;
+        float anchorSize = 1.f;
     };
     CoolPlat coolPlatL, coolPlatR;
     std::vector<CoolPlat> coolSpawned;
@@ -1156,7 +1160,6 @@ public:
     void SetSliderValue(Mod& m, float v, bool notifyChange = false);
     Mod* FindMod(const char* id);
     void BuildMods();
-    void BuildEmoteMods();
     void BuildUniversalExtras();
     void BuildMainMods();
     void BuildMovementMods();
@@ -1461,6 +1464,9 @@ public:
     UiText homeT, backT;
     void BuildTrollMods();
     void TrollTick(float rd);
+    void TrollTargetCycle(int dir);
+    void TrollTargetBurst(int kind);
+    void TrollTargetKick();
     // ---- v4.3: universal network lag + auto-detected cosmetics
     void BuildLagMods();
     void LagTick(float rd);
@@ -1512,6 +1518,21 @@ public:
     bool pointerLineColValid = false;
     Vector3 pointerLineP0{}, pointerLineP1{};
     Color pointerLineCol{1, 1, 1, 1};
+
+    // ---- v4.5: searchable mod list (appended to preserve offsets)
+    struct SearchHit { int cat = 0; int mod = 0; };
+    bool searchActive = false;
+    bool searchTyping = false;
+    std::string searchQuery, searchDraft, searchBackup;
+    std::vector<SearchHit> searchHits;
+    int searchEpoch = -1;
+    UiImage searchBg;
+    UiText searchT;
+    void RefreshSearchHits();
+    void OpenSearchKeyboard();
+    void CloseSearchKeyboard(bool commit);
+    void ExitSearch();
+    bool SearchActive() const { return searchActive; }
 };
 
 extern Menu* g_menu;

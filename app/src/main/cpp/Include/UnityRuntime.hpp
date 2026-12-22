@@ -188,6 +188,7 @@ using Fn_class_get_type = const void* (*)(const void*);
 using Fn_class_get_methods = const void* (*)(const void*, void**);
 using Fn_class_get_fields = const void* (*)(const void*, void**);
 using Fn_class_get_flags = uint32_t (*)(const void*);
+using Fn_class_value_size = int32_t (*)(const void*, uint32_t*);
 using Fn_class_is_assignable_from = bool (*)(const void*, const void*);
 using Fn_method_get_name = const char* (*)(const void*);
 using Fn_method_get_param_count = uint32_t (*)(const void*);
@@ -250,6 +251,7 @@ struct Api {
     Fn_class_get_methods class_get_methods = nullptr;
     Fn_class_get_fields class_get_fields = nullptr;
     Fn_class_get_flags class_get_flags = nullptr;
+    Fn_class_value_size class_value_size = nullptr;
     Fn_class_is_assignable_from class_is_assignable_from = nullptr;
     Fn_method_get_name method_get_name = nullptr;
     Fn_method_get_param_count method_get_param_count = nullptr;

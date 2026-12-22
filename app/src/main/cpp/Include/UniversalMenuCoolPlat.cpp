@@ -150,41 +150,50 @@ void Menu::CoolPlatUpdate(CoolPlat& p, bool held, bool left, float rd) {
         if (p.glowGo && IsAlive(p.glowGo) && ActiveSelf(p.glowGo)) SetActive(p.glowGo, false);
         if (p.coreGo && IsAlive(p.coreGo) && ActiveSelf(p.coreGo)) SetActive(p.coreGo, false);
         p.active = false;
+        p.latched = false;
         return;
     }
 
     if (!p.go) {
         CoolPlatCreate(p, left);
         if (!p.go) return;
+        p.latched = false;
     }
 
-    void* ht = FindHandTransform(!left);
-    Vector3 pos;
-    if (ht && IsAlive(ht)) {
-        pos = GetPosition(ht) + Vector3(0.f, -0.08f, 0.f);
-    } else if (camT && IsAlive(camT)) {
-        Vector3 right = GetRight(camT);
-        pos = GetPosition(camT) + right * (left ? -0.35f : 0.35f) + Vector3(0.f, -0.4f, 0.f) +
-              GetForward(camT) * 0.35f;
-    } else {
-        pos = PlayerPos() + Vector3(left ? -0.35f : 0.35f, -0.4f, 0.4f);
-    }
+    if (!p.latched) {
+        void* ht = FindHandTransform(!left);
+        Vector3 pos;
+        if (ht && IsAlive(ht)) {
+            pos = GetPosition(ht) + Vector3(0.f, -0.08f, 0.f);
+        } else if (camT && IsAlive(camT)) {
+            Vector3 right = GetRight(camT);
+            pos = GetPosition(camT) + right * (left ? -0.35f : 0.35f) + Vector3(0.f, -0.4f, 0.f) +
+                  GetForward(camT) * 0.35f;
+        } else {
+            pos = PlayerPos() + Vector3(left ? -0.35f : 0.35f, -0.4f, 0.4f);
+        }
 
-    Quaternion rot = Identity();
-    if (camT && IsAlive(camT)) {
-        Vector3 fwd = GetForward(camT);
-        if (std::fabs(fwd.x) > 1e-4f || std::fabs(fwd.z) > 1e-4f)
-            rot = Euler(0.f, std::atan2(fwd.x, fwd.z) * 57.29578f, 0.f);
-    }
+        Quaternion rot = Identity();
+        if (camT && IsAlive(camT)) {
+            Vector3 fwd = GetForward(camT);
+            if (std::fabs(fwd.x) > 1e-4f || std::fabs(fwd.z) > 1e-4f)
+                rot = Euler(0.f, std::atan2(fwd.x, fwd.z) * 57.29578f, 0.f);
+        }
 
-    float ps = platformSize > 0.1f ? platformSize : 1.f;
-    SetPlatTransform(p.go, pos, rot, Vector3(0.62f * ps, 0.055f, 0.62f * ps));
-    if (p.glowGo && IsAlive(p.glowGo))
-        SetPlatTransform(p.glowGo, pos + Vector3(0.f, -0.045f, 0.f), rot,
-                         Vector3(0.82f * ps, 0.022f, 0.82f * ps));
-    if (p.coreGo && IsAlive(p.coreGo))
-        SetPlatTransform(p.coreGo, pos + Vector3(0.f, 0.035f, 0.f), rot,
-                         Vector3(0.11f * ps, 0.070f, 0.66f * ps));
+        p.anchorPos = pos;
+        p.anchorRot = rot;
+        p.anchorSize = platformSize > 0.1f ? platformSize : 1.f;
+        p.latched = true;
+
+        float ps = p.anchorSize;
+        SetPlatTransform(p.go, pos, rot, Vector3(0.62f * ps, 0.055f, 0.62f * ps));
+        if (p.glowGo && IsAlive(p.glowGo))
+            SetPlatTransform(p.glowGo, pos + Vector3(0.f, -0.045f, 0.f), rot,
+                             Vector3(0.82f * ps, 0.022f, 0.82f * ps));
+        if (p.coreGo && IsAlive(p.coreGo))
+            SetPlatTransform(p.coreGo, pos + Vector3(0.f, 0.035f, 0.f), rot,
+                             Vector3(0.11f * ps, 0.070f, 0.66f * ps));
+    }
 
     if (!ActiveSelf(p.go)) SetActive(p.go, true);
     if (p.glowGo && IsAlive(p.glowGo) && !ActiveSelf(p.glowGo)) SetActive(p.glowGo, true);
@@ -222,6 +231,7 @@ void Menu::CoolPlatformsOff() {
         if (p.glowGo && IsAlive(p.glowGo) && ActiveSelf(p.glowGo)) SetActive(p.glowGo, false);
         if (p.coreGo && IsAlive(p.coreGo) && ActiveSelf(p.coreGo)) SetActive(p.coreGo, false);
         p.active = false;
+        p.latched = false;
     };
     off(coolPlatL);
     off(coolPlatR);

@@ -1617,7 +1617,7 @@ static void HStaticStatusSummary() {
     void* rr = HInvokeGet(FindMethod(HPhotonClass(), "get_CloudRegion", {}, false), nullptr, nullptr, &rok);
     if (rok && rr) region = ReadStringRaw(rr);
     if (region.empty()) region = "?";
-    std::string s = "ME v4.4.0 | mods=" + std::to_string(HCountMods(m)) +
+    std::string s = "ME v4.5.0 | mods=" + std::to_string(HCountMods(m)) +
                     " | room=" + (inRoom ? "yes" : "no") + (master ? "*" : "") +
                     " | players=" + players + " | region=" + region +
                     " | admin=" + (m->netAdminOn ? "on" : "off") +
@@ -3197,11 +3197,11 @@ void Menu::BuildHugeMods() {
                " mods | 30 themes | 11 styles | 16 UI SFX | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
         "Shows the v4.0 huge-update summary with the live mod count, theme/style/UI SFX totals and the always-on web GUI note.");
-    AddMod(0, "m_about41", "About ME universal v4.4.0", ModType::Action, nullptr, [this]() {
-        Notify("ME universal v4.4.0 | " + std::to_string(HCountMods(this)) +
-               " mods | game lag: real RPC/effect spam + prefab storm | auto cosmetics | 64 emotes + Hold-Y Emote Wheel | 13 tabs | always-on Web GUI", 5.f);
+    AddMod(0, "m_about41", "About ME universal v4.5.0", ModType::Action, nullptr, [this]() {
+        Notify("ME universal v4.5.0 | " + std::to_string(HCountMods(this)) +
+               " mods | game lag: real RPC/effect spam + prefab storm | auto cosmetics | menu search | 12 tabs | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
-        "Shows the v4.4.0 summary with the live mod count: stealth injection (renamed in-process agent mapping and threads, no desktop server or listening port), game-lag rework that discovers real networked RPC methods on PhotonView components and calls them on the selected player's game (Game RPC Storm / Game Effect Spam), auto-detected networked prefab storms, legacy network flood fallbacks, auto-detected in-game cosmetics (GT, TDiB, FG and generic scanners), the 64 emotes plus the Fortnite-style world-space Emote Wheel, 13 tabs and the always-on Web GUI.");
+        "Shows the v4.5.0 summary with the live mod count: stealth injection (renamed in-process agent mapping and threads, no desktop server or listening port), game-lag rework that discovers real networked RPC methods on PhotonView components and calls them on the selected player's game (Game RPC Storm / Game Effect Spam), auto-detected networked prefab storms, legacy network flood fallbacks, auto-detected in-game cosmetics (GT, TDiB, FG and generic scanners), menu search, 12 tabs and the always-on Web GUI.");
 
     // ======================= MOVEMENT (1) =======================
     addBump(1, "mv_fly_plus", "Fly Speed +", "flyspeed", +1, 1,
@@ -3535,42 +3535,42 @@ void Menu::BuildHugeMods() {
         "Shows the soundboard / robot-voice status line: file library count, selected sound, mic/preview/TTS state, upload URL and auto-start state.");
 
     // ======================= FUN (8) =======================
-    AddMod(8, "fun_sphere_aim", "Spawn Plain Sphere at Aim", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "fun_sphere_aim", "Spawn Plain Sphere at Aim", ModType::Action, nullptr, [this]() {
         SpawnFunBall(true, true, false);
         Notify("Spawned plain sphere at aim", 1.6f);
     }, nullptr, {}, false, nullptr,
         "Spawns one white dynamic sphere at the aim point using the shared Fun spawner.");
-    AddMod(8, "fun_cube_aim", "Spawn Plain Cube at Aim", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "fun_cube_aim", "Spawn Plain Cube at Aim", ModType::Action, nullptr, [this]() {
         SpawnFunBall(false, true, false);
         Notify("Spawned plain cube at aim", 1.6f);
     }, nullptr, {}, false, nullptr,
         "Spawns one white dynamic cube at the aim point using the shared Fun spawner.");
-    AddMod(8, "fun_sphere_color", "Spawn Rainbow Sphere at Aim", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "fun_sphere_color", "Spawn Rainbow Sphere at Aim", ModType::Action, nullptr, [this]() {
         SpawnFunBall(true, true, true);
         Notify("Spawned rainbow sphere at aim", 1.6f);
     }, nullptr, {}, false, nullptr,
         "Spawns one dynamic sphere at the aim point with a random bright color.");
-    AddMod(8, "fun_cube_color", "Spawn Rainbow Cube at Aim", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "fun_cube_color", "Spawn Rainbow Cube at Aim", ModType::Action, nullptr, [this]() {
         SpawnFunBall(false, true, true);
         Notify("Spawned rainbow cube at aim", 1.6f);
     }, nullptr, {}, false, nullptr,
         "Spawns one dynamic cube at the aim point with a random bright color.");
-    AddMod(8, "fun_clear_all", "Clear All Fun Spawned Objects", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "fun_clear_all", "Clear All Fun Spawned Objects", ModType::Action, nullptr, [this]() {
         ClearFunObjects();
         Notify("Fun spawned objects cleared", 1.8f);
     }, nullptr, {}, false, nullptr,
         "Destroys every object tracked by the Fun spawner system and clears cube-rain/meteor toggles.");
-    AddMod(8, "fun_fireworks_now", "Fireworks Burst Now", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "fun_fireworks_now", "Fireworks Burst Now", ModType::Action, nullptr, [this]() {
         SpawnFireworks();
         Notify("Fireworks burst launched", 1.6f);
     }, nullptr, {}, false, nullptr,
         "Launches a firework burst from the aim point using the shared firework count setting.");
-    AddMod(8, "fun_wall_aim", "Spawn Wall at Aim", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "fun_wall_aim", "Spawn Wall at Aim", ModType::Action, nullptr, [this]() {
         SpawnWallAtAim();
         Notify("Wall spawned at aim", 1.6f);
     }, nullptr, {}, false, nullptr,
         "Spawns a solid dynamic wall at the aim point via the shared Wall Spawner helper.");
-    AddMod(8, "fun_platform_feet", "Spawn Platform at Feet", ModType::Action, nullptr, [this]() {
+    AddMod(-1, "fun_platform_feet", "Spawn Platform at Feet", ModType::Action, nullptr, [this]() {
         SpawnPlatformAtFeet();
         Notify("Platform spawned at feet", 1.6f);
     }, nullptr, {}, false, nullptr,
@@ -3589,36 +3589,36 @@ void Menu::BuildHugeMods() {
             "Steps the Fun Spawn Interval slider down by one increment (faster repeat spawns).");
 
     // ======================= SETTINGS (9) =======================
-    addBump(9, "set_anim_plus", "Animation Speed +", "animspeed", +1, 1,
+    addBump(8, "set_anim_plus", "Animation Speed +", "animspeed", +1, 1,
             "Steps the Animation Speed slider up by one increment (speeds up menu open/close/hover animations).");
-    addBump(9, "set_anim_minus", "Animation Speed -", "animspeed", -1, 1,
+    addBump(8, "set_anim_minus", "Animation Speed -", "animspeed", -1, 1,
             "Steps the Animation Speed slider down by one increment.");
-    addBump(9, "set_opacity_plus", "Menu Opacity +", "opacity", +1, 2,
+    addBump(8, "set_opacity_plus", "Menu Opacity +", "opacity", +1, 2,
             "Steps the Menu Opacity slider up by two increments.");
-    addBump(9, "set_opacity_minus", "Menu Opacity -", "opacity", -1, 2,
+    addBump(8, "set_opacity_minus", "Menu Opacity -", "opacity", -1, 2,
             "Steps the Menu Opacity slider down by two increments.");
-    addBump(9, "set_uiscale_plus", "UI Scale Multiplier +", "uiscaleslider", +1, 1,
+    addBump(8, "set_uiscale_plus", "UI Scale Multiplier +", "uiscaleslider", +1, 1,
             "Steps the UI Scale Multiplier slider up by one increment.");
-    addBump(9, "set_uiscale_minus", "UI Scale Multiplier -", "uiscaleslider", -1, 1,
+    addBump(8, "set_uiscale_minus", "UI Scale Multiplier -", "uiscaleslider", -1, 1,
             "Steps the UI Scale Multiplier slider down by one increment.");
-    addBump(9, "set_uidist_plus", "UI Distance Multiplier +", "uidistslider", +1, 1,
+    addBump(8, "set_uidist_plus", "UI Distance Multiplier +", "uidistslider", +1, 1,
             "Steps the UI Distance Multiplier slider up by one increment (menu moves further away).");
-    addBump(9, "set_uidist_minus", "UI Distance Multiplier -", "uidistslider", -1, 1,
+    addBump(8, "set_uidist_minus", "UI Distance Multiplier -", "uidistslider", -1, 1,
             "Steps the UI Distance Multiplier slider down by one increment (menu moves closer).");
-    addStep(9, "set_theme_next", "Next UI Theme", "theme", +1, true,
+    addStep(8, "set_theme_next", "Next UI Theme", "theme", +1, true,
             "Cycles the full 30-theme UI Theme list forward with wraparound (same as the Main tab Theme row).");
-    addStep(9, "set_theme_prev", "Previous UI Theme", "theme", -1, true,
+    addStep(8, "set_theme_prev", "Previous UI Theme", "theme", -1, true,
             "Cycles the full 30-theme UI Theme list backward with wraparound.");
-    addStep(9, "set_transition_next", "Next Page Transition", "uitransition", +1, true,
+    addStep(8, "set_transition_next", "Next Page Transition", "uitransition", +1, true,
             "Cycles the Page Transition Style forward: Slide, Fade, Zoom, Bounce.");
-    addStep(9, "set_transition_prev", "Previous Page Transition", "uitransition", -1, true,
+    addStep(8, "set_transition_prev", "Previous Page Transition", "uitransition", -1, true,
             "Cycles the Page Transition Style backward.");
-    AddMod(9, "set_sfx_preview", "Preview Action UI Sound", ModType::Action, nullptr, [this]() {
+    AddMod(8, "set_sfx_preview", "Preview Action UI Sound", ModType::Action, nullptr, [this]() {
         PlayUiSound(Menu::SFX_ACTION);
         Notify("UI SFX preview: Action sound", 1.6f);
     }, nullptr, {}, false, nullptr,
         "Plays the Action interface sound once using the active UI Sound Pack, pitch and volume settings.");
-    AddMod(9, "set_preset_minimal", "UI Preset: Minimal / Calm", ModType::Action, nullptr, [this]() {
+    AddMod(8, "set_preset_minimal", "UI Preset: Minimal / Calm", ModType::Action, nullptr, [this]() {
         HSetCycle(this, "theme", 8);
         HSetCycle(this, "uistyle", 4);
         HSetCycle(this, "uitransition", 1);
@@ -3629,7 +3629,7 @@ void Menu::BuildHugeMods() {
         Notify("Minimal preset: Mono theme + Minimal style + Fade, ambient/glow off, Reduce Motion on", 3.4f);
     }, nullptr, {}, false, nullptr,
         "Applies a calm, low-GPU look: Mono theme, Minimal style, Fade transitions, Ambient UI Animations and Reactive UI Glow OFF, Reduce Motion ON. Use the Fancy preset or Reset UI Settings to revert.");
-    AddMod(9, "set_preset_fancy", "UI Preset: Fancy / Animated", ModType::Action, nullptr, [this]() {
+    AddMod(8, "set_preset_fancy", "UI Preset: Fancy / Animated", ModType::Action, nullptr, [this]() {
         HSetCycle(this, "theme", 0);
         HSetCycle(this, "uistyle", 3);
         HSetCycle(this, "uitransition", 3);
@@ -3640,7 +3640,7 @@ void Menu::BuildHugeMods() {
         Notify("Fancy preset: Galaxy theme + Glass style + Bounce, ambient/glow on", 3.4f);
     }, nullptr, {}, false, nullptr,
         "Applies the showcase look: Galaxy theme, Glass style, Bounce transitions, Ambient UI Animations and Reactive UI Glow ON, Reduce Motion OFF.");
-    AddMod(9, "set_refresh_ui", "Queue UI Layout Refresh", ModType::Action, nullptr, [this]() {
+    AddMod(8, "set_refresh_ui", "Queue UI Layout Refresh", ModType::Action, nullptr, [this]() {
         uiDirtyLayout = true;
         uiDirtyText = true;
         nextHeaderRefresh = 0.f;
@@ -3649,24 +3649,24 @@ void Menu::BuildHugeMods() {
         "Marks the menu layout, labels and FPS/header text dirty so the next frame rebuilds positions and text without destroying the UI.");
 
     // ======================= SERVER (10): ADMIN / OWNER =======================
-    AddMod(10, "srv_admin_priv", "Admin / Owner Privileges", ModType::Toggle, [this](bool on) {
+    AddMod(9, "srv_admin_priv", "Admin / Owner Privileges", ModType::Toggle, [this](bool on) {
         HugeAdminApply(on, true);
     }, nullptr, nullptr, {}, false, nullptr,
         "Master switch for the universal privilege giver. While ON it syncs Photon player custom properties (admin/isAdmin, owner/isOwner, moderator, developer, role, rank, permissions, privilege, level per Privilege Mode), scans non-menu MonoBehaviours for matching bool/int admin/owner fields and patches them, and requests master client while in a room. Restores saved custom properties and original field values when switched OFF or reset. Strictly best-effort: many games ignore these keys, so use private lobbies (anti-cheat/ban risk).");
-    AddMod(10, "srv_admin_mode", "Privilege Mode", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+    AddMod(9, "srv_admin_mode", "Privilege Mode", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         HAdminSetMode(this, idx);
     }, {"Admin+Owner", "Admin", "Owner", "Moderator", "Developer"}, false, nullptr,
         "Chooses which privilege keys/flags the giver applies: Admin+Owner (default), Admin only, Owner only, Moderator only or Developer only. Switching while enabled restores previous properties/fields and reapplies the new mask immediately.");
-    AddMod(10, "srv_admin_master", "Request Master Client (Admin)", ModType::Action, nullptr, [this]() {
+    AddMod(9, "srv_admin_master", "Request Master Client (Admin)", ModType::Action, nullptr, [this]() {
         bool ok = HAdminRequestMaster();
         Notify(ok ? "Master client request sent" : "SetMasterClient failed/unavailable (in room?)", 2.4f);
         if (!ok) PlayUiSound(Menu::SFX_ERROR);
     }, nullptr, {}, false, nullptr,
         "Calls PhotonNetwork.SetMasterClient(LocalPlayer) with the local Photon player through reflection (same request the master toggle retries while privileges are ON).");
-    AddMod(10, "srv_admin_props", "Show Admin Properties", ModType::Action, nullptr, [this]() { HugeShowAdminProps(); },
+    AddMod(9, "srv_admin_props", "Show Admin Properties", ModType::Action, nullptr, [this]() { HugeShowAdminProps(); },
            nullptr, {}, false, nullptr,
            "Notifies your local Photon custom properties (all admin/owner/role/permissions keys with values and count), the number of locally patched fields, and a short room-properties summary.");
-    AddMod(10, "srv_admin_reapply", "Reapply / Rescan Privileges", ModType::Action, nullptr, [this]() {
+    AddMod(9, "srv_admin_reapply", "Reapply / Rescan Privileges", ModType::Action, nullptr, [this]() {
         if (!netAdminOn) {
             Notify("Turn 'Admin / Owner Privileges' ON first", 2.4f);
             PlayUiSound(Menu::SFX_ERROR);
@@ -3675,14 +3675,14 @@ void Menu::BuildHugeMods() {
         HugeAdminApply(true, true);
     }, nullptr, {}, false, nullptr,
         "Re-sends the synced privilege custom properties, rescans scene MonoBehaviours for new admin/owner fields, reapplies local field overrides and retries the master client request.");
-    AddMod(10, "srv_admin_clear", "Clear Synced Admin Props (One-Shot)", ModType::Action, nullptr, [this]() {
+    AddMod(9, "srv_admin_clear", "Clear Synced Admin Props (One-Shot)", ModType::Action, nullptr, [this]() {
         bool had = g_adminPropsApplied || !g_adminSavedProps.empty();
         bool ok = HugeSetSyncedPrivileges(false);
         Notify(had && ok ? "Synced admin properties cleared (originals restored)" : (had ? "Clear synced props failed/unsupported" : "No synced admin properties to clear"), 2.6f);
         if (had && !ok) PlayUiSound(Menu::SFX_ERROR);
     }, nullptr, {}, false, nullptr,
         "One-shot removal of the admin/owner keys from your local Photon custom properties: sends null values (falling back to false/0 when the server rejects nulls) and restores any original values that existed before the giver ran.");
-    AddMod(10, "srv_admin_patchlocal", "Scan & Patch Local Admin Fields", ModType::Action, nullptr, [this]() {
+    AddMod(9, "srv_admin_patchlocal", "Scan & Patch Local Admin Fields", ModType::Action, nullptr, [this]() {
         if (!api.class_get_fields || !api.field_set_value) {
             Notify("IL2CPP field reflection unavailable", 2.2f);
             PlayUiSound(Menu::SFX_ERROR);
@@ -3700,14 +3700,14 @@ void Menu::BuildHugeMods() {
         }
     }, nullptr, {}, false, nullptr,
         "Scans up to 1400 live non-menu MonoBehaviour instances for bool/int fields whose normalized names match admin/owner/moderator/developer/vip/host/creator/staff/privilege/role/rank/permission/level patterns and patches them to true or 1/-1/99 according to Privilege Mode. Original values are saved for restore; no Photon calls are made.");
-    AddMod(10, "srv_admin_restorelocal", "Restore Local Admin Fields", ModType::Action, nullptr, [this]() {
+    AddMod(9, "srv_admin_restorelocal", "Restore Local Admin Fields", ModType::Action, nullptr, [this]() {
         int n = (int) g_adminFields.size();
         HAdminRestoreFields();
         netAdminFlagCount = 0;
         Notify(n > 0 ? ("Restored " + std::to_string(n) + " local admin flag field(s)") : "No local admin flag fields to restore", 2.4f);
     }, nullptr, {}, false, nullptr,
         "Puts every locally patched admin/owner bool/int field back to the exact value saved before the patch and releases the GC roots holding those objects.");
-    AddMod(10, "srv_admin_status", "Admin Giver Status", ModType::Action, nullptr, [this]() {
+    AddMod(9, "srv_admin_status", "Admin Giver Status", ModType::Action, nullptr, [this]() {
         std::string s = std::string("Admin giver ") + (netAdminOn ? "ON" : "OFF") +
                         " | mode=" + HAdminModeName(netAdminMode) +
                         " | syncedProps=" + std::to_string(g_adminPropsApplied ? g_adminSavedProps.size() : 0) +
@@ -3720,31 +3720,31 @@ void Menu::BuildHugeMods() {
         "Shows the complete admin/owner giver state: on/off, active privilege mode, number of saved/synced custom properties, number of patched local fields, master-client request flag and the last apply summary.");
 
     // ======================= SERVER (10): ROOM CONTROL =======================
-    AddMod(10, "srv_room_info", "Show Server Info", ModType::Action, nullptr, [this]() { ShowServerInfo(); },
+    AddMod(9, "srv_room_info", "Show Server Info", ModType::Action, nullptr, [this]() { ShowServerInfo(); },
            nullptr, {}, false, nullptr,
            "Displays Photon connection state, room name and player count, cloud region, ping, lobby player count, local nickname and server address.");
-    AddMod(10, "srv_room_players", "Show Player List", ModType::Action, nullptr, [this]() { ShowPlayerList(); },
+    AddMod(9, "srv_room_players", "Show Player List", ModType::Action, nullptr, [this]() { ShowPlayerList(); },
            nullptr, {}, false, nullptr,
            "Lists up to eight players in the current room with nickname, actor number and a * marker for the master client.");
-    AddMod(10, "srv_room_master", "Request Master Client", ModType::Action, nullptr, [this]() { NetSetMaster(); },
+    AddMod(9, "srv_room_master", "Request Master Client", ModType::Action, nullptr, [this]() { NetSetMaster(); },
            nullptr, {}, false, nullptr,
            "Requests master client authority through PhotonNetwork.SetMasterClient(LocalPlayer).");
-    AddMod(10, "srv_room_kickall", "Kick All Players", ModType::Action, nullptr, [this]() { NetKickAll(); },
+    AddMod(9, "srv_room_kickall", "Kick All Players", ModType::Action, nullptr, [this]() { NetKickAll(); },
            nullptr, {}, true, nullptr,
            "DANGEROUS: requests master client and calls PhotonNetwork.CloseConnection on every other player. Private lobbies only; griefing / anti-cheat / ban risk.");
-    AddMod(10, "srv_room_lagall", "Lag All Players", ModType::Action, nullptr, [this]() { NetLagAll(); },
+    AddMod(9, "srv_room_lagall", "Lag All Players", ModType::Action, nullptr, [this]() { NetLagAll(); },
            nullptr, {}, true, nullptr,
            "DANGEROUS: repeatedly requests master client and calls PhotonNetwork.DestroyPlayerObjects for other players, then flushes outgoing commands. Private lobbies only; griefing / anti-cheat / ban risk.");
-    AddMod(10, "srv_room_disconnect", "Disconnect Photon", ModType::Action, nullptr, [this]() { HStaticPhotonDisconnect(); },
+    AddMod(9, "srv_room_disconnect", "Disconnect Photon", ModType::Action, nullptr, [this]() { HStaticPhotonDisconnect(); },
            nullptr, {}, false, nullptr,
            "Calls PhotonNetwork.Disconnect() and reports whether the call was accepted (leaves/disconnects the lobby session).");
-    AddMod(10, "srv_room_reconnect", "Reconnect Photon", ModType::Action, nullptr, [this]() { HStaticPhotonReconnect(); },
+    AddMod(9, "srv_room_reconnect", "Reconnect Photon", ModType::Action, nullptr, [this]() { HStaticPhotonReconnect(); },
            nullptr, {}, false, nullptr,
            "Tries PhotonNetwork.Reconnect(), then ReconnectAndRejoin() if the plain reconnect method is unavailable.");
-    AddMod(10, "srv_room_rejoin", "Reconnect and Rejoin Room", ModType::Action, nullptr, [this]() { HStaticReconnectAndRejoin(); },
+    AddMod(9, "srv_room_rejoin", "Reconnect and Rejoin Room", ModType::Action, nullptr, [this]() { HStaticReconnectAndRejoin(); },
            nullptr, {}, false, nullptr,
            "Calls PhotonNetwork.ReconnectAndRejoin() directly to return to the last room.");
-    AddMod(10, "srv_room_region", "Region Lock (Connect Region)", ModType::Cycle, nullptr, nullptr, [this](int idx) {
+    AddMod(9, "srv_room_region", "Region Lock (Connect Region)", ModType::Cycle, nullptr, nullptr, [this](int idx) {
         int ci = idx < 0 ? 0 : (idx > 3 ? 3 : idx);
         if (ci == 0) {
             netRegionLockOn = false;
@@ -3761,7 +3761,7 @@ void Menu::BuildHugeMods() {
         }
     }, {"Off", "US", "USW", "EU"}, false, nullptr,
         "Selects a Photon cloud region (us, usw, eu) and calls PhotonNetwork.ConnectToRegion(region); Off clears the lock. Use the Re-apply action to reconnect to the selected region later.");
-    AddMod(10, "srv_room_region_reapply", "Re-apply Region Lock", ModType::Action, nullptr, [this]() {
+    AddMod(9, "srv_room_region_reapply", "Re-apply Region Lock", ModType::Action, nullptr, [this]() {
         int ci = 0;
         if (Mod* r = FindMod("srv_room_region")) ci = r->cycleIndex;
         if (ci <= 0 || ci > 3) {
@@ -3776,39 +3776,39 @@ void Menu::BuildHugeMods() {
         if (!ok) PlayUiSound(Menu::SFX_ERROR);
     }, nullptr, {}, false, nullptr,
         "Re-calls PhotonNetwork.ConnectToRegion for the region currently selected in the Region Lock cycle (does nothing when Region Lock is Off).");
-    AddMod(10, "srv_room_ping", "Show Ping / Region", ModType::Action, nullptr, [this]() { HStaticShowPing(); },
+    AddMod(9, "srv_room_ping", "Show Ping / Region", ModType::Action, nullptr, [this]() { HStaticShowPing(); },
            nullptr, {}, false, nullptr,
            "Shows PhotonNetwork.GetPing() in milliseconds, the current cloud region and whether you are currently in a room.");
-    AddMod(10, "srv_room_props_show", "Show Room Properties", ModType::Action, nullptr, [this]() { HStaticShowRoomProps(); },
+    AddMod(9, "srv_room_props_show", "Show Room Properties", ModType::Action, nullptr, [this]() { HStaticShowRoomProps(); },
            nullptr, {}, false, nullptr,
            "Reads Room.CustomProperties from the current Photon room and prints its key count plus up to six key=value entries.");
-    AddMod(10, "srv_room_props_set", "Set ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(true); },
+    AddMod(9, "srv_room_props_set", "Set ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(true); },
            nullptr, {}, false, nullptr,
            "Calls Room.SetCustomProperties to publish ME room keys (meUniversal, admin, isAdmin, me) so every player in the room sees them. Requires room property authority (usually the master client); private lobbies only.");
-    AddMod(10, "srv_room_props_clear", "Clear ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(false); },
+    AddMod(9, "srv_room_props_clear", "Clear ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(false); },
            nullptr, {}, false, nullptr,
            "Clears the ME room keys (meUniversal, admin, isAdmin, me) via Room.SetCustomProperties using empty string / false values (null entries are never sent because they crash Photon's property entry scan).");
 
     // ======================= SERVER (10): SYNC & EVENTS =======================
-    AddMod(10, "srv_event_ping", "Raise Event: Ping (code 1)", ModType::Action, nullptr, [this]() { HugeNetEvent(0); },
+    AddMod(9, "srv_event_ping", "Raise Event: Ping (code 1)", ModType::Action, nullptr, [this]() { HugeNetEvent(0); },
            nullptr, {}, true, nullptr,
            "DANGER: calls PhotonNetwork.RaiseEvent with event code 1 (byte), a Hashtable payload {me, kind=Ping, t, value=1}, RaiseEventOptions.Default and Reliable SendOptions. Private lobbies only; unknown event codes can disturb other clients or anti-cheat.");
-    AddMod(10, "srv_event_priv", "Raise Event: Privilege/Role (code 2)", ModType::Action, nullptr, [this]() { HugeNetEvent(1); },
+    AddMod(9, "srv_event_priv", "Raise Event: Privilege/Role (code 2)", ModType::Action, nullptr, [this]() { HugeNetEvent(1); },
            nullptr, {}, true, nullptr,
            "DANGER: calls PhotonNetwork.RaiseEvent with event code 2 and a Hashtable payload containing role=admin, admin/isAdmin/owner/isOwner=true, permissions=-1 and level=99 (client-side only; other clients will ignore unknown codes). Private lobbies only.");
-    AddMod(10, "srv_event_presence", "Raise Event: Presence (code 3)", ModType::Action, nullptr, [this]() { HugeNetEvent(2); },
+    AddMod(9, "srv_event_presence", "Raise Event: Presence (code 3)", ModType::Action, nullptr, [this]() { HugeNetEvent(2); },
            nullptr, {}, true, nullptr,
            "DANGER: calls PhotonNetwork.RaiseEvent with event code 3 and a presence Hashtable containing your Photon nickname and kind=Presence. Private lobbies only.");
-    AddMod(10, "srv_event_countdown", "Raise Event: Countdown (code 4)", ModType::Action, nullptr, [this]() { HugeNetEvent(3); },
+    AddMod(9, "srv_event_countdown", "Raise Event: Countdown (code 4)", ModType::Action, nullptr, [this]() { HugeNetEvent(3); },
            nullptr, {}, true, nullptr,
            "DANGER: calls PhotonNetwork.RaiseEvent with event code 4 and a payload {kind=Countdown, value=10}. Private lobbies only.");
-    AddMod(10, "srv_event_broadcast", "Raise Event: Broadcast (code 5)", ModType::Action, nullptr, [this]() { HugeNetEvent(4); },
+    AddMod(9, "srv_event_broadcast", "Raise Event: Broadcast (code 5)", ModType::Action, nullptr, [this]() { HugeNetEvent(4); },
            nullptr, {}, true, nullptr,
            "DANGER: calls PhotonNetwork.RaiseEvent with event code 5 and a payload {kind=Broadcast, message='ME universal v4.0'}. Private lobbies only.");
-    AddMod(10, "srv_event_keepalive", "Raise Event: Keep-Alive (code 6)", ModType::Action, nullptr, [this]() { HugeNetEvent(5); },
+    AddMod(9, "srv_event_keepalive", "Raise Event: Keep-Alive (code 6)", ModType::Action, nullptr, [this]() { HugeNetEvent(5); },
            nullptr, {}, true, nullptr,
            "DANGER: calls PhotonNetwork.RaiseEvent with event code 6 and a payload {kind=Keep-Alive, value=1}. Private lobbies only.");
-    AddMod(10, "srv_event_burst", "Event Burst: 5x Ping", ModType::Action, nullptr, [this]() {
+    AddMod(9, "srv_event_burst", "Event Burst: 5x Ping", ModType::Action, nullptr, [this]() {
         int sent = 0;
         for (int i = 0; i < 5; i++)
             if (HugeNetEventEx(0, false)) sent++;
@@ -3821,16 +3821,16 @@ void Menu::BuildHugeMods() {
         }
     }, nullptr, {}, true, nullptr,
         "DANGER: sends five Reliable RaiseEvent calls with event code 1 (Ping) in a row to test event throughput. Private lobbies only.");
-    AddMod(10, "srv_sync_auto_presence", "Auto Presence Keep-Alive", ModType::Toggle, [this](bool on) {
+    AddMod(9, "srv_sync_auto_presence", "Auto Presence Keep-Alive", ModType::Toggle, [this](bool on) {
         g_autoPresenceOn = on;
         g_autoPresenceNext = 0.f;
         Notify(on ? "Auto presence keep-alive ON (code 3 every 5s in room)" : "Auto presence keep-alive OFF", 2.2f);
     }, nullptr, nullptr, {}, true, nullptr,
         "DANGER: while ON and in a Photon room, raises event code 3 (Presence) every 5 seconds via RaiseEvent. Private lobbies only; disable on reset/panic.");
-    AddMod(10, "srv_sync_room_snapshot", "Room Snapshot Summary", ModType::Action, nullptr, [this]() { HStaticDetailedSummary(); },
+    AddMod(9, "srv_sync_room_snapshot", "Room Snapshot Summary", ModType::Action, nullptr, [this]() { HStaticDetailedSummary(); },
            nullptr, {}, false, nullptr,
            "Notifies a detailed snapshot: room name, player count, global lobby count, master, region, ping, loaded mods, admin giver counters and web GUI state.");
-    AddMod(10, "srv_sync_combo", "Broadcast Presence + Role Events", ModType::Action, nullptr, [this]() {
+    AddMod(9, "srv_sync_combo", "Broadcast Presence + Role Events", ModType::Action, nullptr, [this]() {
         bool a = HugeNetEventEx(1, false);
         bool b = HugeNetEventEx(2, false);
         Notify(std::string("Broadcast events: role=") + (a ? "sent" : "fail") + " presence=" + (b ? "sent" : "fail"), 2.6f);
@@ -3839,25 +3839,25 @@ void Menu::BuildHugeMods() {
         "DANGER: raises event code 2 (Privilege/Role payload) then code 3 (Presence) without separate notifications. Private lobbies only.");
 
     // ======================= SERVER (10): PLAYERS =======================
-    AddMod(10, "srv_player_list", "List Players + Properties", ModType::Action, nullptr, [this]() { HStaticShowPlayerDetails(); },
+    AddMod(9, "srv_player_list", "List Players + Properties", ModType::Action, nullptr, [this]() { HStaticShowPlayerDetails(); },
            nullptr, {}, false, nullptr,
            "Lists players in the room with nickname, actor number, master marker and any matching privilege keys found in each player's CustomProperties.");
-    AddMod(10, "srv_player_local", "Local Player Info", ModType::Action, nullptr, [this]() { HStaticLocalPlayerInfo(); },
+    AddMod(9, "srv_player_local", "Local Player Info", ModType::Action, nullptr, [this]() { HStaticLocalPlayerInfo(); },
            nullptr, {}, false, nullptr,
            "Shows your local Photon player nickname, actor number, master flag, UserId and a summary of your own CustomProperties.");
-    AddMod(10, "srv_player_props", "Show Local Custom Properties", ModType::Action, nullptr, [this]() { HStaticLocalPropsShow(); },
+    AddMod(9, "srv_player_props", "Show Local Custom Properties", ModType::Action, nullptr, [this]() { HStaticLocalPropsShow(); },
            nullptr, {}, false, nullptr,
            "Prints the full key count and up to eight key=value entries from your local Photon player's CustomProperties table.");
-    AddMod(10, "srv_player_master_name", "Show Master Player", ModType::Action, nullptr, [this]() { HStaticMasterName(); },
+    AddMod(9, "srv_player_master_name", "Show Master Player", ModType::Action, nullptr, [this]() { HStaticMasterName(); },
            nullptr, {}, false, nullptr,
            "Scans PhotonNetwork.PlayerList for the player with IsMasterClient set and reports their nickname, actor number and privilege properties.");
-    AddMod(10, "srv_player_actors", "List Actor Numbers", ModType::Action, nullptr, [this]() { HStaticActorSummary(); },
+    AddMod(9, "srv_player_actors", "List Actor Numbers", ModType::Action, nullptr, [this]() { HStaticActorSummary(); },
            nullptr, {}, false, nullptr,
            "Notifies a compact list of up to 12 players with nickname, #actor number and * master marker (no property parsing).");
-    AddMod(10, "srv_player_priv_props", "Scan Players for Privilege Props", ModType::Action, nullptr, [this]() { HStaticPrivPropsSummary(); },
+    AddMod(9, "srv_player_priv_props", "Scan Players for Privilege Props", ModType::Action, nullptr, [this]() { HStaticPrivPropsSummary(); },
            nullptr, {}, false, nullptr,
            "Iterates every player in the room, checks their CustomProperties for admin/owner/role/permissions/rank/vip/privilege keys and reports only players that have at least one.");
-    AddMod(10, "srv_player_summary", "Detailed Server Summary", ModType::Action, nullptr, [this]() { HStaticDetailedSummary(); },
+    AddMod(9, "srv_player_summary", "Detailed Server Summary", ModType::Action, nullptr, [this]() { HStaticDetailedSummary(); },
            nullptr, {}, false, nullptr,
            "Shows room name, player/lobby counts, master, region/ping, total loaded mods, admin giver state and web GUI state in one line.");
 
@@ -4038,238 +4038,66 @@ void Menu::BuildHugeMods() {
 // v4.1: Trolling tab (category 12) - chaos aura, spawn pranks, network pranks
 // ===========================================================================
 void Menu::BuildTrollMods() {
-    const int c = 12;
+    const int c = 11;
 
-    // ---------------- Chaos & Auras ----------------
-    AddMod(c, "troll_chaos_aura", "Chaos Aura", ModType::Toggle, [this](bool on) {
-        trollChaosOn = on;
-        trollChaosNext = 0.f;
-        trollChaosStep = 0;
-        Notify(on ? "Chaos Aura ON: random physics pranks around you" : "Chaos Aura OFF", 2.0f);
-    }, nullptr, nullptr, {}, false, nullptr,
-        "While ON, fires a random physics prank around you every Chaos Aura Interval (0.2-3.0s): Launch Nearby, Push Pulse, Shockwave Out, Pull Pulse, Shockwave In or Fireworks. Purely local physics on non-player Rigidbodies with no Photon calls; turn OFF or reset to stop.");
-
-    AddSlider(c, "troll_chaos_rate", "Chaos Aura Interval", 0.2f, 3.0f, 0.1f, 0.8f, [this](float v) {
-        trollChaosRate = v < 0.2f ? 0.2f : (v > 3.f ? 3.f : v);
-    }, "s", 1,
-        "Seconds between Chaos Aura pulses while the Chaos Aura toggle is ON (0.2s to 3.0s, default 0.8s). Lower values are more chaotic and create more physics forces.");
-
-    AddMod(c, "troll_chaos_launch", "Launch Nearby Objects", ModType::Action, nullptr, [this]() { LaunchNearby(); },
-        nullptr, {}, false, nullptr,
-        "Launches every non-player Rigidbody within 2.2x the Aura Radius outward and upward using the current Shove Force, capped at 60 objects, and reports how many moved.");
-
-    AddMod(c, "troll_chaos_push", "Push Aura Pulse", ModType::Action, nullptr, [this]() { AuraPush(); },
-        nullptr, {}, false, nullptr,
-        "Pushes all non-player Rigidbodies inside the Aura Radius away from your camera with Aura Force plus an upward lift, throttled internally to one pulse per 0.12s. Local physics only.");
-
-    AddMod(c, "troll_chaos_pull", "Pull Aura Pulse", ModType::Action, nullptr, [this]() { AuraPull(); },
-        nullptr, {}, false, nullptr,
-        "Pulls all non-player Rigidbodies inside 2.2x the Aura Radius toward a focus point ahead of your camera using Aura Force and a small upward lift.");
-
-    AddMod(c, "troll_chaos_shockout", "Shockwave Outward", ModType::Action, nullptr, [this]() { Shockwave(false); },
-        nullptr, {}, false, nullptr,
-        "Applies a 20-force outward blast plus upward pop to every non-player Rigidbody within 16m of your camera, waking and un-freezing up to 60 objects.");
-
-    AddMod(c, "troll_chaos_shockin", "Shockwave Inward", ModType::Action, nullptr, [this]() { Shockwave(true); },
-        nullptr, {}, false, nullptr,
-        "Implodes every non-player Rigidbody within 16m of your camera toward the center with a 14-force pull plus upward pop, waking and un-freezing up to 60 objects.");
-
-    AddMod(c, "troll_chaos_freeze", "Freeze Nearby Objects", ModType::Action, nullptr, [this]() { FreezeNearby(); },
-        nullptr, {}, false, nullptr,
-        "Makes non-player Rigidbodies within 1.75x the Aura Radius kinematic and zeroes their velocity (up to 50 objects). Frozen bodies are restored by Reset All Mods.");
-
-    AddMod(c, "troll_chaos_slow", "Slow Nearby Objects", ModType::Action, nullptr, [this]() { SlowNearby(); },
-        nullptr, {}, false, nullptr,
-        "Damps linear and angular velocity of non-player Rigidbodies within 1.9x the Aura Radius by about 22-25 percent per click for a sticky, syrupy feel.");
-
-    // ---------------- Spawn Pranks ----------------
-    AddMod(c, "troll_spawn_auto_fire", "Auto Fireworks Show", ModType::Toggle, [this](bool on) {
-        trollAutoFireOn = on;
-        trollFireNext = 0.f;
-        Notify(on ? "Auto Fireworks ON (every 2.2-3.4s)" : "Auto Fireworks OFF", 2.0f);
-    }, nullptr, nullptr, {}, false, nullptr,
-        "While ON, repeatedly launches SpawnFireworks at your aim point every 2.2-3.4 seconds with a burst of colored sparks. Sparks are capped at 70 live objects so they clean themselves up.");
-
-    AddMod(c, "troll_spawn_fireworks", "Fireworks Surprise", ModType::Action, nullptr, [this]() { SpawnFireworks(); },
-        nullptr, {}, false, nullptr,
-        "Launches one colorful firework burst at your aim point (or 5m ahead if nothing is hit) with colored sparks flying outward and upward.");
-
-    AddMod(c, "troll_spawn_ballpit", "Ball Pit Around Me", ModType::Action, nullptr, [this]() {
-        InputState saved = input;
-        Vector3 base = PlayerPos() + Vector3(0.f, 1.4f, 0.f);
-        for (int i = 0; i < 8; i++) {
-            float a = (float) i * 0.785398f;
-            input.hasRay = true;
-            input.ray.origin = base;
-            input.ray.direction = Normalized(Vector3(std::cos(a) * 0.85f, -0.35f, std::sin(a) * 0.85f));
-            SpawnFunBall(true, true, true);
-        }
-        input = saved;
-        Notify("Ball pit: 8 rainbow balls around you", 2.0f);
-        Haptic(0.4f, 0.05f);
-    }, nullptr, {}, false, nullptr,
-        "Spawns eight random-colored fun balls in a ring around you by temporarily aiming the spawn ray downward in eight directions, then restores your real aim ray.");
-
-    AddMod(c, "troll_spawn_ballshower", "Ball Shower at Aim", ModType::Action, nullptr, [this]() {
-        for (int i = 0; i < 10; i++) SpawnFunBall(true, true, true);
-        Notify("Ball shower: 10 balls at aim", 2.0f);
-        Haptic(0.4f, 0.05f);
-    }, nullptr, {}, false, nullptr,
-        "Drops ten random-colored physics balls at your aim point (or 3m ahead) in one burst; stacked balls push each other apart.");
-
-    AddMod(c, "troll_spawn_cubeshower", "Cube Shower at Aim", ModType::Action, nullptr, [this]() {
-        for (int i = 0; i < 10; i++) SpawnFunBall(false, true, true);
-        Notify("Cube shower: 10 cubes at aim", 2.0f);
-        Haptic(0.4f, 0.05f);
-    }, nullptr, {}, false, nullptr,
-        "Drops ten random-colored physics cubes at your aim point (or 3m ahead) in one burst.");
-
-    AddMod(c, "troll_spawn_rainbow_ball", "Rainbow Ball at Aim", ModType::Action, nullptr, [this]() { SpawnFunBall(true, true, true); },
-        nullptr, {}, false, nullptr,
-        "Spawns a single random-colored (rainbow-hue) physics ball at your aim point with a bright overlay material.");
-
-    AddMod(c, "troll_spawn_rainbow_cube", "Rainbow Cube at Aim", ModType::Action, nullptr, [this]() { SpawnFunBall(false, true, true); },
-        nullptr, {}, false, nullptr,
-        "Spawns a single random-colored (rainbow-hue) physics cube at your aim point with a bright overlay material.");
-
-    AddMod(c, "troll_spawn_wall", "Wall in Front of Aim", ModType::Action, nullptr, [this]() { SpawnWallAtAim(); },
-        nullptr, {}, false, nullptr,
-        "Builds a 4x3 wall of colored blocks at your aim point (or 4.5m ahead) using the current Wall Size setting.");
-
-    AddMod(c, "troll_spawn_platform", "Platform at Feet", ModType::Action, nullptr, [this]() { SpawnPlatformAtFeet(); },
-        nullptr, {}, false, nullptr,
-        "Spawns a cool hand platform under your feet using the current Platform Color/style so you can stand on it or prank friends with it.");
-
-    AddMod(c, "troll_spawn_grease", "Grease Nearby Objects", ModType::Toggle, [this](bool on) {
-        trollGreaseOn = on;
-        if (on) {
-            trollGreaseSavedDrag = objDragAdd;
-            float want = trollGreaseSavedDrag > 2.2f ? trollGreaseSavedDrag : 2.2f;
-            ApplyObjectDrag(want);
-            trollGreaseNext = realNow + 1.0f;
-            Notify("Grease ON: world objects slide like ice", 2.0f);
-        } else {
-            float want = trollGreaseSavedDrag > 2.2f ? trollGreaseSavedDrag : 2.2f;
-            if (objDragActive && std::fabs(objDragAdd - want) < 0.002f)
-                ApplyObjectDrag(trollGreaseSavedDrag);
-            Notify("Grease OFF", 1.8f);
-        }
-    }, nullptr, nullptr, {}, false, nullptr,
-        "Adds ice-like linear drag to every non-player Rigidbody in the scene (drag raised to at least +2.2, re-applied to new objects every 0.9s while ON). OFF restores saved drag values unless you changed the World Object Drag slider in the meantime. Local physics only.");
-
-    AddMod(c, "troll_spawn_clean", "Clean Up My Pranks", ModType::Action, nullptr, [this]() {
-        ClearFunObjects();
-        Notify("Pranks cleared (spawned balls, cubes, walls and sparks removed)", 2.2f);
-    }, nullptr, {}, false, nullptr,
-        "Destroys all fun objects spawned by the Fun and Trolling tabs (balls, cubes, walls, fireworks and rain) and turns off cube/meteor rain.");
-
-    // ---------------- Network Pranks (private lobby only) ----------------
-    AddMod(c, "troll_net_event_presence", "Fake Presence Broadcast", ModType::Action, nullptr, [this]() { HugeNetEventEx(2, true); },
+    // Trolling is remote-only: every action below resolves another player in
+    // the lobby and makes that player's own game do the work. Nothing here
+    // spawns local props or changes your own movement.
+    AddMod(c, "lag_target_effect", "Prank: Effect Spam", ModType::Action, nullptr, [this]() { TrollTargetBurst(0); },
         nullptr, {}, true, nullptr,
-        "DANGER: raises Photon event code 3 (Presence) with a Hashtable payload containing your nickname and kind=Presence. Private lobbies only; raises unknown events other clients may ignore.");
-
-    AddMod(c, "troll_net_event_countdown", "Fake Countdown Event", ModType::Action, nullptr, [this]() { HugeNetEventEx(3, true); },
+        "Sends a burst of real effect/sound/particle RPCs to the current Target's own client, making their game play effects and churn memory. Use Target Mode or Target: Next/Previous to pick a single player. DANGER: private/offline lobbies only.");
+    AddMod(c, "lag_target_rpc", "Prank: RPC Storm", ModType::Action, nullptr, [this]() { TrollTargetBurst(1); },
         nullptr, {}, true, nullptr,
-        "DANGER: raises Photon event code 4 (Countdown) with a payload {kind=Countdown, value=10}. Private lobbies only.");
-
-    AddMod(c, "troll_net_event_broadcast", "Fake Broadcast Event", ModType::Action, nullptr, [this]() { HugeNetEventEx(4, true); },
+        "Sends a burst of real game [PunRPC] calls to the current Target's client so their game executes gameplay methods repeatedly. Use Target Mode or Target: Next/Previous to pick a single player. DANGER: private/offline lobbies only.");
+    AddMod(c, "lag_target_prefab", "Prank: Prefab Storm at Target", ModType::Action, nullptr, [this]() { TrollTargetBurst(2); },
         nullptr, {}, true, nullptr,
-        "DANGER: raises Photon event code 5 (Broadcast) with kind=Broadcast and the message 'ME universal v4.0'. Private lobbies only.");
+        "Spawns real networked prefabs at the current Target's position and lets the game instantiate/deserialize them on every client. The storm follows the target, so they get the worst of it. DANGER: private/offline lobbies only.");
+    AddMod(c, "lag_target_events", "Prank: Event Burst", ModType::Action, nullptr, [this]() { TrollTargetBurst(3); },
+        nullptr, {}, true, nullptr,
+        "Sends a burst of targeted Photon events to the current Target's client. Use Target Mode or Target: Next/Previous to pick a single player. DANGER: private/offline lobbies only.");
+    AddMod(c, "lag_target_burst", "Prank: Lag Burst", ModType::Action, nullptr, [this]() { TrollTargetBurst(4); },
+        nullptr, {}, true, nullptr,
+        "Runs one immediate lag burst with the current Target and Lag Method. This is the same traffic as Lag Flood, just one shot. DANGER: private/offline lobbies only.");
+    AddMod(c, "lag_target_kick", "Prank: Kick Player", ModType::Action, nullptr, [this]() { TrollTargetKick(); },
+        nullptr, {}, true, nullptr,
+        "Requests master client and calls PhotonNetwork.CloseConnection on the current single Target. Set Target Mode to Nearest/Aimed/Selected first. DANGER: private/offline lobbies only; the target may lose their session.");
 
-    AddMod(c, "troll_net_event_burst", "Event Ping Burst x5", ModType::Action, nullptr, [this]() {
+    // Lobby-wide pranks that are still felt by other people.
+    AddMod(c, "troll_net_event_presence", "Lobby: Fake Presence Event", ModType::Action, nullptr, [this]() { HugeNetEventEx(2, true); },
+        nullptr, {}, true, nullptr,
+        "DANGER: raises Photon event code 3 (Presence) with a fake nickname/kind payload that other clients receive. Private lobbies only.");
+    AddMod(c, "troll_net_event_countdown", "Lobby: Fake Countdown Event", ModType::Action, nullptr, [this]() { HugeNetEventEx(3, true); },
+        nullptr, {}, true, nullptr,
+        "DANGER: raises Photon event code 4 (Countdown) with a fake value so other clients see a countdown event. Private lobbies only.");
+    AddMod(c, "troll_net_event_broadcast", "Lobby: Fake Broadcast Event", ModType::Action, nullptr, [this]() { HugeNetEventEx(4, true); },
+        nullptr, {}, true, nullptr,
+        "DANGER: raises Photon event code 5 (Broadcast) with a fake message to everyone in the room. Private lobbies only.");
+    AddMod(c, "troll_net_event_burst", "Lobby: Event Ping Burst x5", ModType::Action, nullptr, [this]() {
         int sent = 0;
         for (int i = 0; i < 5; i++)
             if (HugeNetEventEx(0, false)) sent++;
-        if (sent > 0) {
-            Notify("Prank burst: " + std::to_string(sent) + "x Ping event sent", 2.2f);
-        } else {
-            Notify("Prank burst failed (RaiseEvent unavailable / not in room)", 2.4f);
-            PlayUiSound(Menu::SFX_ERROR);
-        }
+        if (sent > 0) Notify("Lobby prank: " + std::to_string(sent) + "x Ping event sent", 2.2f);
+        else { Notify("Lobby prank failed (RaiseEvent unavailable / not in room)", 2.4f); PlayUiSound(Menu::SFX_ERROR); }
     }, nullptr, {}, true, nullptr,
-        "DANGER: sends five Reliable RaiseEvent calls with event code 1 (Ping) in a row. Private lobbies only.");
-
-    AddMod(c, "troll_net_auto_broadcast", "Auto Broadcast Events", ModType::Toggle, [this](bool on) {
+        "DANGER: sends five Reliable RaiseEvent calls with event code 1 (Ping) to the room. Private lobbies only.");
+    AddMod(c, "troll_net_auto_broadcast", "Lobby: Auto Broadcast Events", ModType::Toggle, [this](bool on) {
         trollAutoBroadcastOn = on;
         trollBcastNext = 0.f;
-        Notify(on ? "Auto Broadcast ON: role/presence/countdown/broadcast every 8s (private lobby)" : "Auto Broadcast OFF", 2.2f);
+        Notify(on ? "Auto Broadcast ON: fake room events every 8s" : "Auto Broadcast OFF", 2.2f);
     }, nullptr, nullptr, {}, true, nullptr,
-        "DANGER: while ON and in a Photon room, raises one event every 8 seconds cycling through codes 2-5 (Privilege/Role, Presence, Countdown, Broadcast). Private lobbies only; disable or reset to stop.");
-
-    AddMod(c, "troll_net_kickall", "Kick Everyone (Private Lobby)", ModType::Action, nullptr, [this]() { NetKickAll(); },
+        "DANGER: while ON and in a Photon room, raises a fake event every 8 seconds so other players keep receiving room event traffic. Private lobbies only.");
+    AddMod(c, "troll_net_kickall", "Lobby: Kick Everyone", ModType::Action, nullptr, [this]() { NetKickAll(); },
         nullptr, {}, true, nullptr,
-        "DANGER: calls PhotonNetwork.CloseConnection / kick logic on every other player through the shared NetKickAll helper. Private lobbies only; other players may lose their session.");
-
-    AddMod(c, "troll_net_lagall", "Lag Everyone (Private Lobby)", ModType::Action, nullptr, [this]() { NetLagAll(); },
+        "DANGER: requests master client and calls PhotonNetwork.CloseConnection on every other player. Private lobbies only; other players may lose their session.");
+    AddMod(c, "troll_net_lagall", "Lobby: Lag Everyone", ModType::Action, nullptr, [this]() { NetLagAll(); },
         nullptr, {}, true, nullptr,
-        "DANGER: hammers the shared Lag All helper to flood Photon traffic and lag other players. Private lobbies only.");
-
-    AddMod(c, "troll_net_master", "Grab Master Client", ModType::Action, nullptr, [this]() { NetSetMaster(); },
-        nullptr, {}, false, nullptr,
-        "Requests master client authority (PhotonNetwork.SetMasterClient on the local player) with the shared server helper. Private lobbies only.");
-
-    AddMod(c, "troll_net_disconnect", "Disconnect From Lobby", ModType::Action, nullptr, [this]() { HStaticPhotonDisconnect(); },
-        nullptr, {}, true, nullptr,
-        "DANGER: calls PhotonNetwork.Disconnect to leave the current room/lobby immediately. Private lobbies only.");
-
-    AddMod(c, "troll_net_reconnect", "Reconnect Photon", ModType::Action, nullptr, [this]() { HStaticPhotonReconnect(); },
-        nullptr, {}, true, nullptr,
-        "DANGER: calls PhotonNetwork.Reconnect to re-establish the Photon connection. Private lobbies only.");
-
-    AddMod(c, "troll_net_rejoin", "Reconnect & Rejoin Room", ModType::Action, nullptr, [this]() { HStaticReconnectAndRejoin(); },
-        nullptr, {}, true, nullptr,
-        "DANGER: calls PhotonNetwork.ReconnectAndRejoin to reconnect and rejoin the last room. Private lobbies only.");
-
-    AddMod(c, "troll_net_admin_on", "Enable Admin + Owner Giver", ModType::Action, nullptr, [this]() { HugeAdminApply(true, true); },
-        nullptr, {}, false, nullptr,
-        "Turns ON the universal Admin / Owner privilege giver (syncs admin/owner Photon custom properties, patches local admin/owner fields and requests master client). Best-effort and game-dependent: many games ignore it. Private lobbies only; anti-cheat/ban risk.");
-
-    AddMod(c, "troll_net_admin_off", "Disable Admin + Owner Giver", ModType::Action, nullptr, [this]() { HugeAdminApply(false, true); },
-        nullptr, {}, false, nullptr,
-        "Turns OFF the Admin / Owner privilege giver and restores saved Photon custom properties and locally patched admin/owner fields.");
-
-    AddMod(c, "troll_net_players", "Show Player List", ModType::Action, nullptr, [this]() { ShowPlayerList(); },
-        nullptr, {}, false, nullptr,
-        "Shows the current Photon room player list with nicknames, actor numbers and master marker using the shared ShowPlayerList helper.");
-
-    AddMod(c, "troll_net_room_props_set", "Tag ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(true); },
-        nullptr, {}, false, nullptr,
-        "Publishes ME room custom properties (meUniversal, admin, isAdmin, me) through Room.SetCustomProperties so everyone in the room can see them. Usually needs master client; private lobbies only.");
-
-    AddMod(c, "troll_net_room_props_clear", "Clear ME Room Properties", ModType::Action, nullptr, [this]() { HStaticRoomProps(false); },
-        nullptr, {}, false, nullptr,
-        "Clears the ME room keys (meUniversal, admin, isAdmin, me) via Room.SetCustomProperties using empty string / false values (nulls crash Photon's entry scan). Private lobbies only.");
-
-    AddMod(c, "troll_net_room_props_show", "Show Room Properties", ModType::Action, nullptr, [this]() { HStaticShowRoomProps(); },
-        nullptr, {}, false, nullptr,
-        "Reads Room.CustomProperties from the current Photon room and reports the key count plus up to six key=value entries.");
+        "DANGER: hammers Photon player-object destruction traffic to lag every other player in the room. Private lobbies only.");
 
     (void) c;
 }
 
 void Menu::TrollTick(float rd) {
     (void) rd;
-    if (trollChaosOn && realNow >= trollChaosNext) {
-        float iv = trollChaosRate < 0.2f ? 0.2f : (trollChaosRate > 3.f ? 3.f : trollChaosRate);
-        trollChaosNext = realNow + iv;
-        switch (trollChaosStep++ % 6) {
-            case 0: LaunchNearby(); break;
-            case 1: AuraPush(); break;
-            case 2: Shockwave(false); break;
-            case 3: AuraPull(); break;
-            case 4: Shockwave(true); break;
-            default: SpawnFireworks(); break;
-        }
-    }
-    if (trollAutoFireOn && realNow >= trollFireNext) {
-        trollFireNext = realNow + 2.2f + (float) ((trollChaosStep++ * 7) % 5) * 0.3f;
-        SpawnFireworks();
-    }
-    if (trollGreaseOn && realNow >= trollGreaseNext) {
-        trollGreaseNext = realNow + 0.9f;
-        float want = trollGreaseSavedDrag > 2.2f ? trollGreaseSavedDrag : 2.2f;
-        ApplyObjectDrag(want);
-    }
     if (trollAutoBroadcastOn && realNow >= trollBcastNext) {
         trollBcastNext = realNow + 8.f;
         if (HPhotonInRoom()) {
