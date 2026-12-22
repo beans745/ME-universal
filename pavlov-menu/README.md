@@ -10,6 +10,81 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## What's new in v0.2.4
+
+Offline-only reliability and feature update (no live headset testing was
+performed for this version). The curated registry is now **12 categories /
+104 mods**, all wired to validated reflected UE fields or existing SDK paths
+with captured baseline restore.
+
+- **Infinite Ammo fixed and hardened.** Held-gun detection now reads
+  `VRItemController.Pickup` before the generic `VRController.Grabbed` slot,
+  accepts a direct `VRGun`, a `VRMagazine` whose `Gun` points back to the
+  firearm, or any other item with a reflected `Gun` pointer, and validates the
+  class through the reflected `VRGun` inheritance chain (`is_a`) instead of a
+  class-name substring. A locally-owned last-valid-gun cache bridges pickup
+  transitions, and the throttled GObjects fallback uses the same class-chain
+  and ownership checks. Ammo refill itself now:
+  - tops up `VRMagazine.Bullets` to `MaxBullets`;
+  - writes `VRGunState.Bullets` as a per-chamber bitmask
+    `(1 << ChamberNum) - 1` (capped at 16 chambers / `0xFFFF`) instead of
+    writing the chamber count, and resets out-of-range `ActiveChamber`;
+  - forces `bBulletInChamber=1`, `bHammerReady=1`, `bBoltLocked=0` and
+    `bChargingLocked=0` on the held `VRGun`;
+  - clears transient `BurstDelayTimer`, `SlideTimer` and `BoltReleaseTimer`
+    values that can leave a refilled gun stuck mid-cycle.
+
+  This fixes both **Combat > Infinite Ammo** and **Weapons > Infinite Ammo**
+  (and the shared refill path used by reserve/auto-reload mods). Field effects
+  are offline-validated only because live testing was skipped.
+- **Fly Mode redesigned around proper `MOVE_Flying`.** Instead of only zeroing
+  gravity and driving vertical speed from the triggers, Fly Mode now switches
+  `CharacterMovementComponent.MovementMode` to `MOVE_Flying` (5), sets
+  `CustomMovementMode=0` and `bCheatFlying=true`, raises `MaxFlySpeed` from the
+  Fly Speed slider (1-30 m/s), and zeroes `BrakingDecelerationFlying` while
+  active. Each frame it writes the double-precision `Velocity` vector:
+  - **left thumbstick** = horizontal movement relative to HMD look direction
+    (0.15 deadzone, diagonal-normalised);
+  - **right thumbstick Y** = ascend / descend.
+  Flight input is owned by the OpenXR overlay (`pvsdk::set_controller_input`
+  from `wrappedEndFrame`) so **both triggers remain free for shooting**, and
+  flight velocity is zeroed while the menu is open so the player hovers
+  instead of drifting. Toggling Fly Mode off, changing pawn, resetting/purging
+  mods or losing the movement component restores the captured `MovementMode`,
+  `CustomMovementMode`, `bCheatFlying`, `Velocity`, `MaxFlySpeed` and
+  `BrakingDecelerationFlying` (and returns `MaxAcceleration` to the
+  Acceleration slider's effective value or its baseline). If either
+  `MovementMode` or `Velocity` cannot be resolved, Fly Mode stays safely
+  inactive and logs the reason rather than freezing the pawn.
+- **4 new functional mods (100 -> 104):**
+  - **Movement > Sprint Acceleration** slider: scales
+    `PavlovMovementComponent.SprintAccelerationMultiplier` (captured baseline
+    restore at 1x).
+  - **Movement > ADS Move Speed** slider: scales `ADSSpeedMultiplier`
+    (baseline 0.4; 2.5x removes the usual ADS slowdown and 1x restores it).
+  - **Movement > No Fall Damage** toggle: pins
+    `PavlovMovementComponent.bApplyFallDamage=false`, clears `FallDamage` and
+    sets the local `PavlovGameState.bNoFallDamage` flag while active, then
+    restores the captured bool baselines.
+  - **Combat > Vehicle Damage** slider: multiplies `VRBullet.VehicleDamage` on
+    each local round (captured once per round, restored when returned to 1x).
+- **Diagnostics:** mapped movement bindings now report up to **21/21**
+  (`SprintAccelerationMultiplier`, `ADSSpeedMultiplier`, `MaxFlySpeed`,
+  `BrakingDecelerationFlying`, `bApplyFallDamage` and local
+  `PavlovGameState.bNoFallDamage` included alongside the existing movement
+  fields; `bCheatFlying` is also captured for Fly Mode restore). The Fly
+  start/unavailable reason is logged to the `IIPavlovMenu` logcat tag.
+- **Validation (static only):** clean arm64-v8a build succeeds with only the
+  two pre-existing unused-symbol warnings; required `pv_*` exports verified
+  with `llvm-nm`; `python tools/check_mods.py` reports 12 categories / 104
+  mods / no duplicate or bad IDs / no short descriptions;
+  `node --check frida/pavlov_spawn.js` passes; the offline synthetic UE
+  scanner/reflection simulation (`ue_sim.py`) still passes. Existing live
+  validation remains limited to the previously tested v0.2.0-v0.2.2 paths
+  listed below; **v0.2.3 and v0.2.4 were not tested on a live device**, and
+  Infinite Ammo and the new `MOVE_Flying` Fly Mode path are offline-validated
+  only.
+
 ## What's new in v0.2.3
 
 Offline/compile-validated functional expansion (no live headset testing in this
@@ -169,10 +244,10 @@ load, Quest 3S / Android 14):
 | OpenXR controller bindings + game controllers after overlay load | Verified live |
 | UE runtime discovery, FName decode, local PlayerController/Pawn/MovementComponent, FOV baseline | Verified live |
 | Lobby: Infinite Cash (99999, restores 900), Instant Respawn (0, restores 1) | Verified live |
-| Movement: Fly Mode (GravityScale 0, restores 1), Move/Sprint/Crouch speeds, Full Air Control, Zero Friction, Ice Skating, High Step Height, Instant Stop | Verified live with value probes and full restore |
+| Movement: legacy gravity-based Fly Mode (GravityScale 0, restores 1), Move/Sprint/Crouch speeds, Full Air Control, Zero Friction, Ice Skating, High Step Height, Instant Stop | Verified live at v0.2.0; v0.2.4 `MOVE_Flying` / thumbstick Fly Mode redesign is offline-validated only |
 | Visuals: Field of View slider (DefaultFOV baseline 90) | Verified live |
 | Visuals: per-eye ESP layer pipeline (`esp=1`, `espEyes=2`, `espRendered`/`espLayers` advancing 2 per frame at ~0.2-0.3 ms/frame, clean stop when disabled, no logged errors) | Verified live |
-| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2; 100 mods at v0.2.3 statically checked only) | Verified live (v0.2.2 registry) |
+| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2) | Verified live (v0.2.2 registry); v0.2.3 (100 mods) and v0.2.4 (104 mods) statically checked only |
 | Gameplay cost with Aimbot active in lobby (menu closed): ~71.5 FPS vs ~73.7 FPS idle | Verified live |
 | ESP markers/skeletons, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields and live-linked bullet/skeleton paths; pending a real private match because the tested lobby only had ghost pawns (no `AvatarComp`, no held guns, no live bullets, only a ~999 m ghost outside the FOV/distance clamp) |
 
@@ -210,7 +285,7 @@ pavlov-menu/
   native/
     xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + dual per-eye ESP renderers
     menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 12 categories, themes, paged lists)
-    menu_mods.cpp    Curated mod/category registry (12 categories, 100 mods)
+    menu_mods.cpp    Curated mod/category registry (12 categories, 104 mods)
     ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, diagnostics
   frida/
     pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan function hooks
@@ -362,11 +437,14 @@ class hierarchy.
 Bound fields (when present and validated):
 
 - **Movement:** `MaxWalkSpeed`, `SprintSpeedMultiplier`,
-  `MaxWalkSpeedCrouched`, `MaxAcceleration`, `GravityScale` (and vertical
-  velocity for Fly Mode), `AirControl`, `GroundFriction`,
+  `SprintAccelerationMultiplier`, `MaxWalkSpeedCrouched`, `MaxAcceleration`,
+  `ADSSpeedMultiplier`, `GravityScale`, `MovementMode`, `CustomMovementMode`,
+  `bCheatFlying`, `Velocity` (double-precision, written for Fly Mode),
+  `MaxFlySpeed`, `BrakingDecelerationFlying`, `AirControl`, `GroundFriction`,
   `BrakingFrictionFactor`, `MaxStepHeight`, `BrakingDecelerationWalking`,
   `WalkableFloorAngle`, `WalkableFloorZ`, `FallingLateralFriction`,
-  `BrakingDecelerationFalling`.
+  `BrakingDecelerationFalling`, `PavlovMovementComponent.bApplyFallDamage`
+  and `FallDamage`, plus local `PavlovGameState.bNoFallDamage`.
 - **Camera:** `PlayerCameraManager.DefaultFOV`.
 - **PlayerState:** `PavlovPlayerState.Cash`, `RespawnCountdown`,
   `ExtraRespawnCountdown`.
@@ -380,12 +458,16 @@ Bound fields (when present and validated):
   `RecoilAngleMul`, `RecoilAngleLateralMul`, `RecoilTraslationMul`,
   `PivotRecoilMul`, `PivotRecoilLateralMul`, `RecoilCurveScale`,
   `BoltReleaseCooldown`, `SlideReleaseTime`, `BoltReleaseTimer`, `SlideTimer`,
-  `MuzzleFlashScale`, magazine/chamber refs), `VRMagazine` (`MaxBullets`,
-  `Bullets`, `InsertTime`, `MagSlideTime`, `NoInsertDelay`,
-  `MagEjectMultiplier`, `bEasyMagSlide`) and `VRBullet` (`Damage`,
-  `VehicleDamage`, `ImpactForce`, `MaxLifeSpan`, penetration fields, `Shooter`,
-  `GunClass`, impacted flag, root/movement components,
-  `ProjectileMovement.Velocity` and `ProjectileGravityScale`).
+  `BurstDelayTimer`, `bBulletInChamber`, `bHammerReady`, `bBoltLocked`,
+  `bChargingLocked`, `MuzzleFlashScale`, magazine/chamber refs),
+  `VRMagazine` (`MaxBullets`, `Bullets`, `Gun`, `InsertTime`, `MagSlideTime`,
+  `NoInsertDelay`, `MagEjectMultiplier`, `bEasyMagSlide`), `VRGunState`
+  (`Bullets` chamber bitmask, `ChamberNum`, `ActiveChamber`) and `VRBullet`
+  (`Damage`, `VehicleDamage`, `ImpactForce`, `MaxLifeSpan`, penetration fields,
+  `Shooter`, `GunClass`, impacted flag, root/movement components,
+  `ProjectileMovement.Velocity` and `ProjectileGravityScale`). Held guns are
+  discovered through `VRItemController.Pickup` / `VRController.Grabbed` and
+  validated with the reflected `VRGun` class chain.
 - **ESP:** other player pawns with avatar skeleton / bounds / `HeadCamera` /
   root transforms, health and team fields, projected per eye through the live
   OpenXR views and lens FOVs.
@@ -397,14 +479,16 @@ written.
 
 - Clean arm64-v8a build succeeds with only the two pre-existing unused-symbol
   warnings; required exports verified with `llvm-nm`.
-- `python tools/check_mods.py`: 12 categories, 100 mods, no duplicate/bad ids,
+- `python tools/check_mods.py`: 12 categories, 104 mods, no duplicate/bad ids,
   no short descriptions.
 - `node --check frida/pavlov_spawn.js` passes.
-- v0.2.3 was not tested on a live device (compile and static checks only).
+- Offline synthetic UE scanner/reflection simulation (`ue_sim.py`) passes.
+- v0.2.3 and v0.2.4 were not tested on a live device (compile, static checks
+  and offline simulation only).
 
 ## Release artifacts
 
-For the `pavlov-v0.2.3` pre-release:
+For the `pavlov-v0.2.4` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)

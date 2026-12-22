@@ -1462,7 +1462,7 @@ Pavlov Shack (Unreal Engine 5.1 / OpenXR) - pavlov-menu\
   - UE 5.1 FName decoding fixed (128 KB name blocks, high-16-bit block index,
     offset/2); live discovery resolves GObjects, 35 name blocks, local
     PlayerController/Pawn/MovementComponent and PlayerCameraManager.
-  - Curated registry: 12 categories / 100 mods. Jump-based mods removed (no
+  - Curated registry: 12 categories / 104 mods. Jump-based mods removed (no
     jump in Pavlov). Main tab is a dashboard with quick cards (Aimbot, Silent
     Aim, Player ESP, ESP Boxes, God Mode, One Shot Kill, Infinite Ammo, Fly
     Mode), quick actions, diagnostics and controls.
@@ -1491,11 +1491,30 @@ Pavlov Shack (Unreal Engine 5.1 / OpenXR) - pavlov-menu\
     Enemies Only ESP and Hide Dead Players. Engine: Log Held Weapon Props.
     All drive validated reflected fields with captured baseline restore;
     static build/registry checks pass.
-  - Live-validated in a headset lobby: Infinite Cash, Instant Respawn, Fly
-    Mode, Move/Sprint/Crouch speeds, Slow Walk, Full Air Control, Zero
-    Friction, Ice Skating, High Step Height, Instant Stop, Field of View,
-    per-eye ESP layer pipeline (counters advancing, no errors, clean stop) and
-    full baseline restore; all new mod rows paged/toggled/cycled in-menu.
+  - v0.2.4 offline fixes/expansion (no live device testing): Infinite Ammo
+    held-gun resolution fixed (VRItemController.Pickup first, Grabbed fallback,
+    VRMagazine.Gun wrapper, VRGun class-chain validation, local ownership and
+    last-gun cache) and refill hardened (magazine to MaxBullets, VRGunState
+    per-chamber bitmask instead of chamber count, ActiveChamber bounds,
+    bBulletInChamber/bHammerReady=1, bBoltLocked/bChargingLocked=0, transient
+    burst/slide/bolt timers cleared). Fly Mode rewritten to proper MOVE_Flying
+    with overlay-owned thumbsticks: left stick horizontal relative to HMD look,
+    right stick Y ascend/descend, both triggers free for shooting, hover while
+    menu is open, full MovementMode/CustomMovementMode/bCheatFlying/Velocity/
+    MaxFlySpeed/BrakingDecelerationFlying restore (and safe no-op if mode or
+    Velocity fields cannot be resolved). +4 mods (total 104 / 12 categories):
+    Sprint Acceleration, ADS Move Speed, No Fall Damage (PavlovMovementComponent
+    bApplyFallDamage/FallDamage plus local PavlovGameState bNoFallDamage) and
+    Vehicle Damage (VRBullet.VehicleDamage). Mapped movement bindings 21/21.
+    Static build, mod-registry and synthetic UE simulation checks pass; no live
+    headset testing was performed for v0.2.3 or v0.2.4.
+  - Live-validated in a headset lobby (v0.2.0-v0.2.2): Infinite Cash, Instant
+    Respawn, legacy gravity-based Fly Mode (v0.2.0; the v0.2.4 MOVE_Flying
+    redesign is offline-validated only), Move/Sprint/Crouch speeds, Slow Walk,
+    Full Air Control, Zero Friction, Ice Skating, High Step Height, Instant
+    Stop, Field of View, per-eye ESP layer pipeline (counters advancing, no
+    errors, clean stop) and full baseline restore; the v0.2.2 mod rows were
+    live paged/toggled/cycled in-menu.
   - Combat/Weapons (projectile Aimbot/Silent Aim, One Shot Kill, Damage
     Multiplier, No Recoil, No Spread, Full Penetration, ammo/magazine/fire
     rate mods), Player health/armor mods and on-player ESP markers/skeletons

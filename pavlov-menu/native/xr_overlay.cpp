@@ -2047,7 +2047,10 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
         return xrEndFrame(s, info);
     }
 
-    // Drive SDK features every frame even while the menu is closed.
+    // Drive SDK features every frame even while the menu is closed. Feed the
+    // latest controller sample first so Fly Mode sees HMD/thumbstick input and
+    // drops to a hover while the menu is open.
+    pvsdk::set_controller_input(g_input.lx, g_input.ly, g_input.rx, g_input.ry, g_visible.load());
     pvsdk::tick();
     const bool menuVisible = g_visible.load();
     const bool espActive = pvsdk::esp_active();

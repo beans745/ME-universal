@@ -36,6 +36,11 @@ void init();
 // Called every OpenXR frame from the overlay, even while the menu is closed.
 void tick();
 
+// Overlay-owned thumbstick sample for Fly Mode (OpenXR axes: x right, y up/
+// forward). Pass menuOpen=true to force zero flight input while the menu is
+// open; flight never consumes trigger input so shooting remains functional.
+void set_controller_input(float lx, float ly, float rx, float ry, bool menuOpen);
+
 // UI -> SDK state notifications. category/mod IDs are stable and match menu_mods.cpp.
 void on_mod_changed(const char* categoryId, const char* modId, int type, bool on, int cycleIndex, float value);
 void on_mod_action(const char* categoryId, const char* modId);

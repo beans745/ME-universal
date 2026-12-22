@@ -85,12 +85,15 @@ std::vector<CategoryDef> build_categories() {
             0.25f, 5.0f, 1.0f, "RISK", true));
         c.mods.push_back(slider("movement_sprint", "Sprint Speed",
             "Multiplies SprintSpeedMultiplier independently of walking speed.", 0.25f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("movement_sprintaccel", "Sprint Acceleration",
+            "Multiplies PavlovMovementComponent SprintAccelerationMultiplier so sprinting reaches top speed faster or slower. Restores the captured baseline at 1.0x.",
+            0.25f, 5.0f, 1.0f));
         c.mods.push_back(slider("movement_crouch", "Crouch Speed",
             "Multiplies crouched movement speed so you can move at walking pace while crouched.", 0.25f, 4.0f, 1.0f));
         c.mods.push_back(toggle("movement_fly", "Fly Mode",
-            "Suspends gravity and uses your right trigger to rise and left trigger to sink with vertical velocity. Release both triggers to hover."));
+            "Switches your character to proper flying movement. Left thumbstick moves horizontally relative to where you look; right thumbstick up/down ascends or descends. Release the sticks to hover. Restores movement mode, velocity and captured bounds when disabled; flight input pauses while the menu is open."));
         c.mods.push_back(slider("movement_flyspeed", "Fly Speed",
-            "Sets the vertical lift speed used while Fly Mode is active.", 1.0f, 30.0f, 8.0f));
+            "Sets maximum flight speed in meters per second while Fly Mode is active (left stick horizontal, right stick vertical).", 1.0f, 30.0f, 8.0f));
         c.mods.push_back(toggle("movement_slowwalk", "Slow Walk",
             "Caps your movement speed to a precise slow-walk pace for quiet or steady aiming."));
         c.mods.push_back(toggle("movement_aircontrol", "Full Air Control",
@@ -106,10 +109,15 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("movement_accel", "Acceleration",
             "Multiplies MaxAcceleration so you reach top speed faster or drift longer after changing direction.",
             0.25f, 5.0f, 1.0f));
+        c.mods.push_back(slider("movement_adsspeed", "ADS Move Speed",
+            "Multiplies ADSSpeedMultiplier so aiming down sights slows your movement less or more. 2.5x reaches normal walking pace; 1.0x restores the captured baseline.",
+            0.25f, 5.0f, 1.0f));
         c.mods.push_back(toggle("movement_steepslopes", "Steep Slopes",
             "Raises WalkableFloorAngle to at least 80 degrees and sets WalkableFloorZ to its cosine so steep ramps and slopes count as walkable. Restores both captured baselines."));
         c.mods.push_back(toggle("movement_airmomentum", "Air Momentum",
             "Zeroes FallingLateralFriction and BrakingDecelerationFalling so horizontal speed is preserved while airborne. Restores the captured baselines when disabled."));
+        c.mods.push_back(toggle("movement_nofalldamage", "No Fall Damage",
+            "Disables PavlovMovementComponent bApplyFallDamage, clears FallDamage and enables local PavlovGameState bNoFallDamage while active. Restores captured flags when disabled."));
         cats.push_back(std::move(c));
     }
 
@@ -170,6 +178,9 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("combat_impactforce", "Impact Force",
             "Multiplies the ImpactForce of projectiles you fire for stronger physics hits and ragdoll launches. Restores each round's captured baseline when returned to 1x.",
             0.0f, 10.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("combat_vehicledamage", "Vehicle Damage",
+            "Multiplies the VehicleDamage field on every VRBullet you fire, captured once per round and restored when returned to 1x. Useful against light vehicles in private lobbies.",
+            0.25f, 25.0f, 1.0f, "RISK", true));
         cats.push_back(std::move(c));
     }
 

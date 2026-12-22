@@ -220,11 +220,6 @@ bool write_u16(uintptr_t a, u16 v) {
     std::memcpy(reinterpret_cast<void*>(a), &v, sizeof(u16));
     return true;
 }
-bool write_f64(uintptr_t a, double v) {
-    if (!range_contains(g_maps.writable, a, sizeof(double))) return false;
-    std::memcpy(reinterpret_cast<void*>(a), &v, sizeof(double));
-    return true;
-}
 bool write_mem_doubles(uintptr_t a, const double v[3]) {
     if (!range_contains(g_maps.writable, a, sizeof(double) * 3)) return false;
     std::memcpy(reinterpret_cast<void*>(a), v, sizeof(double) * 3);
@@ -996,22 +991,45 @@ uintptr_t g_rightCtrl = 0;
 uintptr_t g_leftCtrl = 0;
 uintptr_t g_headCam = 0;
 uintptr_t g_rootComp = 0;
+uintptr_t g_gameState = 0;
 unsigned g_nextResolveTick = 0;
 std::string g_localSummary = "local player not resolved";
 std::string g_report;
 bool g_dumpedLocalProps = false;
 
 BoundFloat g_bWalk, g_bCrouch, g_bGravity, g_bAirControl, g_bGroundFriction, g_bBraking, g_bFov;
-BoundFloat g_bAccel;
+BoundFloat g_bAccel, g_bMaxFlySpeed, g_bBrakingFlying, g_bADSSpeed, g_bSprintAccel;
 BoundFloat g_bHealth, g_bDamageMul, g_bSprintMul, g_bStepHeight, g_bInstantStop;
 BoundFloat g_bSlowMul, g_bMaxSlow, g_bHitSlow;
 BoundFloat g_bWalkableAngle, g_bWalkableZ, g_bFallingFriction, g_bBrakingFalling;
 BoundInt g_bArmour, g_bHelmet, g_bCash, g_bRespawn;
-BoundBool g_bInvul, g_bHealthDead;
+BoundBool g_bInvul, g_bHealthDead, g_bApplyFallDamage, g_bGameNoFall, g_bCheatFlying;
 FieldInfo g_fMaxHealth, g_fVelocity, g_fTriggerRatio, g_fLeftTriggerRatio, g_fRespawnExtra;
+FieldInfo g_fFallDamage;
 bool g_hasMaxHealth = false, g_hasVelocity = false, g_hasTriggerRatio = false;
-bool g_hasLeftTriggerRatio = false, g_hasRespawnExtra = false;
+bool g_hasLeftTriggerRatio = false, g_hasRespawnExtra = false, g_hasFallDamage = false;
 bool g_respawnExtraDriven = false;
+
+// Overlay-owned controller sample used by Fly Mode. Updated before pvsdk::tick
+// from the OpenXR overlay so flight never consumes trigger input (leaving both
+// triggers free for shooting) and is suppressed while the menu is open.
+struct ControllerSample {
+    float lx = 0.f, ly = 0.f, rx = 0.f, ry = 0.f;
+    bool menuOpen = false;
+};
+ControllerSample g_pad;
+
+// Active MOVE_Flying state. Mode/custom-mode bytes are saved at activation and
+// restored exactly when Fly Mode is toggled off or the local pawn changes.
+struct FlyRuntime {
+    bool active = false;
+    uintptr_t comp = 0;
+    bool hasMode = false, hasCustom = false;
+    i32 modeOff = -1, customOff = -1;
+    u8 savedMode = 0, savedCustom = 0;
+};
+FlyRuntime g_fly;
+constexpr u8 kMoveModeFlying = 5;
 std::vector<EspTarget> g_espTargets;
 double g_camT[3] = {0, 0, 0};
 double g_camQ[4] = {0, 0, 0, 1};
@@ -1090,15 +1108,18 @@ struct CachedBullet {
     float baseMaxLife = 0.f;
     float baseSpeed = 0.f;
     float baseGravity = 0.f;
+    float baseVehicle = 0.f;
     bool damageCaptured = false;
     bool impactCaptured = false;
     bool speedCaptured = false;
     bool maxLifeCaptured = false;
     bool gravityCaptured = false;
+    bool vehicleCaptured = false;
     bool speedDriven = false;
     bool impactDriven = false;
     bool lifeDriven = false;
     bool gravityDriven = false;
+    bool vehicleDriven = false;
 };
 std::vector<CachedBullet> g_bulletCache;
 unsigned g_nextBulletScanTick = 0;
@@ -1140,14 +1161,15 @@ struct GunBaseline {
     u8 easyMagSlide = 0;
 };
 GunBaseline g_gunBase;
-constexpr int kMovementModTotal = 15;  // speed, sprint, crouch, gravity, aircontrol, friction, braking, step, stop, accel, slopes x2, air momentum x2, fly velocity
+constexpr int kMovementModTotal = 21;  // speed, sprint, sprint accel, crouch, ADS speed, gravity, aircontrol, friction, braking, step, stop, accel, slopes x2, air momentum x2, velocity, fly bounds x2, no fall damage x2
 
 bool gun_any_driven_locked() {
-    return g_gunBase.valid && (g_gunBase.recoilMulDriven || g_gunBase.spreadDriven || g_gunBase.magDriven ||
-                               g_gunBase.fireRateDriven || g_gunBase.fireDelayDriven || g_gunBase.thresholdDriven ||
-                               g_gunBase.reloadDriven || g_gunBase.magReloadDriven || g_gunBase.timerDriven ||
-                               g_gunBase.kickDriven || g_gunBase.boltDriven || g_gunBase.muzzleDriven ||
-                               g_gunBase.magEjectDriven || g_gunBase.easyMagDriven);
+    return (g_gunBase.valid && (g_gunBase.recoilMulDriven || g_gunBase.spreadDriven || g_gunBase.magDriven ||
+                                g_gunBase.fireRateDriven || g_gunBase.fireDelayDriven || g_gunBase.thresholdDriven ||
+                                g_gunBase.reloadDriven || g_gunBase.magReloadDriven || g_gunBase.timerDriven ||
+                                g_gunBase.kickDriven || g_gunBase.boltDriven || g_gunBase.muzzleDriven ||
+                                g_gunBase.magEjectDriven || g_gunBase.easyMagDriven)) ||
+           g_fly.active;
 }
 
 const ModState* state_locked(const char* id) {
@@ -1260,6 +1282,10 @@ void clear_bindings_locked() {
     clear_float_binding_locked(g_bStepHeight, "movement_stepheight");
     clear_float_binding_locked(g_bInstantStop, "movement_instantstop");
     clear_float_binding_locked(g_bAccel, "movement_accel");
+    clear_float_binding_locked(g_bMaxFlySpeed, "movement_fly");
+    clear_float_binding_locked(g_bBrakingFlying, "movement_fly");
+    clear_float_binding_locked(g_bADSSpeed, "movement_adsspeed");
+    clear_float_binding_locked(g_bSprintAccel, "movement_sprintaccel");
     clear_float_binding_locked(g_bWalkableAngle, "movement_steepslopes");
     clear_float_binding_locked(g_bWalkableZ, "movement_steepslopes");
     clear_float_binding_locked(g_bFallingFriction, "movement_airmomentum");
@@ -1273,19 +1299,64 @@ void clear_bindings_locked() {
     clear_int_binding_locked(g_bRespawn, "player_instantrespawn");
     clear_bool_binding_locked(g_bInvul, "player_godmode");
     clear_bool_binding_locked(g_bHealthDead, "player_godmode");
+    clear_bool_binding_locked(g_bApplyFallDamage, "movement_nofalldamage");
+    clear_bool_binding_locked(g_bGameNoFall, "movement_nofalldamage");
+    clear_bool_binding_locked(g_bCheatFlying, "movement_fly");
     g_fMaxHealth = FieldInfo{};
     g_fVelocity = FieldInfo{};
     g_fTriggerRatio = FieldInfo{};
     g_fLeftTriggerRatio = FieldInfo{};
     g_fRespawnExtra = FieldInfo{};
+    g_fFallDamage = FieldInfo{};
     g_hasMaxHealth = g_hasVelocity = g_hasTriggerRatio = false;
-    g_hasLeftTriggerRatio = g_hasRespawnExtra = false;
+    g_hasLeftTriggerRatio = g_hasRespawnExtra = g_hasFallDamage = false;
     g_respawnExtraDriven = false;
 }
 
+void stop_fly_locked() {
+    if (!g_fly.active) return;
+    const uintptr_t comp = g_fly.comp;
+    g_fly.active = false;
+    if (comp && obj_valid_locked(comp)) {
+        if (g_fly.hasMode && g_fly.modeOff >= 0) write_u8(comp + size_t(g_fly.modeOff), g_fly.savedMode);
+        if (g_fly.hasCustom && g_fly.customOff >= 0)
+            write_u8(comp + size_t(g_fly.customOff), g_fly.savedCustom);
+        if (g_hasVelocity && g_fVelocity.offset >= 0) {
+            const double zero[3] = {0.0, 0.0, 0.0};
+            write_mem_doubles(comp + size_t(g_fVelocity.offset), zero);
+        }
+        if (g_bMaxFlySpeed.resolved) {
+            set_float_field_locked(comp, g_bMaxFlySpeed.field, g_bMaxFlySpeed.baseline);
+            g_bMaxFlySpeed.last = g_bMaxFlySpeed.baseline;
+        }
+        if (g_bBrakingFlying.resolved) {
+            set_float_field_locked(comp, g_bBrakingFlying.field, g_bBrakingFlying.baseline);
+            g_bBrakingFlying.last = g_bBrakingFlying.baseline;
+        }
+        // Fly Mode zeroes MaxAcceleration so the game's own stick acceleration
+        // cannot fight the direct velocity write. Restore the Acceleration
+        // slider's effective value (or the captured baseline at 1x).
+        if (g_bAccel.resolved) {
+            const float accelMul = std::clamp(slider_mul_locked("movement_accel", 1.0f), 0.1f, 10.0f);
+            const float restore = g_bAccel.baseline * accelMul;
+            set_float_field_locked(comp, g_bAccel.field, restore);
+            g_bAccel.last = restore;
+            g_bAccel.wasDriven = std::fabs(accelMul - 1.0f) > 0.001f;
+        }
+        if (g_bCheatFlying.resolved && g_bCheatFlying.wasDriven)
+            write_u8(comp + size_t(g_bCheatFlying.field.offset), g_bCheatFlying.baseline);
+    }
+    g_bMaxFlySpeed.wasDriven = false;
+    g_bBrakingFlying.wasDriven = false;
+    g_bCheatFlying.wasDriven = false;
+    g_fly = FlyRuntime{};
+}
+
 void clear_local_locked() {
+    stop_fly_locked();
     g_localPc = g_localPawn = g_moveComp = g_camMgr = 0;
     g_healthComp = g_localPs = g_rightCtrl = g_leftCtrl = g_headCam = g_rootComp = 0;
+    g_gameState = 0;
     clear_bindings_locked();
     g_espTargets.clear();
     g_aimPoints.clear();
@@ -1358,6 +1429,17 @@ void capture_movement_bindings_locked() {
                                      "movement_airmomentum");
         capture_float_binding_locked(g_moveComp, "BrakingDecelerationFalling", g_bBrakingFalling,
                                      "movement_airmomentum");
+        capture_float_binding_locked(g_moveComp, "MaxFlySpeed", g_bMaxFlySpeed, "movement_fly");
+        capture_float_binding_locked(g_moveComp, "BrakingDecelerationFlying", g_bBrakingFlying, "movement_fly");
+        capture_float_binding_locked(g_moveComp, "ADSSpeedMultiplier", g_bADSSpeed, "movement_adsspeed");
+        capture_float_binding_locked(g_moveComp, "SprintAccelerationMultiplier", g_bSprintAccel,
+                                     "movement_sprintaccel");
+        capture_bool_binding_locked(g_moveComp, "bApplyFallDamage", g_bApplyFallDamage, "movement_nofalldamage");
+        capture_bool_binding_locked(g_moveComp, "bCheatFlying", g_bCheatFlying, "movement_fly");
+        if (find_property_locked(obj_class_locked(g_moveComp), "FallDamage", g_fFallDamage) &&
+            g_fFallDamage.className == "FloatProperty") {
+            g_hasFallDamage = true;
+        }
         FieldInfo vel;
         if (find_property_locked(obj_class_locked(g_moveComp), "Velocity", vel) &&
             vel.className == "StructProperty") {
@@ -1393,6 +1475,9 @@ void capture_movement_bindings_locked() {
             g_fRespawnExtra = er;
             g_hasRespawnExtra = true;
         }
+    }
+    if (g_gameState && obj_valid_locked(g_gameState)) {
+        capture_bool_binding_locked(g_gameState, "bNoFallDamage", g_bGameNoFall, "movement_nofalldamage");
     }
     if (g_rightCtrl && obj_valid_locked(g_rightCtrl)) {
         FieldInfo tr;
@@ -1561,6 +1646,21 @@ void resolve_local_locked() {
     uintptr_t root = 0;
     if (read_object_property_locked(bestPawn, "RootComponent", root) && obj_valid_locked(root)) g_rootComp = root;
 
+    // Local PavlovGameState (optional). Used only for locally effective flags
+    // such as bNoFallDamage; skip CDO instances named Default__*.
+    {
+        uintptr_t gs = 0;
+        for_each_object_locked([&](uintptr_t obj) {
+            if (gs) return;
+            const uintptr_t cls = obj_class_locked(obj);
+            if (!cls || !is_a_locked(obj, "GameStateBase")) return;
+            std::string on;
+            if (obj_name_locked(obj, on) && on.rfind("Default__", 0) == 0) return;
+            gs = obj;
+        });
+        if (gs && obj_valid_locked(gs)) g_gameState = gs;
+    }
+
     capture_movement_bindings_locked();
     // Camera manager is optional: used only for the Field of View slider.
     // Resolve it after capture_movement_bindings_locked(), which clears the
@@ -1664,7 +1764,9 @@ bool any_driven_locked() {
            g_bSlowMul.wasDriven || g_bMaxSlow.wasDriven || g_bHitSlow.wasDriven ||
            g_bArmour.wasDriven || g_bHelmet.wasDriven ||
            g_bCash.wasDriven || g_bInvul.wasDriven || g_bHealthDead.wasDriven || g_bRespawn.wasDriven ||
-           g_respawnExtraDriven || gun_any_driven_locked();
+           g_respawnExtraDriven || g_bMaxFlySpeed.wasDriven || g_bBrakingFlying.wasDriven ||
+           g_bApplyFallDamage.wasDriven || g_bGameNoFall.wasDriven || g_bADSSpeed.wasDriven ||
+           g_bSprintAccel.wasDriven || g_bCheatFlying.wasDriven || g_fly.active || gun_any_driven_locked();
 }
 
 int active_mod_count_locked();
@@ -1683,6 +1785,10 @@ bool bound_mod_active_locked() {
     if (g_bGroundFriction.resolved && (noFriction || toggle_locked("movement_ice"))) return true;
     if (g_bBraking.resolved && noFriction) return true;
     if (g_bAccel.resolved && slider_mul_locked("movement_accel", 1.0f) != 1.0f) return true;
+    if (g_bADSSpeed.resolved && slider_mul_locked("movement_adsspeed", 1.0f) != 1.0f) return true;
+    if (g_bSprintAccel.resolved && slider_mul_locked("movement_sprintaccel", 1.0f) != 1.0f) return true;
+    if ((g_bApplyFallDamage.resolved || g_bGameNoFall.resolved) && toggle_locked("movement_nofalldamage"))
+        return true;
     if ((g_bWalkableAngle.resolved || g_bWalkableZ.resolved) && toggle_locked("movement_steepslopes")) return true;
     if ((g_bFallingFriction.resolved || g_bBrakingFalling.resolved) && toggle_locked("movement_airmomentum"))
         return true;
@@ -1709,6 +1815,12 @@ int mapped_movement_count_locked() {
     if (g_bStepHeight.resolved) ++n;
     if (g_bInstantStop.resolved) ++n;
     if (g_bAccel.resolved) ++n;
+    if (g_bMaxFlySpeed.resolved) ++n;
+    if (g_bBrakingFlying.resolved) ++n;
+    if (g_bApplyFallDamage.resolved) ++n;
+    if (g_bGameNoFall.resolved) ++n;
+    if (g_bADSSpeed.resolved) ++n;
+    if (g_bSprintAccel.resolved) ++n;
     if (g_bWalkableAngle.resolved) ++n;
     if (g_bWalkableZ.resolved) ++n;
     if (g_bFallingFriction.resolved) ++n;
@@ -1792,6 +1904,131 @@ void quat_rotate(const double q[4], const double v[3], double out[3]) {
     out[2] = v[2] + w * tz + (x * ty - y * tx);
 }
 
+void local_look_basis_locked(double fwd[3], double right[3]) {
+    double t[3] = {0, 0, 0}, q[4] = {0, 0, 0, 1};
+    fwd[0] = 1.0;
+    fwd[1] = 0.0;
+    fwd[2] = 0.0;
+    bool ok = false;
+    if (g_headCam && read_component_transform_locked(g_headCam, t, q)) ok = true;
+    if (!ok && g_rootComp && read_component_transform_locked(g_rootComp, t, q)) ok = true;
+    if (!ok && g_camValid) {
+        for (int i = 0; i < 4; ++i) q[i] = g_camQ[i];
+        ok = true;
+    }
+    if (ok) {
+        const double ax[3] = {1, 0, 0};
+        double f[3] = {0, 0, 0};
+        quat_rotate(q, ax, f);
+        const double n = std::sqrt(f[0] * f[0] + f[1] * f[1]);
+        if (n > 0.02 && std::isfinite(n)) {
+            fwd[0] = f[0] / n;
+            fwd[1] = f[1] / n;
+        }
+    }
+    right[0] = -fwd[1];
+    right[1] = fwd[0];
+    right[2] = 0.0;
+}
+
+void start_fly_locked() {
+    stop_fly_locked();
+    g_fly = FlyRuntime{};
+    if (!g_moveComp || !obj_valid_locked(g_moveComp)) return;
+    const uintptr_t cls = obj_class_locked(g_moveComp);
+    FieldInfo f;
+    if (find_property_locked(cls, "MovementMode", f) &&
+        (f.className == "ByteProperty" || f.className == "EnumProperty")) {
+        u8 cur = 0;
+        if (read_val<u8>(g_moveComp + size_t(f.offset), cur, false)) {
+            g_fly.hasMode = true;
+            g_fly.modeOff = f.offset;
+            g_fly.savedMode = cur;
+        }
+    }
+    if (find_property_locked(cls, "CustomMovementMode", f) &&
+        (f.className == "ByteProperty" || f.className == "EnumProperty")) {
+        u8 cur = 0;
+        if (read_val<u8>(g_moveComp + size_t(f.offset), cur, false)) {
+            g_fly.hasCustom = true;
+            g_fly.customOff = f.offset;
+            g_fly.savedCustom = cur;
+        }
+    }
+    // Both the movement-mode byte and the double-precision Velocity vector
+    // must be resolvable; otherwise writing MaxAcceleration=0 would freeze the
+    // pawn instead of flying it. Stay safely inactive and log why.
+    if (!g_fly.hasMode || !g_hasVelocity || g_fVelocity.offset < 0) {
+        PV_SDK_LOG("fly: unavailable comp=%p hasMode=%d hasVelocity=%d", (void*) g_moveComp,
+                   g_fly.hasMode ? 1 : 0, (g_hasVelocity && g_fVelocity.offset >= 0) ? 1 : 0);
+        g_fly = FlyRuntime{};
+        return;
+    }
+    g_fly.comp = g_moveComp;
+    g_fly.active = true;
+    PV_SDK_LOG("fly: start comp=%p mode=%u custom=%u hasMode=%d hasCustom=%d", (void*) g_moveComp,
+               unsigned(g_fly.savedMode), unsigned(g_fly.savedCustom), g_fly.hasMode ? 1 : 0,
+               g_fly.hasCustom ? 1 : 0);
+}
+
+void update_fly_locked(bool wantFly) {
+    if (!wantFly) {
+        if (g_fly.active) stop_fly_locked();
+        return;
+    }
+    if (!g_moveComp || !obj_valid_locked(g_moveComp)) {
+        if (g_fly.active) stop_fly_locked();
+        return;
+    }
+    if (g_fly.active && g_fly.comp != g_moveComp) stop_fly_locked();
+    if (!g_fly.active) start_fly_locked();
+    if (!g_fly.active) return;
+
+    const uintptr_t comp = g_moveComp;
+    // Proper UE flying movement mode instead of zeroing gravity: the engine's
+    // PhysFlying path handles collision sweeps and lets us write velocity
+    // directly for HMD-relative 3D flight.
+    if (g_fly.hasMode) write_u8(comp + size_t(g_fly.modeOff), kMoveModeFlying);
+    if (g_fly.hasCustom) write_u8(comp + size_t(g_fly.customOff), 0);
+    if (g_bCheatFlying.resolved) write_bool_held_locked(comp, g_bCheatFlying, true, true);
+
+    const float speedM = std::clamp(slider_value_locked("movement_flyspeed", 8.f), 1.f, 30.f);
+    const float speedCms = speedM * 100.f;
+    if (g_bMaxFlySpeed.resolved) write_bound_held_locked(comp, g_bMaxFlySpeed, true, speedCms);
+    if (g_bBrakingFlying.resolved)
+        write_bound_held_locked(comp, g_bBrakingFlying, true, 0.f);
+    // Zero MaxAcceleration only while flying so the game's own stick/climb
+    // acceleration cannot fight the overlay's direct Velocity write.
+    if (g_bAccel.resolved) write_f32(comp + size_t(g_bAccel.field.offset), 0.f);
+
+    double vel[3] = {0.0, 0.0, 0.0};
+    if (!g_pad.menuOpen && g_hasVelocity && g_fVelocity.offset >= 0) {
+        auto deadzone = [](float v) {
+            const float d = 0.15f;
+            const float a = std::fabs(v);
+            if (!std::isfinite(v) || a <= d) return 0.f;
+            const float scaled = std::min((a - d) / (1.f - d), 1.f);
+            return std::copysign(scaled, v);
+        };
+        float lx = deadzone(g_pad.lx);
+        float ly = deadzone(g_pad.ly);
+        const float ry = deadzone(g_pad.ry);
+        const float hm = std::sqrt(lx * lx + ly * ly);
+        if (hm > 1.f) {
+            lx /= hm;
+            ly /= hm;
+        }
+        double fwd[3] = {1.0, 0.0, 0.0}, right[3] = {0.0, 1.0, 0.0};
+        local_look_basis_locked(fwd, right);
+        vel[0] = (fwd[0] * double(ly) + right[0] * double(lx)) * double(speedCms);
+        vel[1] = (fwd[1] * double(ly) + right[1] * double(lx)) * double(speedCms);
+        // Right thumbstick Y: up = ascend, down = descend.
+        vel[2] = double(ry) * double(speedCms);
+    }
+    if (g_hasVelocity && g_fVelocity.offset >= 0)
+        write_mem_doubles(comp + size_t(g_fVelocity.offset), vel);
+}
+
 bool project_point_locked(const double camT[3], const double camQ[4], const double p[3], float& sx, float& sy,
                           float& distM) {
     const double ax[3] = {1, 0, 0}, ay[3] = {0, 1, 0}, az[3] = {0, 0, 1};
@@ -1813,52 +2050,108 @@ bool project_point_locked(const double camT[3], const double camQ[4], const doub
     return sx > -0.12f && sx < 1.12f && sy > -0.12f && sy < 1.12f;
 }
 
+bool item_is_gun_locked(uintptr_t obj) {
+    return obj && obj_valid_locked(obj) && is_a_locked(obj, "VRGun");
+}
+
 uintptr_t item_from_controller_locked(uintptr_t ctrl) {
     if (!ctrl || !obj_valid_locked(ctrl)) return 0;
+    // VRItemController.Pickup is the authoritative held-item pointer in
+    // Pavlov. VRController.Grabbed is the generic base-class slot, so probe
+    // Pickup first and retain Grabbed only as a fallback.
     uintptr_t p = 0;
-    for (const char* name : {"Grabbed", "Pickup"}) {
-        if (read_object_property_locked(ctrl, name, p) && p && obj_valid_locked(p)) return p;
-    }
+    if (read_object_property_locked(ctrl, "Pickup", p) && p && obj_valid_locked(p)) return p;
+    p = 0;
+    if (read_object_property_locked(ctrl, "Grabbed", p) && p && obj_valid_locked(p)) return p;
     return 0;
 }
 
 uintptr_t gun_from_item_locked(uintptr_t item) {
     if (!item || !obj_valid_locked(item)) return 0;
-    std::string cn;
-    if (!obj_class_name_locked(item, cn)) return 0;
-    if (cn.find("Gun") != std::string::npos) return item;
+    // Validate through the reflected class chain (VRGun and all Blueprint
+    // subclasses such as RL_PIAT_C / RL_PanzerSchreck_C / RL_M1A1_C). Matching
+    // the string "Gun" in class names could accept components/state objects.
+    if (item_is_gun_locked(item)) return item;
     uintptr_t gun = 0;
-    if (read_object_property_locked(item, "Gun", gun) && gun && obj_valid_locked(gun)) return gun;
+    if (read_object_property_locked(item, "Gun", gun) && item_is_gun_locked(gun)) return gun;
     return 0;
 }
 
-uintptr_t find_held_gun_locked(bool allowScan) {
-    const uintptr_t items[2] = {item_from_controller_locked(g_rightCtrl), item_from_controller_locked(g_leftCtrl)};
-    for (uintptr_t it : items) {
+bool pointer_is_local_actor_locked(uintptr_t p) {
+    return p && (p == g_localPawn || p == g_localPc || p == g_rightCtrl || p == g_leftCtrl ||
+                 p == g_localPs || p == g_healthComp);
+}
+
+uintptr_t gun_from_controller_locked(uintptr_t ctrl) {
+    if (!ctrl || !obj_valid_locked(ctrl)) return 0;
+    // Probe both controller slots: VRItemController.Pickup is the primary held
+    // item, while VRController.Grabbed can hold the gun or a sub-item (magazine
+    // or attachment) whose Gun property points back to the firearm.
+    for (const char* prop : {"Pickup", "Grabbed"}) {
+        uintptr_t it = 0;
+        if (!read_object_property_locked(ctrl, prop, it) || !it || !obj_valid_locked(it)) continue;
+        if (item_is_gun_locked(it)) return it;
         const uintptr_t g = gun_from_item_locked(it);
         if (g) return g;
     }
+    return 0;
+}
+
+bool gun_is_locally_held_locked(uintptr_t gun) {
+    if (!item_is_gun_locked(gun)) return false;
+    for (uintptr_t ctrl : {g_rightCtrl, g_leftCtrl}) {
+        if (!ctrl || !obj_valid_locked(ctrl)) continue;
+        for (const char* prop : {"Pickup", "Grabbed"}) {
+            uintptr_t it = 0;
+            if (read_object_property_locked(ctrl, prop, it) && it == gun) return true;
+        }
+    }
+    // Cached fallback while controller pointers briefly flicker: accept the
+    // gun's own controller/parent/owner links only when they point at local
+    // objects. Dropping or holstering clears these links.
+    for (const char* prop : {"Controller", "LastReceviedController"}) {
+        uintptr_t v = 0;
+        if (read_object_property_locked(gun, prop, v) &&
+            (v == g_rightCtrl || v == g_leftCtrl || v == g_localPawn || v == g_localPc))
+            return true;
+    }
+    for (const char* prop : {"Parent", "Owner", "Instigator"}) {
+        uintptr_t v = 0;
+        if (read_object_property_locked(gun, prop, v) && pointer_is_local_actor_locked(v)) return true;
+    }
+    return false;
+}
+
+uintptr_t find_held_gun_locked(bool allowScan) {
+    // 1. Authoritative controller slots, right hand first. Handles Pickup
+    // pointing directly at the VRGun or at a child item carrying Gun, and
+    // falls back to Grabbed when Pickup holds something else.
+    for (uintptr_t ctrl : {g_rightCtrl, g_leftCtrl}) {
+        const uintptr_t g = gun_from_controller_locked(ctrl);
+        if (g) return g;
+    }
+    // 2. Last valid held gun, only while local ownership links verify.
+    if (g_heldGun && gun_is_locally_held_locked(g_heldGun)) return g_heldGun;
+    if (g_heldGun && !gun_is_locally_held_locked(g_heldGun)) g_heldGun = 0;
     if (!allowScan) return 0;
+    // 3. Throttled GObjects fallback for transient pickup transitions.
     uintptr_t found = 0;
+    std::unordered_map<uintptr_t, bool> gunClassCache;
     for_each_object_locked([&](uintptr_t obj) {
         if (found) return;
-        std::string cn;
-        if (!obj_class_name_locked(obj, cn) || cn.find("Gun") == std::string::npos) return;
+        if (!obj_valid_locked(obj)) return;
+        const uintptr_t cls = obj_class_locked(obj);
+        auto it = gunClassCache.find(cls);
+        if (it == gunClassCache.end()) {
+            const bool isGun = class_is_a_locked(cls, "VRGun");
+            it = gunClassCache.emplace(cls, isGun).first;
+        }
+        if (!it->second) return;
         std::string on;
         if (obj_name_locked(obj, on) && on.rfind("Default__", 0) == 0) return;
-        uintptr_t owner = 0;
-        if (read_object_property_locked(obj, "Owner", owner) &&
-            (owner == g_localPawn || owner == g_rightCtrl || owner == g_leftCtrl)) {
-            found = obj;
-            return;
-        }
-        uintptr_t ctrl = 0;
-        if (read_object_property_locked(obj, "Controller", ctrl) &&
-            (ctrl == g_rightCtrl || ctrl == g_leftCtrl || ctrl == g_localPawn)) {
-            found = obj;
-            return;
-        }
+        if (gun_is_locally_held_locked(obj)) found = obj;
     });
+    if (found) g_heldGun = found;
     return found;
 }
 
@@ -1969,36 +2262,74 @@ void capture_gun_baseline_locked(uintptr_t gun) {
 }
 
 void apply_ammo_locked(uintptr_t gun) {
-    if (!gun || !obj_valid_locked(gun)) return;
+    if (!item_is_gun_locked(gun)) return;
+    const uintptr_t gcls = obj_class_locked(gun);
     uintptr_t mag = 0;
     if (read_object_property_locked(gun, "Magazine", mag) && obj_valid_locked(mag)) {
+        const uintptr_t mcls = obj_class_locked(mag);
         FieldInfo bi, mi;
-        if (find_property_locked(obj_class_locked(mag), "Bullets", bi) && bi.className == "IntProperty" &&
-            find_property_locked(obj_class_locked(mag), "MaxBullets", mi) && mi.className == "IntProperty") {
+        if (find_property_locked(mcls, "Bullets", bi) && bi.className == "IntProperty" &&
+            find_property_locked(mcls, "MaxBullets", mi) && mi.className == "IntProperty") {
             i32 maxB = 0, cur = 0;
-            if (read_i32(mag + mi.offset, maxB) && read_i32(mag + bi.offset, cur) && maxB > 0 && cur < maxB)
-                write_i32(mag + bi.offset, maxB);
+            if (read_i32(mag + size_t(mi.offset), maxB) && maxB > 0 &&
+                read_i32(mag + size_t(bi.offset), cur) && cur < maxB) {
+                write_i32(mag + size_t(bi.offset), maxB);
+            }
         }
     }
     uintptr_t st = 0;
     if (read_object_property_locked(gun, "State", st) && obj_valid_locked(st)) {
-        FieldInfo bi, ci;
-        if (find_property_locked(obj_class_locked(st), "Bullets", bi) && bi.className == "UInt16Property" &&
-            find_property_locked(obj_class_locked(st), "ChamberNum", ci) && ci.className == "IntProperty") {
-            u16 cur = 0;
-            i32 maxC = 0;
-            if (read_u16(st + bi.offset, cur) && read_i32(st + ci.offset, maxC) && maxC > 0 && cur < u16(maxC))
-                write_u16(st + bi.offset, u16(maxC));
+        const uintptr_t scls = obj_class_locked(st);
+        FieldInfo bi, ci, ai;
+        const bool haveBullets = find_property_locked(scls, "Bullets", bi) &&
+                                 (bi.className == "UInt16Property" || bi.className == "IntProperty");
+        const bool haveNum = find_property_locked(scls, "ChamberNum", ci) && ci.className == "IntProperty";
+        i32 chamberNum = 1;
+        if (haveNum) {
+            if (!read_i32(st + size_t(ci.offset), chamberNum) || chamberNum < 1) chamberNum = 1;
+        }
+        chamberNum = std::clamp(chamberNum, 1, 16);
+        // VRGunState.Bullets is a per-chamber bitmask (bit N = chamber N has a
+        // live round). Writing ChamberNum itself only worked for single-shot
+        // guns; multi-chamber guns need (1 << ChamberNum) - 1 set.
+        const u32 fullMask = chamberNum >= 16 ? 0xFFFFu : ((1u << u32(chamberNum)) - 1u);
+        if (haveBullets) {
+            if (bi.className == "UInt16Property") {
+                u16 cur = 0;
+                const u16 want = u16(fullMask);
+                if (read_u16(st + size_t(bi.offset), cur) && cur != want)
+                    write_u16(st + size_t(bi.offset), want);
+            } else {
+                i32 cur = 0;
+                if (read_i32(st + size_t(bi.offset), cur) && cur != i32(fullMask))
+                    write_i32(st + size_t(bi.offset), i32(fullMask));
+            }
+        }
+        if (find_property_locked(scls, "ActiveChamber", ai) && ai.className == "ByteProperty") {
+            u8 active = 0;
+            if (read_val<u8>(st + size_t(ai.offset), active, false) && active >= u8(chamberNum))
+                write_u8(st + size_t(ai.offset), 0);
         }
     }
     FieldInfo f;
-    if (find_property_locked(obj_class_locked(gun), "bBulletInChamber", f) && f.className == "BoolProperty") {
-        u8 v = 0;
-        if (read_val<u8>(gun + f.offset, v, false) && !v) write_u8(gun + f.offset, 1);
-    }
-    if (find_property_locked(obj_class_locked(gun), "bBoltLocked", f) && f.className == "BoolProperty") {
-        u8 v = 0;
-        if (read_val<u8>(gun + f.offset, v, false) && v) write_u8(gun + f.offset, 0);
+    auto forceBool = [&](const char* name, u8 want) {
+        if (!find_property_locked(gcls, name, f) || f.className != "BoolProperty") return;
+        u8 cur = 0;
+        if (read_val<u8>(gun + size_t(f.offset), cur, false) && ((cur != 0) != (want != 0)))
+            write_u8(gun + size_t(f.offset), want);
+    };
+    forceBool("bBulletInChamber", 1);
+    forceBool("bHammerReady", 1);
+    forceBool("bBoltLocked", 0);
+    forceBool("bChargingLocked", 0);
+    // Clear transient action timers that can otherwise hold a gun between
+    // rounds if the magazine/state was refilled mid-cycle.
+    for (const char* name : {"BurstDelayTimer", "SlideTimer", "BoltReleaseTimer"}) {
+        if (find_property_locked(gcls, name, f) && f.className == "FloatProperty") {
+            float cur = 0.f;
+            if (read_val(gun + size_t(f.offset), cur, false) && std::isfinite(cur) && cur > 0.f)
+                write_f32(gun + size_t(f.offset), 0.f);
+        }
     }
 }
 
@@ -3173,20 +3504,22 @@ void apply_bullet_mods_locked() {
     const float speedMul = std::clamp(slider_value_locked("combat_bulletspeed", 1.0f), 0.25f, 5.0f);
     const float lifeMul = std::clamp(slider_value_locked("combat_bulletlife", 1.0f), 0.5f, 5.0f);
     const float impactMul = std::clamp(slider_value_locked("combat_impactforce", 1.0f), 0.0f, 10.0f);
+    const float vehicleMul = std::clamp(slider_value_locked("combat_vehicledamage", 1.0f), 0.25f, 25.0f);
     const bool noDrop = toggle_locked("combat_nobulletdrop");
     const float strength = std::clamp(slider_value_locked("combat_aimstrength", 1.0f), 0.05f, 1.0f);
     const bool speedActive = std::fabs(speedMul - 1.0f) > 0.001f;
     const bool lifeActive = std::fabs(lifeMul - 1.0f) > 0.001f;
     const bool impactActive = std::fabs(impactMul - 1.0f) > 0.001f;
+    const bool vehicleActive = std::fabs(vehicleMul - 1.0f) > 0.001f;
     bool anyDriven = false;
     for (const auto& cb : g_bulletCache) {
-        if (cb.speedDriven || cb.gravityDriven || cb.lifeDriven || cb.impactDriven) {
+        if (cb.speedDriven || cb.gravityDriven || cb.lifeDriven || cb.impactDriven || cb.vehicleDriven) {
             anyDriven = true;
             break;
         }
     }
     if (!aim && !oneShot && std::fabs(dmgMul - 1.0f) < 0.001f && !pen && !speedActive && !lifeActive &&
-        !impactActive && !noDrop && !anyDriven) {
+        !impactActive && !vehicleActive && !noDrop && !anyDriven) {
         g_bulletCache.clear();
         g_nextBulletScanTick = 0;
         g_bulletSeen = g_bulletOwned = g_bulletAimed = 0;
@@ -3281,6 +3614,27 @@ void apply_bullet_mods_locked() {
             if (read_val<u8>(obj + bi.impactedOff, impacted, false) && impacted) continue;
         }
         if (!bullet_is_local_locked(obj, bi)) continue;
+        // VehicleDamage multiplier (captured once per round). Keep this before
+        // One Shot Kill's minimum so both can combine cleanly.
+        if (bi.vehicleOff >= 0 && (vehicleActive || cb.vehicleDriven)) {
+            if (!cb.vehicleCaptured) {
+                float base = 0.f;
+                if (read_val(obj + bi.vehicleOff, base, false) && std::isfinite(base)) {
+                    cb.baseVehicle = base;
+                    cb.vehicleCaptured = true;
+                }
+            }
+            if (cb.vehicleCaptured) {
+                if (vehicleActive) {
+                    write_f32(obj + bi.vehicleOff, cb.baseVehicle * vehicleMul);
+                    cb.vehicleDriven = true;
+                } else if (cb.vehicleDriven) {
+                    write_f32(obj + bi.vehicleOff, cb.baseVehicle);
+                    cb.vehicleDriven = false;
+                    cb.vehicleCaptured = false;
+                }
+            }
+        }
         if (dmgMul > 1.0001f || oneShot) {
             if (bi.damageOff >= 0) {
                 if (!cb.damageCaptured) {
@@ -3452,13 +3806,19 @@ void apply_mods_locked() {
     if (!g_localPc || !g_localPawn || !verify_local_locked()) return;
 
     // Track the currently held item/gun so bullet ownership checks know which
-    // objects belong to the local player.
+    // objects belong to the local player. Prefer the right hand, then left;
+    // keep the last valid gun cached while pickup pointers briefly flicker and
+    // drop the cache once its local ownership links no longer verify.
     {
-        uintptr_t it = item_from_controller_locked(g_rightCtrl);
-        if (!it) it = item_from_controller_locked(g_leftCtrl);
-        g_heldItem = it;
-        g_heldGun = gun_from_item_locked(it);
+        const uintptr_t itR = item_from_controller_locked(g_rightCtrl);
+        const uintptr_t itL = item_from_controller_locked(g_leftCtrl);
+        g_heldItem = itR ? itR : itL;
+        uintptr_t g = gun_from_controller_locked(g_rightCtrl);
+        if (!g) g = gun_from_controller_locked(g_leftCtrl);
+        if (g) g_heldGun = g;
+        else if (g_heldGun && !gun_is_locally_held_locked(g_heldGun)) g_heldGun = 0;
     }
+    const bool noFallDamage = toggle_locked("movement_nofalldamage");
 
     const bool god = toggle_locked("player_godmode") || toggle_locked("player_infinitehealth");
     if (g_healthComp && obj_valid_locked(g_healthComp)) {
@@ -3502,10 +3862,12 @@ void apply_mods_locked() {
             }
         }
     }
+    if (g_bGameNoFall.resolved && g_gameState && obj_valid_locked(g_gameState))
+        write_bool_held_locked(g_gameState, g_bGameNoFall, noFallDamage, true);
 
     // Held-weapon modifiers and ammunition live in the same scan. The full
     // GObjects fallback scan is throttled; the normal path follows the
-    // controller's Grabbed/Pickup pointer directly.
+    // controller's Pickup pointer first with Grabbed/cached fallbacks.
     const bool gunModsActive = gun_mods_active_locked();
     if (gunModsActive || g_gunBase.valid) {
         const uintptr_t gun = find_held_gun_locked((g_ticks.load() % 30u) == 0u);
@@ -3516,11 +3878,16 @@ void apply_mods_locked() {
 
     apply_bullet_mods_locked();
 
-    if (!g_moveComp || !obj_valid_locked(g_moveComp)) return;
+    if (!g_moveComp || !obj_valid_locked(g_moveComp)) {
+        if (g_fly.active) stop_fly_locked();
+        return;
+    }
     const float speedMulRaw = slider_mul_locked("movement_speed", 1.0f);
     const float speedMul = toggle_locked("movement_slowwalk") ? std::min(speedMulRaw, 0.35f) : speedMulRaw;
     const float sprintMul = slider_mul_locked("movement_sprint", 1.0f);
     const float crouchMul = slider_mul_locked("movement_crouch", 1.0f);
+    const float sprintAccelMul = std::clamp(slider_mul_locked("movement_sprintaccel", 1.0f), 0.1f, 5.0f);
+    const float adsMul = std::clamp(slider_mul_locked("movement_adsspeed", 1.0f), 0.1f, 5.0f);
     const float gravMul = gravity_mul_locked();
     const bool lowGrav = toggle_locked("movement_lowgrav");
     const bool noGrav = toggle_locked("movement_nogravity");
@@ -3530,19 +3897,25 @@ void apply_mods_locked() {
     const bool ice = toggle_locked("movement_ice");
     const bool stepHeight = toggle_locked("movement_stepheight");
     const bool instantStop = toggle_locked("movement_instantstop");
-    const bool gravDriven = gravMul != 1.0f || lowGrav || noGrav || fly;
+    const bool gravDriven = gravMul != 1.0f || lowGrav || noGrav;
     const bool frictionDriven = noFriction || ice;
 
     if (g_bWalk.resolved)
         write_bound_held_locked(g_moveComp, g_bWalk, speedMul != 1.0f, g_bWalk.baseline * speedMul);
     if (g_bSprintMul.resolved)
         write_bound_held_locked(g_moveComp, g_bSprintMul, sprintMul != 1.0f, g_bSprintMul.baseline * sprintMul);
+    if (g_bSprintAccel.resolved)
+        write_bound_held_locked(g_moveComp, g_bSprintAccel, std::fabs(sprintAccelMul - 1.0f) > 0.001f,
+                                g_bSprintAccel.baseline * sprintAccelMul);
+    if (g_bADSSpeed.resolved)
+        write_bound_held_locked(g_moveComp, g_bADSSpeed, std::fabs(adsMul - 1.0f) > 0.001f,
+                                g_bADSSpeed.baseline * adsMul);
     if (g_bCrouch.resolved)
         write_bound_held_locked(g_moveComp, g_bCrouch, crouchMul != 1.0f, g_bCrouch.baseline * crouchMul);
     if (g_bGravity.resolved) {
         float grav = gravMul;
         if (lowGrav) grav *= 0.35f;
-        if (noGrav || fly) grav = 0.0f;
+        if (noGrav) grav = 0.0f;
         write_bound_held_locked(g_moveComp, g_bGravity, gravDriven, g_bGravity.baseline * grav);
     }
     if (g_bAirControl.resolved) write_bound_held_locked(g_moveComp, g_bAirControl, airControl, 1.0f);
@@ -3557,6 +3930,13 @@ void apply_mods_locked() {
         const float accelMul = std::clamp(slider_mul_locked("movement_accel", 1.0f), 0.1f, 10.0f);
         write_bound_held_locked(g_moveComp, g_bAccel, std::fabs(accelMul - 1.0f) > 0.001f,
                                 g_bAccel.baseline * accelMul);
+    }
+    if (g_bApplyFallDamage.resolved)
+        write_bool_held_locked(g_moveComp, g_bApplyFallDamage, noFallDamage, false);
+    if (noFallDamage && g_hasFallDamage) {
+        float fd = 0.f;
+        if (read_val(g_moveComp + size_t(g_fFallDamage.offset), fd, false) && fd != 0.f)
+            write_f32(g_moveComp + size_t(g_fFallDamage.offset), 0.f);
     }
     // Steep slopes: raise WalkableFloorAngle to at least 80 degrees and lower
     // WalkableFloorZ to cos(angle) so UE accepts steep surfaces as walkable.
@@ -3578,16 +3958,10 @@ void apply_mods_locked() {
         write_bound_held_locked(g_moveComp, g_bFallingFriction, airMomentum, 0.0f);
     if (g_bBrakingFalling.resolved)
         write_bound_held_locked(g_moveComp, g_bBrakingFalling, airMomentum, 0.0f);
-    if (fly && g_hasVelocity) {
-        const float speed = std::clamp(slider_value_locked("movement_flyspeed", 8.f), 1.f, 30.f);
-        float rt = 0.f, lt = 0.f;
-        if (g_rightCtrl && g_hasTriggerRatio) read_val(g_rightCtrl + g_fTriggerRatio.offset, rt, false);
-        if (g_leftCtrl && g_hasLeftTriggerRatio) read_val(g_leftCtrl + g_fLeftTriggerRatio.offset, lt, false);
-        rt = std::clamp(rt, 0.f, 1.f);
-        lt = std::clamp(lt, 0.f, 1.f);
-        const double z = double(rt) * speed * 100.0 - double(lt) * speed * 100.0;
-        write_f64(g_moveComp + g_fVelocity.offset + 16, z);
-    }
+    // Fly Mode: MOVE_Flying with full 3D HMD-relative velocity from the
+    // overlay-owned thumbsticks; restores previous mode/velocity settings when
+    // disabled or the local pawn changes.
+    update_fly_locked(fly);
     if (g_bFov.resolved && g_camMgr && obj_valid_locked(g_camMgr)) {
         const ModState* fs = state_locked("visuals_fov");
         const float defFov = (fs && fs->defInit) ? fs->defValue : 90.f;
@@ -3701,6 +4075,18 @@ std::string build_report_locked() {
 void rebuild_report_locked() { g_report = build_report_locked(); }
 
 }  // namespace
+
+void set_controller_input(float lx, float ly, float rx, float ry, bool menuOpen) {
+    auto clean = [](float v) {
+        return (std::isfinite(v) && std::fabs(v) <= 1.5f) ? std::clamp(v, -1.f, 1.f) : 0.f;
+    };
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_pad.lx = clean(lx);
+    g_pad.ly = clean(ly);
+    g_pad.rx = clean(rx);
+    g_pad.ry = clean(ry);
+    g_pad.menuOpen = menuOpen;
+}
 
 void init() {
     std::lock_guard<std::mutex> lock(g_mutex);
