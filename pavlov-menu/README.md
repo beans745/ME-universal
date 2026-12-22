@@ -42,7 +42,7 @@ injector.
 pavlov-menu/
   native/
     xr_overlay.cpp   OpenXR interception, own action set/spaces, Vulkan/GLES overlay renderer
-    menu_ui.cpp      Dear ImGui menu (12 categories, 300 mods, search, keyboard, theme)
+    menu_ui.cpp      Dear ImGui menu (12 categories, 300 mods, themes, paged lists)
     menu_mods.cpp    Mod/category registry (same baseline layout as ME Universal Menu)
     ue_sdk.cpp       UE 5.1 runtime scanner, reflection bindings and diagnostics
   frida/
@@ -111,9 +111,11 @@ In the headset:
 - Point with the **right controller aim ray**; pull the **right trigger** to
   select, toggle, adjust or run the row under the ray. Trigger input is only
   suppressed from the game while the ray is over the panel.
-- **Right thumbstick** scrolls the list; **left stick / tabs** work as
-  labelled (`L-Stick` tabs, `R-Stick` pages) and the on-panel keyboard handles
-  search.
+- **Right thumbstick** is forwarded as wheel input while the ray is over the
+  panel (and suppressed from the game); switch list pages with the `<` / `>`
+  arrows in the category header. Sliders are dragged with the pointer while
+  holding the trigger. (The v4.5 Unity search/keyboard is not part of this
+  port yet.)
 
 Diagnostics:
 
