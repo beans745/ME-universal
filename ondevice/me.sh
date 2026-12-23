@@ -1,17 +1,17 @@
 #!/system/bin/sh
-# ME Universal Menu v5.1.2 - on-device arm64 injector for rooted Android / Quest.
+# ME Universal Menu v5.1.3 - on-device arm64 injector for rooted Android / Quest.
 # One script: interactive menu, foreground auto-detect, known games, any Unity IL2CPP app.
 # Stealth: runs the bundled engine through an innocuous hardlink alias and the
 # patched 17.32.1 engine reports a generic agent mapping/thread names. No Frida
 # server and no listening port are ever started by this script.
 set -u
 
-VERSION="5.1.2"
+VERSION="5.1.3"
 FRIDA_VERSION="17.32.1"
-LIB_MD5="1ec6a11a7c016929e3b38d9f3f393ac3"
-LIB_VERSION_CODE=50102
+LIB_MD5="75574f9d5ed265cbff598b2985648f91"
+LIB_VERSION_CODE=50103
 FRIDA_MD5="1fac4a9ba8a53a4e3b99a9e867495366"
-LIB_SIZE=14947720
+LIB_SIZE=14948040
 FRIDA_SIZE=85804960
 PAYLOAD_MARK="$VERSION:$LIB_MD5:$FRIDA_MD5"
 BUNDLE_URL="${ME_BUNDLE_URL:-https://raw.githubusercontent.com/beans745/ME-universal/main/ondevice/me-device.zip}"

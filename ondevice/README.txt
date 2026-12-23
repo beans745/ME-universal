@@ -1,4 +1,4 @@
-ME Universal Menu v5.1.2 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v5.1.3 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v5.1.2
-                         (md5 1ec6a11a7c016929e3b38d9f3f393ac3,
-                         14947720 bytes; 16 KB segment-aligned)
+  libIIUniversalMenu.so  ME Universal Menu v5.1.3
+                         (md5 75574f9d5ed265cbff598b2985648f91,
+                         14948040 bytes; 16 KB segment-aligned)
   me_dlopen.js.in        Stage 1 loader: dlopen with dlerror diagnostics,
                          lazy-binding and android_dlopen_ext(fd) fallback
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
@@ -61,7 +61,7 @@ Updating the payload:
   - `sh me.sh status` shows the active menu version.
   - Injector branding (v4.9.4+): ME-Injector.apk uses the galaxy "ME"
     logo for its launcher icon and in the app header.
-  - Server-synced cosmetics + try-on rooms (v5.0.0 / v5.1.0 / v5.1.1 / v5.1.2):
+  - Server-synced cosmetics + try-on rooms (v5.0.0 / v5.1.0 / v5.1.1 / v5.1.2 / v5.1.3):
       * Cosmetics tab -> Online Sync: the menu adds equipped items to the
         local allow-list and calls CosmeticsController.UpdateWornCosmetics(true)
         so the packed cosmetic set is sent to the private lobby with
@@ -85,6 +85,18 @@ Updating the payload:
         the zone clears it as usual.  Try-On Status reports zone state.  The
         vector is confirmed from the GT 1.1.155 libil2cpp disassembly; live GT
         try-on verification is still pending (see root README.txt).
+      * v5.1.3 handheld touch-point forward offset:
+          - The visible handheld touch ball and click point are nudged 6 cm
+            forward along the camera view direction from the rig/tracked hand
+            transform, so the ball floats just in front of the hand mesh instead
+            of sitting inside the hand.  The eye-ray hover test and press
+            thresholds use the same offset point, so hover, clicks and the ball
+            stay aligned.
+          - Built offline while the test Quest 3S (10.0.0.49:5555) was offline;
+            static checks only (lib version 50103 / 0xc3b7, 16 KB LOAD align
+            0x4000, v5.1.3 strings present / v5.1.2 absent, APK v3 signed,
+            embedded bundle matches).  Live in-headset click verification is
+            pending the next headset session.
       * v5.1.2 UI/sound, hand-click, ESP and noclip rebuild:
           - Fresh-start UI: EnsureUI waits for a short warmup and available
             player/camera, Canvas.worldCamera rebinds to the live main camera, the
@@ -166,7 +178,7 @@ Updating the payload:
         (/data/user/*/*/files, cache/bundled-payload, code_cache, no_backup),
         /data/data, /data/local/tmp and /data/media through init's mount
         namespace (/proc/1/root), and atomically replaces every stale
-        libIIUniversalMenu*.so with the verified v5.1.2 library.  Owner,
+        libIIUniversalMenu*.so with the verified v5.1.3 library.  Owner,
         group, mode and the directory's SELinux label are preserved, the
         replacement is MD5-verified, and TDiB
         (com.jittles.thedayitbegan, and *tdib* backups) is always skipped.
@@ -180,16 +192,16 @@ Updating the payload:
         deployed MD5 is re-verified and the mapped inode(s) in
         /proc/<pid>/maps must equal the deployed inode after dlopen and
         after the stability wait.
-      * The library exports IIUniversalMenuVersion() returning 50102.
+      * The library exports IIUniversalMenuVersion() returning 50103.
         Stage 1 checks it after dlopen (and rejects an already-mapped older
-        library) and logs `ME_DLOPEN_OK ... version=50102`.  Stage 2 checks it
-        before JNI_OnLoad and logs `ME_LIB_VERSION 50102`; stale libraries
+        library) and logs `ME_DLOPEN_OK ... version=50103`.  Stage 2 checks it
+        before JNI_OnLoad and logs `ME_LIB_VERSION 50103`; stale libraries
         log `ME_ONLOAD_ERR stale libIIUniversalMenu.so ...` and are not
         loaded.  me.sh requires the version marker plus `ME_INIT 1` and
         writes a per-process `.loaded.<pid>` marker
         (version:md5:inode:starttime), so status no longer depends on logcat
-        rotation.  Status/menus show `MENU LOADED v5.1.2`,
-        `MAPPED v5.1.2 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
+        rotation.  Status/menus show `MENU LOADED v5.1.3`,
+        `MAPPED v5.1.3 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
   - Fast startup fix (v4.9.6): stale-session cleanup now runs a single
     `ps -A -o PID,ARGS | awk` pass instead of looping /proc/[0-9]* with
     tr/sed per process (which forked thousands of processes, adding tens of
@@ -218,15 +230,17 @@ Handheld menu toggle (injector + in-game):
     mode (mode 3) and world lock (mode 0) live. Main > "Handheld Menu
     (Left Hand)" and Settings > "Menu Position" expose the same setting
     plus Handheld (Right Hand), On Left/Right Hand and World Lock.
-  - Handheld touch (v5.1.2 hand-point revision of the v4.9.3 click
-    stabilisation): the panel floats screen-parallel in front of your face at
-    a comfortable reachable distance, follows the holding hand inside a
-    clamped view box so it never ends up as an edge-on tray under the chin
-    when the holding hand is low, and is pressed directly with the free
-    hand's visible gorilla hand transform from the local rig
-    (VRRig.rightHandTransform / VRRig.leftHandTransform, e.g. CenterHand)
-    instead of the index fingertip bone. The small visible ball marks the
-    hand click point and tints on hover/press.
+  - Handheld touch (v5.1.3 forward-offset ball, on top of the v5.1.2
+    hand-point revision of the v4.9.3 click stabilisation): the panel floats
+    screen-parallel in front of your face at a comfortable reachable distance,
+    follows the holding hand inside a clamped view box so it never ends up as
+    an edge-on tray under the chin when the holding hand is low, and is pressed
+    directly with the free hand's visible gorilla hand transform from the local
+    rig (VRRig.rightHandTransform / VRRig.leftHandTransform, e.g. CenterHand)
+    instead of the index fingertip bone. The small visible ball marks the hand
+    click point and tints on hover/press; in v5.1.3 the ball/click point floats
+    6 cm forward along the view direction from the hand transform so it sits in
+    front of the hand mesh instead of inside the hand.
       * While the free hand is near or pressing the panel its world pose is
         frozen, so holding-hand tremble cannot slide controls out from under
         your hand mid-tap. Otherwise the follow motion is low-pass filtered

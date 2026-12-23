@@ -1158,7 +1158,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME UNIVERSAL");
-    SetUiTextString(headerSubT, "v5.1.2");
+    SetUiTextString(headerSubT, "v5.1.3");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(handheldT, "HANDHELD ON");
     SetUiTextString(searchT, "SEARCH");
@@ -1523,7 +1523,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v5.1.2";
+    sub += "v5.1.3";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME UNIVERSAL");
     SetUiTextString(handheldT, uiAnchorMode >= 3 ? "HANDHELD ON" : "HANDHELD OFF");
@@ -2800,6 +2800,13 @@ bool Menu::HandTouchLocal(Vector3& outPx, bool& inside) {
     // Other games / missing rig: fall back to the tracked hand transform.
     void* pointTr = uiTouchRigHand ? uiTouchRigHand : uiTouchHand;
     Vector3 pointWorld = GetPosition(pointTr);
+    // v5.1.3: nudge the visible touch ball / click point slightly forward along the view
+    // direction (toward the panel) so it floats just in front of the hand mesh instead of
+    // sitting inside the hand. The eye-ray hit test and panel press thresholds use this
+    // same point, so hover and clicks stay aligned with the visible ball.
+    if (camT && IsAlive(camT)) {
+        pointWorld = pointWorld + GetForward(camT) * 0.06f;
+    }
     uiTouchPoint = pointWorld;
     uiTouchPointValid = true;
 

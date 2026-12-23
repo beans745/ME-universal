@@ -22,7 +22,7 @@ extern "C" __attribute__((visibility("default"))) int IIUniversalSetAnchorMode(i
 // older libIIUniversalMenu.so (for example a stale copy left in another user
 // or app data dir) must never be reported as a successful injection.
 extern "C" __attribute__((visibility("default"))) int IIUniversalMenuVersion() {
-    return 50102;
+    return 50103;
 }
 
 void* FindClassAnywhere(const char* name) {
@@ -114,7 +114,7 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v5.1.2 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v5.1.3 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     UM::Store::Init();

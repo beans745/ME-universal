@@ -126,6 +126,50 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v5.1.3 "Handheld touch ball moved forward off the hand"
+-------------------------------------------------------------------------------------------
+  - Handheld touch point forward offset (Gorilla Tag and fallback hands):
+      * HandTouchLocal now nudges the visible touch ball / click point 6 cm
+        forward along the main camera view direction from the rig hand transform
+        (VRRig.rightHandTransform / leftHandTransform, e.g. CenterHand) or the
+        tracked hand transform fallback, so the ball floats just in front of the
+        hand mesh instead of sitting inside the hand.  The eye-ray hover test and
+        panel press thresholds use the same offset point, so hover highlights,
+        clicks and the visible ball stay aligned.  The offset is only applied
+        while the main camera is alive; if no camera is available the old
+        hand-position point is kept.
+  - Offline verification (the test Quest 3S 10.0.0.49:5555 was offline at build
+    time: ADB connect timed out and the device showed offline):
+      * Library rebuilt and stripped (ELF64 AArch64, 16 KB LOAD alignment 0x4000;
+        exports JNI_OnLoad, IIUniversalStart, IIUniversalSetAnchorMode,
+        IIUniversalIsInitialized and IIUniversalMenuVersion returning 50103
+        (0xc3b7); v5.1.3 strings present, v5.1.2 absent; handheld click point: rig
+        strings present; me.sh VERSION 5.1.3 / LIB_VERSION_CODE 50103 /
+        LIB_MD5 / LIB_SIZE updated).
+      * APK rebuilt and re-signed (APK Signature Scheme v3 verified, versionCode
+        513 / versionName 5.1.3, embedded assets/me-device.zip md5
+        51f6134cbbb9af517b463e5d8564ddba matching local bundle).
+      * Pending live verification: headset reconnect/payload deploy, visual check
+        of the forward-offset ball in headset, and GT click test.  All v5.1.2
+        live-verified behavior (UI text/sfx, ESP, noclip, restore, FPS) is
+        carried forward unchanged.
+  - Bundle/versions updated to v5.1.3 (versionCode 513 / library version 50103):
+      * ME-Injector.apk v5.1.3 (versionCode 513 / versionName 5.1.3), md5
+        b7fad7ff659f0af1dbb719657b61633c (40411489 bytes), sha256
+        a6f16e880194e64a51164b19ff7b70b2f0560184ff5518da8f7d9e007189a21d.
+      * ondevice/me-device.zip md5 51f6134cbbb9af517b463e5d8564ddba
+        (40227230 bytes), sha256
+        ef0a758954db97c5d490ef0082302558c90e04aa9eb07f67cfdabd5dc2c7d81e
+        (me.sh inside md5 748d24757cbb57823618d254d600d709, 55948 bytes;
+        README.txt inside md5 87a54890c8dc0b192f2f4428b275a0c6, 22396 bytes).
+      * libIIUniversalMenu.so v5.1.3 md5
+        75574f9d5ed265cbff598b2985648f91 (14948040 bytes), sha256
+        1cb26e9e5078ab9f5612112a3e0f7f9925958e8fcd371c57d1b2ef90281925d7.
+        Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+      * v5.1.2 UI/sound/hand-click/ESP/noclip rebuild and earlier releases are
+        carried forward unchanged.
+
 ME universal v5.1.2 "UI text/sound restore, hand-point clicks, ESP + noclip rebuild"
 -------------------------------------------------------------------------------------------
   - Fresh-start UI text + UI sounds:

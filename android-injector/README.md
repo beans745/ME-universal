@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v5.1.2** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v5.1.3** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,7 +46,7 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v5.1.2 payload in its own app
+3. The app extracts and verifies the bundled v5.1.3 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
    when the bundle changes, ~40 MB), runs the one-time stale-library sweep and
    opens the interactive injector menu in the output panel.
@@ -100,7 +100,7 @@ Payload update reliability (v4.9.0+):
   prepares the payload at startup/refresh), `me.sh` walks all users' app data
   through init's mount namespace (`/proc/1/root`) plus `/data/data`,
   `/data/local/tmp` and `/data/media`, and atomically replaces every stale
-  `libIIUniversalMenu*.so` copy with the verified v5.1.2 library. Owner,
+  `libIIUniversalMenu*.so` copy with the verified v5.1.3 library. Owner,
   group, mode and the directory's SELinux label are preserved, each
   replacement is MD5-verified, and TDiB paths plus `*tdib*` backups are
   always skipped. A version+hash-keyed `.libsweep` marker makes this a
@@ -114,11 +114,11 @@ Payload update reliability (v4.9.0+):
   must match `LIB_MD5`, and the inode(s) mapped in `/proc/<pid>/maps` must
   equal the deployed inode after dlopen and after the stability wait.
 - Library version guard (v4.9.6): `libIIUniversalMenu.so` exports
-  `IIUniversalMenuVersion()` returning `50102`. Stage 1 checks it after every
+  `IIUniversalMenuVersion()` returning `50103`. Stage 1 checks it after every
   dlopen attempt (and rejects an already-mapped older library) and logs
-  `ME_DLOPEN_OK ... version=50102`; stage 2 checks it before `JNI_OnLoad` and
-  logs `ME_LIB_VERSION 50102` (stale libraries log `ME_ONLOAD_ERR stale ...`
-  and never report success). `me.sh` requires `ME_LIB_VERSION 50102` plus
+  `ME_DLOPEN_OK ... version=50103`; stage 2 checks it before `JNI_OnLoad` and
+  logs `ME_LIB_VERSION 50103` (stale libraries log `ME_ONLOAD_ERR stale ...`
+  and never report success). `me.sh` requires `ME_LIB_VERSION 50103` plus
   `ME_INIT 1`, re-checks the mapped inode, and stores a `.loaded.<pid>`
   marker (version:md5:inode:starttime) so status survives logcat rotation.
 - Fast startup fix (v4.9.6): stale-session cleanup now uses one
@@ -174,7 +174,10 @@ clamped view box in front of the face (v4.9.2 anchor fix), follows the holding
 hand and is pressed directly with the free hand's visible gorilla hand
 transform from the local rig (`VRRig.rightHandTransform` /
 `VRRig.leftHandTransform`, e.g. `CenterHand`; v5.1.2 replaces the old index
-fingertip bone); a small visible ball marks that exact hand click point.
+fingertip bone); a small visible ball marks that hand click point. In v5.1.3 the
+ball/click point floats **6 cm forward** along the main camera view direction
+from the hand transform so it sits just in front of the hand mesh instead of
+inside the hand (hit testing and press thresholds use the same offset point).
 Click stabilisation: the panel world pose is frozen while the free hand is near
 or pressing it (holding-hand tremble cannot slide controls away mid-tap), the
 follow motion is low-pass filtered otherwise, hit testing uses the eye ray
@@ -238,6 +241,12 @@ verified, versionCode 495 / versionName 4.9.5, embedded
 `LIB_MD5`); library rebuilt and stripped (ELF64 AArch64, 16 KB segment
 alignment, `v4.9.5` strings present, `v4.9.4` absent, exports `JNI_OnLoad`,
 `IIUniversalStart`, `IIUniversalSetAnchorMode`, `IIUniversalIsInitialized`).
+
+v5.1.3 moves the handheld touch ball/click point slightly forward off the hand:
+
+- **Touch point forward offset:** in `HandTouchLocal` the world click point (and therefore the visible `IIUni_Pointer` ball and eye-ray hover projection) is shifted **6 cm forward along the main camera forward direction** from the rig hand transform (`VRRig.rightHandTransform` / `leftHandTransform`, e.g. `CenterHand`) or the tracked hand fallback. The ball now floats just in front of the hand mesh rather than sitting inside it; the eye-ray hover test and panel press thresholds use the same offset point, so clicks stay under the visible ball.
+- **Versions:** v5.1.3 / versionCode 513 / library version 50103 (`0xc3b7`) across APK, `me.sh` and `libIIUniversalMenu.so`. `ME-Injector.apk` 40411489 bytes md5 `b7fad7ff659f0af1dbb719657b61633c` (sha256 `a6f16e880194e64a51164b19ff7b70b2f0560184ff5518da8f7d9e007189a21d`); `me-device.zip` 40227230 bytes md5 `51f6134cbbb9af517b463e5d8564ddba` (sha256 `ef0a758954db97c5d490ef0082302558c90e04aa9eb07f67cfdabd5dc2c7d81e`; `me.sh` inside md5 `748d24757cbb57823618d254d600d709`, 55948 bytes; `README.txt` inside md5 `87a54890c8dc0b192f2f4428b275a0c6`, 22396 bytes); `libIIUniversalMenu.so` 14948040 bytes md5 `75574f9d5ed265cbff598b2985648f91` (sha256 `1cb26e9e5078ab9f5612112a3e0f7f9925958e8fcd371c57d1b2ef90281925d7`); patched `frida-inject` unchanged md5 `1fac4a9ba8a53a4e3b99a9e867495366` (85804960 bytes). ELF 16 KB LOAD alignment 0x4000, `v5.1.3` strings present / `v5.1.2` absent, APK v3 signature verified, embedded bundle md5 matches.
+- **Verification:** built and verified offline only ? the test Quest 3S (10.0.0.49:5555) was offline at build time (ADB connect timed out, device showed offline). Live payload deployment and in-headset ball/click visual check are pending the next headset session; all v5.1.2 live-verified behavior is carried forward unchanged. See root `README.txt`.
 
 v5.1.2 fixes the fresh-start UI/sound regressions, moves handheld clicks to the gorilla hand, and rebuilds ESP and noclip:
 
