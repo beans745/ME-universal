@@ -65,15 +65,23 @@ static bool RangeCoversLocked(uintptr_t a, size_t size, int need) {
     a &= 0x00FFFFFFFFFFFFFFULL;
     if (!a) return false;
     if (size > (uintptr_t) -1 - a) return false;
-    for (const auto& r : g_memRanges) {
-        if (a < r.start || a >= r.end) continue;
-        if (need == 0 && !r.r) return false;
-        if (need == 1 && !r.x) return false;
-        if (need == 2 && !r.w) return false;
-        if (size == 0) return true;
-        return size <= (size_t) (r.end - a);
+    // /proc/self/maps is sorted by start address. Binary-search the last range
+    // whose start <= a instead of walking every mapping (this is called by
+    // IsAlive/IsPlausibleObject on hot paths, so avoid the per-range loop).
+    size_t lo = 0, hi = g_memRanges.size();
+    while (lo < hi) {
+        size_t mid = lo + ((hi - lo) >> 1);
+        if (g_memRanges[mid].start <= a) lo = mid + 1;
+        else hi = mid;
     }
-    return false;
+    if (lo == 0) return false;
+    const MemRange& r = g_memRanges[lo - 1];
+    if (a < r.start || a >= r.end) return false;
+    if (need == 0 && !r.r) return false;
+    if (need == 1 && !r.x) return false;
+    if (need == 2 && !r.w) return false;
+    if (size == 0) return true;
+    return size <= (size_t) (r.end - a);
 }
 
 bool IsReadableAddress(const void* addr, size_t size) {
@@ -612,11 +620,29 @@ MethodRef ResolveIcallMethod(const void* cls, const char* name, std::initializer
     return direct;
 }
 
+// v5.1.1 perf: IL2CPP reflection field lookups were re-scanning the entire class
+// hierarchy (with /proc/self/maps checks per field) on every GetInstBool/GetInstObj
+// call. Cache the resolved field per (class, name), including negative results.
+// Using a vector of (name, field) avoids allocating a std::string on every lookup.
+static std::mutex g_fieldCacheMutex;
+static std::unordered_map<const void*, std::vector<std::pair<std::string, void*>>> g_fieldCache;
+
 void* FindField(const void* cls, const char* name) {
-    if (!cls || !name || !api.class_get_fields || !api.class_get_parent || !api.field_get_name) return nullptr;
+    if (!cls || !name) return nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_fieldCacheMutex);
+        auto it = g_fieldCache.find(cls);
+        if (it != g_fieldCache.end()) {
+            for (const auto& kv : it->second) {
+                if (kv.first == name) return kv.second;
+            }
+        }
+    }
+    if (!api.class_get_fields || !api.class_get_parent || !api.field_get_name) return nullptr;
     if (!LooksLikeClass(cls)) return nullptr;
+    void* found = nullptr;
     const void* c = cls;
-    for (int depth = 0; c && depth < 32; depth++) {
+    for (int depth = 0; c && depth < 32 && !found; depth++) {
         if (!LooksLikeClass(c)) break;
         void* iter = nullptr;
         const void* f = nullptr;
@@ -624,11 +650,15 @@ void* FindField(const void* cls, const char* name) {
         while (++guard < 20000 && (f = api.class_get_fields(c, &iter))) {
             if (!f || !IsReadableAddress(f, 0x10)) continue;
             const char* fn = api.field_get_name(f);
-            if (fn && MemStringEquals(fn, name)) return const_cast<void*>(f);
+            if (fn && MemStringEquals(fn, name)) { found = const_cast<void*>(f); break; }
         }
         c = api.class_get_parent(c);
     }
-    return nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_fieldCacheMutex);
+        g_fieldCache[cls].push_back({std::string(name), found});
+    }
+    return found;
 }
 
 bool GetStaticFieldRaw(const void* field, void* out, size_t size) {

@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <atomic>
+#include <time.h>
 
 namespace UM {
 
@@ -17,31 +19,52 @@ static FnFloatStatic g_origTimeUnscaled = nullptr;
 static constexpr int kMaxMonoHooks = 8;
 static FnVoidInst g_origMono[kMaxMonoHooks] = {};
 
-static void AfterHook() {
-    if (g_menu) g_menu->TryTickFromHook();
+// v5.1.1 performance: Time.deltaTime / unscaledDeltaTime are called dozens of
+// times per frame by game code. They are only a fallback tick source, so gate
+// them with a cheap native clock check instead of entering il2cpp reflection
+// on every call. Primary hooks (Camera.Render / MonoBehaviour.Update) still
+// drive the menu every frame.
+static std::atomic<uint64_t> g_lastHookAttemptNs{0};
+static constexpr uint64_t kSecondaryHookGateNs = 8000000ULL; // 8 ms
+
+static inline uint64_t HookNowNs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000ULL + (uint64_t) ts.tv_nsec;
+}
+
+static void AfterHook(bool primary) {
+    if (!g_menu) return;
+    uint64_t now = HookNowNs();
+    if (!primary) {
+        uint64_t last = g_lastHookAttemptNs.load(std::memory_order_relaxed);
+        if (last && now >= last && (now - last) < kSecondaryHookGateNs) return;
+    }
+    g_lastHookAttemptNs.store(now, std::memory_order_relaxed);
+    g_menu->TryTickFromHook();
 }
 
 static void HookCamRender(void* self, const void* method) {
     if (g_origCamRender) g_origCamRender(self, method);
-    AfterHook();
+    AfterHook(true);
 }
 
 static float HookTimeDelta(const void* method) {
     float v = g_origTimeDelta ? g_origTimeDelta(method) : 0.f;
-    AfterHook();
+    AfterHook(false);
     return v;
 }
 
 static float HookTimeUnscaled(const void* method) {
     float v = g_origTimeUnscaled ? g_origTimeUnscaled(method) : 0.f;
-    AfterHook();
+    AfterHook(false);
     return v;
 }
 
 #define DEFINE_MONO_HOOK(N) \
     static void HookMono##N(void* self, const void* method) { \
         if (g_origMono[N]) g_origMono[N](self, method); \
-        AfterHook(); \
+        AfterHook(true); \
     }
 DEFINE_MONO_HOOK(0)
 DEFINE_MONO_HOOK(1)

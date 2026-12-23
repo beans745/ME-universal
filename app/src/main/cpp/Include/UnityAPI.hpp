@@ -241,6 +241,13 @@ inline void Destroy(void* obj) {
     if (Obj_Destroy.valid()) CallS<void>(Obj_Destroy, obj);
 }
 
+// Moves a root GameObject into Unity's DontDestroyOnLoad scene so it survives
+// map/scene transitions (used by the injected UI root and overlay pools).
+inline void DontDestroyOnLoad(void* obj) {
+    if (!obj || !IsPlausibleObject(obj) || !Obj_DontDestroyOnLoad.valid()) return;
+    CallS<void>(Obj_DontDestroyOnLoad, obj);
+}
+
 // Cheap native sanity check for managed-object pointers before passing them to
 // Unity icalls. A stale/corrupt Transform pointer (seen in the wild as a value
 // pointing into libil2cpp .bss) otherwise reaches libunity and crashes inside

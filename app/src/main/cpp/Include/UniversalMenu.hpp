@@ -162,14 +162,25 @@ public:
     int espTagColorMode = 0;  // 0 ESP Color, 1 White, 2 Green, 3 Red, 4 Yellow, 5 Cyan
     float espTagScale = 1.f;
     float espTagRange = 60.f;
+    // v5.1.1 ESP rework: pools cache their transform/material property pointers
+    // (pinned with GC handles) and last written values so per-frame updates skip
+    // redundant il2cpp calls.
     struct EspTagObj {
         void* go = nullptr;
         void* tm = nullptr;
+        void* tr = nullptr;
         GcHandle goHandle = 0;
         GcHandle tmHandle = 0;
+        GcHandle trHandle = 0;
         std::string last;
         Color color{1.f, 1.f, 1.f, 1.f};
+        Vector3 lastPos{0.f, -500.f, 0.f};
+        Quaternion lastRot{0.f, 0.f, 0.f, 1.f};
+        float lastScale = -1.f;
         bool hasColor = false;
+        bool posValid = false;
+        bool rotValid = false;
+        bool scaleValid = false;
         bool active = false;
     };
     std::vector<EspTagObj> tagPool;
@@ -178,14 +189,42 @@ public:
     int espSizeIdx = 1;
     float espSizeMult = 1.f;
     std::vector<void*> espTargets;
-    std::vector<void*> markerPool;
-    std::vector<void*> markerMat;
-    std::vector<int> markerActive;
-    std::vector<GcHandle> markerHandles;
-    std::vector<GcHandle> markerMatHandles;
-    struct LineObj { void* go = nullptr; void* lr = nullptr; void* mat = nullptr; bool throughWall = false; GcHandle goHandle = 0; GcHandle lrHandle = 0; GcHandle matHandle = 0; };
+    struct EspMarkerObj {
+        void* go = nullptr;
+        void* rend = nullptr;
+        void* mat = nullptr;
+        void* matProp = nullptr;
+        void* tr = nullptr;
+        GcHandle goHandle = 0;
+        GcHandle matHandle = 0;
+        GcHandle trHandle = 0;
+        Color color{1.f, 1.f, 1.f, 1.f};
+        Vector3 pos{};
+        float scale = -1.f;
+        bool hasColor = false;
+        bool posValid = false;
+        bool active = false;
+    };
+    std::vector<EspMarkerObj> markerPool;
+    struct LineObj {
+        void* go = nullptr;
+        void* lr = nullptr;
+        void* mat = nullptr;
+        void* matProp = nullptr;
+        bool throughWall = false;
+        GcHandle goHandle = 0;
+        GcHandle lrHandle = 0;
+        GcHandle matHandle = 0;
+        Vector3 p0{};
+        Vector3 p1{};
+        Color color{1.f, 1.f, 1.f, 1.f};
+        float width = -1.f;
+        bool active = false;
+        bool posValid = false;
+        bool hasColor = false;
+        bool widthValid = false;
+    };
     std::vector<LineObj> linePool;
-    std::vector<int> lineActive;
     void* pointerDotGo = nullptr;
     void* pointerDotRend = nullptr;
     void* pointerDotMat = nullptr;
@@ -260,6 +299,12 @@ public:
     void* uiRootTr = nullptr;
     void* uiFont = nullptr;
     void* uiCanvasGroup = nullptr;
+    // v5.1.1 crash hardening: GC handles pinning every UI GameObject/component we keep
+    // raw pointers to. Without these the UI wrappers can be collected during a scene
+    // change or GC pass and the next SetActive dereferences freed memory.
+    std::vector<GcHandle> uiPinHandles;
+    // Persistent pins for overlay helpers (pointer dot/line, gun visuals) that outlive UI rebuilds.
+    std::vector<GcHandle> overlayPinHandles;
     bool uiUseUGUI = false, uiUseTM = false;
     UiImage panelBg, asciiBg, sidebarBg, glowBg, topBar, notifBg, sidebarAccent;
     UiText catTitleT, headerT, notifT, footerT, pageT, descT;
@@ -550,7 +595,7 @@ public:
     void ApplyUniversalSize(float mult);
     void RestoreUniversalSize();
 
-    // ---- v3.5 ESP chams state (through-wall whole-body highlight)
+    // ---- v3.5 ESP chams state (through-wall whole-body highlight) — v5.1.1 rework
     struct SavedRendMat {
         void* rend = nullptr;
         GcHandle rendHandle = 0;
@@ -565,18 +610,22 @@ public:
         GcHandle rigHandle = 0;
         void* rootGo = nullptr;
         GcHandle rootGoHandle = 0;
+        void* rootTr = nullptr;
+        GcHandle rootTrHandle = 0;
         bool local = false;
         std::vector<void*> rends;
         std::vector<GcHandle> rendHandles;
-        std::vector<int> savedIdx;
+        std::vector<SavedRendMat> saved; // per-renderer original sharedMaterials + applied bucket
         Vector3 center{};
+        Vector3 centerOffset{};          // center - root position at scan time
         float dist = 0.f;
         std::string name;
         float tagOffset = 0.55f;
+        float nextRendRefresh = 0.f;
     };
-    std::vector<SavedRendMat> espSavedMats;
     std::vector<EspPlayerTarget> espPlayers;
     std::vector<void*> espChamMats;
+    std::vector<void*> espChamColorProps;
     void* espChamShaderUsed = nullptr;
     std::unordered_map<long long, void*> espChamArrayCache;
     bool espSelfOn = false;
@@ -588,11 +637,22 @@ public:
     uint32_t espChamGen = 0;
     int espChamState = -1;
     int espChamLastRemote = -1;
+    bool espTargetsDirty = false;     // target list/renderer membership changed
+    bool espChamDirty = false;        // cham materials/shader changed -> reapply all
+    bool espChamsApplied = false;     // any renderer currently carries cham materials
+    float espNextMatCheck = 0.f;
+    float espNextColorUpdate = 0.f;
+    Color espBucketColor[8] = {};
+    bool espBucketColValid[8] = {};
+    Vector3 espCamPosNow{};
+    Quaternion espCamRotNow{0.f, 0.f, 0.f, 1.f};
+    bool espCamValidNow = false;
     bool overlayCleanupPending = false;
     void EnsureChamMaterials();
     void ScanEspTargets(float now);
     void ApplyEspChams(float now);
     void RestoreEspChams();
+    void ClearEspTargets();
     void* GetChamArray(int bucket, int count);
     Color EspColorFor(int bucket, float dist, float alpha);
 
@@ -1372,6 +1432,8 @@ public:
 
     // ---- UI
     void ResolveFont();
+    void PinUiHandle(void* obj);
+    void PinOverlayHandle(void* obj);
     void CreateUI();
     void DestroyUI();
     void EnsureUI();

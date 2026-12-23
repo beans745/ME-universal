@@ -22,7 +22,7 @@ extern "C" __attribute__((visibility("default"))) int IIUniversalSetAnchorMode(i
 // older libIIUniversalMenu.so (for example a stale copy left in another user
 // or app data dir) must never be reported as a successful injection.
 extern "C" __attribute__((visibility("default"))) int IIUniversalMenuVersion() {
-    return 50000;
+    return 50101;
 }
 
 void* FindClassAnywhere(const char* name) {
@@ -112,7 +112,7 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v5.0.0 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v5.1.1 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     UM::Store::Init();
@@ -132,9 +132,14 @@ void Menu::Start() {
 void Menu::TryTickFromHook() {
     if (!g_menu || !g_menu->started || g_menu->inTick) return;
     // Managed calls (including XR feature polling) require an IL2CPP-attached
-    // thread. Skip ticks coming from unattached render/worker threads; the
-    // main-thread hooks will drive the menu instead.
-    if (UR::api.thread_current && !UR::api.thread_current(nullptr)) return;
+    // thread. Cache the attachment probe per thread (one il2cpp call ever per
+    // worker instead of one on every hook entry) and skip unattached threads;
+    // the main-thread hooks drive the menu.
+    static thread_local int tAttached = 0;
+    if (tAttached == 0) {
+        tAttached = (UR::api.thread_current && !UR::api.thread_current(nullptr)) ? -1 : 1;
+    }
+    if (tAttached < 0) return;
     try {
         g_menu->Tick();
     } catch (...) {
@@ -854,18 +859,25 @@ void Menu::RefreshAimHand() {
         }
     }
     // 2) Generic fallback: nearest plausible right-hand/controller transform to the camera.
+    // This scans every Transform in the scene, so in known games (where the hand
+    // should resolve from a field/tagger above) throttle it hard and only use it
+    // as a fallback when the specific lookups keep failing.
     if (found && Distance(GetPosition(found), camPos) > 1.35f) found = nullptr;
     if (!found && cTransform) {
-        float best = -1e9f;
-        auto trs = FindObjectsOfType(cTransform);
-        for (void* t : trs) {
-            if (!t || !IsAlive(t)) continue;
-            std::string nm = NameOf(CompGameObject(t));
-            float d = Distance(GetPosition(t), camPos);
-            if (d > 1.35f) continue;
-            int sc = ScoreRightHandName(nm, d);
-            if (sc < -10000) continue;
-            if (sc > best) { best = (float) sc; found = t; }
+        static float nextGenericHandScan = 0.f;
+        if (isGeneric || realNow >= nextGenericHandScan) {
+            nextGenericHandScan = realNow + (isGeneric ? 0.5f : 2.5f);
+            float best = -1e9f;
+            auto trs = FindObjectsOfType(cTransform);
+            for (void* t : trs) {
+                if (!t || !IsAlive(t)) continue;
+                std::string nm = NameOf(CompGameObject(t));
+                float d = Distance(GetPosition(t), camPos);
+                if (d > 1.35f) continue;
+                int sc = ScoreRightHandName(nm, d);
+                if (sc < -10000) continue;
+                if (sc > best) { best = (float) sc; found = t; }
+            }
         }
     }
     if (found) {

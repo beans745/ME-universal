@@ -434,6 +434,14 @@ static Rect DdOptionRect(int j) {
 }
 static Rect DdTrackRect() { return Rect{537.f, -100.f, 549.f, 216.f}; }
 
+void Menu::PinUiHandle(void* obj) {
+    if (obj && api.gchandle_new) uiPinHandles.push_back(api.gchandle_new(obj, true));
+}
+
+void Menu::PinOverlayHandle(void* obj) {
+    if (obj && api.gchandle_new) overlayPinHandles.push_back(api.gchandle_new(obj, true));
+}
+
 void Menu::ResolveFont() {
     if (uiFont) return;
     if (!cFont) return;
@@ -454,7 +462,11 @@ void Menu::ResolveFont() {
 }
 
 static void* MakeUiObject(const char* name) {
-    void* go = CreatePrimitive(3); // Cube, stripped down to a bare GameObject
+    // v5.1.1: prefer a plain empty GameObject (no mesh components to create and
+    // immediately destroy). Fall back to the old stripped-cube path if unavailable.
+    void* go = CreateEmptyGameObject(name);
+    if (go) return go;
+    go = CreatePrimitive(3); // Cube, stripped down to a bare GameObject
     if (!go) return nullptr;
     void* col = GOGetComponent(go, cCollider);
     if (col) Destroy(col);
@@ -502,6 +514,9 @@ void Menu::BuildUiImage(UiImage& im, const char* name, float x, float y, float w
     im.go = go;
     im.img = img;
     im.rt = rt;
+    PinUiHandle(go);
+    PinUiHandle(img);
+    PinUiHandle(rt);
     im.hasColor = false;
     im.hasRect = false;
     im.rW = -1.f;
@@ -550,6 +565,9 @@ void Menu::BuildUiText(UiText& t, const char* name, float x, float y, float w, f
         t.go = go;
         t.text = txt;
         t.rt = rt;
+        PinUiHandle(go);
+        PinUiHandle(txt);
+        PinUiHandle(rt);
         t.color = kColText;
         t.hasColor = true;
         t.hasRect = false;
@@ -573,6 +591,9 @@ void Menu::BuildUiText(UiText& t, const char* name, float x, float y, float w, f
         t.go = go;
         t.text = tm;
         t.rt = tr;
+        PinUiHandle(go);
+        PinUiHandle(tm);
+        PinUiHandle(tr);
         t.color = kColText;
         t.hasColor = true;
         t.hasRect = false;
@@ -925,9 +946,17 @@ void Menu::CreateUI() {
     }
     uiUseUGUI = canUGUI;
     uiUseTM = canTM;
+    if (!uiPinHandles.empty()) {
+        for (GcHandle h : uiPinHandles) SafeGcHandleFree(h);
+        uiPinHandles.clear();
+    }
 
     void* root = MakeUiObject("IIUniRoot");
     if (!root) return;
+    // Keep the menu root across map/scene transitions; without this the game's
+    // scene unload destroyed the UI while raw pointers were still cached.
+    DontDestroyOnLoad(root);
+    PinUiHandle(root);
     uiRoot = root;
     uiRootTr = GOTransform(root);
     if (uiUseUGUI) {
@@ -957,6 +986,10 @@ void Menu::CreateUI() {
     }
 
     uiCanvasGroup = AddCanvasGroup(root);
+    PinUiHandle(uiCanvas);
+    PinUiHandle(uiRootRt);
+    PinUiHandle(uiRootTr);
+    if (uiCanvasGroup) PinUiHandle(uiCanvasGroup);
     if (uiCanvasGroup) SetCanvasGroupAlpha(uiCanvasGroup, 0.f);
     lastUiScale = -1.f;
     lastUiDist = -1.f;
@@ -1112,7 +1145,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME UNIVERSAL");
-    SetUiTextString(headerSubT, "v5.0.0");
+    SetUiTextString(headerSubT, "v5.1.1");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(handheldT, "HANDHELD ON");
     SetUiTextString(searchT, "SEARCH");
@@ -1165,6 +1198,9 @@ void Menu::DestroyUI() {
     uiRootRt = nullptr;
     uiRootTr = nullptr;
     uiCanvasGroup = nullptr;
+    // Release the pins only after the root has been destroyed.
+    for (GcHandle h : uiPinHandles) SafeGcHandleFree(h);
+    uiPinHandles.clear();
     // Keep the font reference cached across UI recreation.
     uiCreated = false;
     wasOpen = false;
@@ -1258,6 +1294,13 @@ void Menu::EnsureUI() {
 
 void Menu::RefreshLayout() {
     if (!uiCreated || !uiRoot) return;
+    if (!IsAlive(uiRoot)) {
+        // The root was destroyed by the game (scene unload etc). Drop every stale
+        // UI pointer and let EnsureUI rebuild next tick instead of writing to it.
+        Log("RefreshLayout: UI root lost, recreating");
+        DestroyUI();
+        return;
+    }
     int nCats = std::min((int) cats.size(), MAX_CATS);
     if (catIndex < 0) catIndex = 0;
     if (catIndex >= nCats) catIndex = 0;
@@ -1414,7 +1457,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v5.0.0";
+    sub += "v5.1.1";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME UNIVERSAL");
     SetUiTextString(handheldT, uiAnchorMode >= 3 ? "HANDHELD ON" : "HANDHELD OFF");
@@ -2760,13 +2803,17 @@ void Menu::EnsurePointerDot() {
     void* go = CreatePrimitive(0);
     if (!go) return;
     if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_Pointer"));
+    DontDestroyOnLoad(go);
+    PinOverlayHandle(go);
     void* col = GOGetComponent(go, cCollider);
     if (col) Destroy(col);
     void* t = GOTransform(go);
     if (t) SetLocalScale(t, Vector3(0.022f, 0.022f, 0.022f));
     pointerDotGo = go;
     pointerDotRend = GOGetComponent(go, cRenderer);
+    PinOverlayHandle(pointerDotRend);
     pointerDotMat = AssignOverlayMaterial(pointerDotRend, Color(1.f, 0.55f, 0.3f, 1.f));
+    PinOverlayHandle(pointerDotMat);
     pointerDotActive = false;
     pointerDotPosValid = false;
     pointerDotColValid = false;
@@ -2789,6 +2836,9 @@ void Menu::EnsurePointerLine() {
     void* go = CreatePrimitive(0);
     if (!go) return;
     if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_PointerLine"));
+    DontDestroyOnLoad(go);
+    PinOverlayHandle(go);
+    PinOverlayHandle(mat);
     void* col = GOGetComponent(go, cCollider);
     if (col) Destroy(col);
     void* rend = GOGetComponent(go, cRenderer);
@@ -2800,6 +2850,7 @@ void Menu::EnsurePointerLine() {
     CallI<void>(LR_set_startWidth, lr, 0.008f);
     CallI<void>(LR_set_endWidth, lr, 0.003f);
     CallI<void>(LR_set_material, lr, mat);
+    PinOverlayHandle(lr);
     pointerLineGo = go;
     pointerLineLr = lr;
     pointerLineMat = mat;

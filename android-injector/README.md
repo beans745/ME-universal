@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v5.0.0** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v5.1.1** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,7 +46,7 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v5.0.0 payload in its own app
+3. The app extracts and verifies the bundled v5.1.1 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
    when the bundle changes, ~40 MB), runs the one-time stale-library sweep and
    opens the interactive injector menu in the output panel.
@@ -100,7 +100,7 @@ Payload update reliability (v4.9.0+):
   prepares the payload at startup/refresh), `me.sh` walks all users' app data
   through init's mount namespace (`/proc/1/root`) plus `/data/data`,
   `/data/local/tmp` and `/data/media`, and atomically replaces every stale
-  `libIIUniversalMenu*.so` copy with the verified v5.0.0 library. Owner,
+  `libIIUniversalMenu*.so` copy with the verified v5.1.1 library. Owner,
   group, mode and the directory's SELinux label are preserved, each
   replacement is MD5-verified, and TDiB paths plus `*tdib*` backups are
   always skipped. A version+hash-keyed `.libsweep` marker makes this a
@@ -114,11 +114,11 @@ Payload update reliability (v4.9.0+):
   must match `LIB_MD5`, and the inode(s) mapped in `/proc/<pid>/maps` must
   equal the deployed inode after dlopen and after the stability wait.
 - Library version guard (v4.9.6): `libIIUniversalMenu.so` exports
-  `IIUniversalMenuVersion()` returning `50000`. Stage 1 checks it after every
+  `IIUniversalMenuVersion()` returning `50101`. Stage 1 checks it after every
   dlopen attempt (and rejects an already-mapped older library) and logs
-  `ME_DLOPEN_OK ... version=50000`; stage 2 checks it before `JNI_OnLoad` and
-  logs `ME_LIB_VERSION 50000` (stale libraries log `ME_ONLOAD_ERR stale ...`
-  and never report success). `me.sh` requires `ME_LIB_VERSION 50000` plus
+  `ME_DLOPEN_OK ... version=50101`; stage 2 checks it before `JNI_OnLoad` and
+  logs `ME_LIB_VERSION 50101` (stale libraries log `ME_ONLOAD_ERR stale ...`
+  and never report success). `me.sh` requires `ME_LIB_VERSION 50101` plus
   `ME_INIT 1`, re-checks the mapped inode, and stores a `.loaded.<pid>`
   marker (version:md5:inode:starttime) so status survives logcat rotation.
 - Fast startup fix (v4.9.6): stale-session cleanup now uses one
@@ -236,6 +236,85 @@ verified, versionCode 495 / versionName 4.9.5, embedded
 `LIB_MD5`); library rebuilt and stripped (ELF64 AArch64, 16 KB segment
 alignment, `v4.9.5` strings present, `v4.9.4` absent, exports `JNI_OnLoad`,
 `IIUniversalStart`, `IIUniversalSetAnchorMode`, `IIUniversalIsInitialized`).
+
+v5.1.1 reworks ESP/performance and hardens the menu against crashes:
+
+- **ESP / performance rework:** in known games (Gorilla Tag, Fearing Gorilla,
+  Animal Company, TDiB, Dumb Fun Sandbox, Kord) the ESP scanner no longer calls
+  `FindObjectsOfType(Renderer)` over the whole scene every 0.35 s. It finds rig
+  components at a 0.6 s cadence and walks each rig's Transform hierarchy once
+  (bounded to 640 transforms / 64 SkinnedMeshRenderer+MeshRenderer per rig,
+  excluding `IIUni_` overlays), refreshing one rig's renderers every ~6 s.
+  Existing target entries, colour buckets and GC pins persist across scans.
+  Chams capture each renderer's original `sharedMaterials` once (pinned), build
+  cached `Material[]` arrays per bucket+count, swap materials only when targets,
+  renderers, buckets or cham materials change, and recolour the eight shared
+  bucket materials at ~15 Hz via cached colour property pointers. Marker/tracer/
+  tag overlay pools are moved to `DontDestroyOnLoad`, pinned, and skip unchanged
+  transform/position/colour/width/text/rotation/scale writes; tags share the one
+  camera read per frame. Generic unknown-game mode keeps the scene scan at 0.6 s.
+- **Menu overhead:** `/proc/self/maps` checks binary-search the sorted mappings;
+  `FindField` caches lookups per class (including misses); `Time.deltaTime` /
+  `unscaledDeltaTime` hooks are gated by an 8 ms native clock check and a
+  per-thread IL2CPP attachment cache; the generic aim-hand Transform fallback is
+  throttled (2.5 s in known games); UI objects use plain empty GameObjects.
+- **Menu-open crash fix:** the v5.1.0 live crash in Gorilla Tag 1.1.155
+  (`SEGV_ACCERR` in `SetGoActive` <- `RefreshLayout` <- `Tick`) came from UI
+  GameObjects/components having no managed GC root and the UI root not being
+  protected from scene transitions. The UI root, Canvas, CanvasGroup, transforms
+  and every UI Image/Text/GameObject are now pinned with GC handles, the root
+  uses `DontDestroyOnLoad`, and `RefreshLayout`/`SetGoActive` recreate or skip
+  cleanly if the root is lost. Overlay/gun objects and materials are also
+  `DontDestroyOnLoad` + pinned.
+- **Versions:** v5.1.1 / versionCode 511 / library version 50101 (0xc3b5) across
+  APK, `me.sh` and `libIIUniversalMenu.so`. `ME-Injector.apk` 40403297 bytes md5
+  `7a67fd117bedeb03334bcae68d1c44cb` (sha256 `0e899f6c...`); `me-device.zip`
+  40219035 bytes md5 `8a9256d0e18184f7a1a1ec057f81968d`; `libIIUniversalMenu.so`
+  14911952 bytes md5 `deae388630bde9ee660a0d8255d6ecf3` (sha256 `f323a5dd...`);
+  patched `frida-inject` unchanged md5 `1fac4a9ba8a53a4e3b99a9e867495366`. ELF
+  16 KB LOAD alignment 0x4000, v5.1.1 strings present / v5.1.0 absent, APK v3
+  signature verified, embedded bundle md5 matches. Offline verification only:
+  the Quest 3S was unreachable/asleep during this session, so deployment and
+  live Gorilla Tag / Dumb Fun Sandbox retests are pending; on-device payload
+  remains v5.1.0 until the next session. v5.1.0 Try-On Room Sync is carried
+  forward unchanged.
+
+v5.1.0 adds **Try-On Room Sync** for Gorilla Tag's try-on / mirror zones:
+
+- **Vanilla-visibility vector:** in Gorilla Tag 1.1.155, `VRRig.IsItemAllowed`
+  accepts an item when it is in `_playerOwnedCosmetics`, temporarily allowed,
+  globally auto-granted, or when `CosmeticItem.canTryOn` is true and the rig's
+  `inTryOnRoom` flag is set. `CosmeticsController.UpdateWornCosmetics(true)`
+  always sends both `activeMergedSet` and `tryOnSet` in
+  `RPC_UpdateCosmeticsWithTryonPacked`, and `VRRig.SetCosmeticsActive` merges
+  `tryOnSet` over `cosmeticSet` while `inTryOnRoom` is true. Unmodified clients
+  therefore render unowned try-on-able items when the rig is physically inside
+  a map try-on zone (set by the map's `CosmeticTryOnNotifier` TRY_ON volume /
+  `CosmeticBoundaryTrigger`).
+- **Menu feature (Cosmetics -> Online Sync -> Try-On Room Sync, default ON):**
+  while the local rig has `VRRig.inTryOnRoom=true`, the menu copies
+  `currentWornSet` into `CosmeticsController.tryOnSet` via
+  `CosmeticSet.CopyItems` and calls `UpdateWornCosmetics(true)` on zone entry
+  and on outfit/try-on changes, so the RPC carries the mirrored set. A
+  `tryOnSet` populated by the game's own try-on UI is preserved, and leaving
+  the zone lets the game clear it normally. Toggling off clears only a set the
+  menu itself mirrored. **Try-On Status** reports `inTryOnRoom`, active zone
+  components, equipped count, `canTryOn` coverage and `tryOnSet` count.
+- **Limits:** vanilla clients still block unowned items outside try-on zones
+  (only ME-to-ME Display works there), non-`canTryOn` items stay hidden even
+  inside a zone, and temporary-space/`CosmeticWardrobe` unlock lists are
+  map-driven (not a generic bypass). GT 1.1.155: static disassembly confirms
+  the code path; live Gorilla Tag try-on verification is still pending (the
+  test headset stayed in its sandbox session).
+- **Versions:** v5.1.0 / versionCode 510 / library version 50100 across APK,
+  `me.sh` and `libIIUniversalMenu.so`. `ME-Injector.apk` 40382817 bytes md5
+  `2ebd7882ce2328861d25410e086de17b`; `me-device.zip` 40201069 bytes md5
+  `a9e185a8d7e1363ecd5559b88304d09b`; `libIIUniversalMenu.so` 14839488 bytes
+  md5 `cdda69a500271b80bdea2dfb99e89b70`. Deployed on Quest 3S (Android 14):
+  APK installed on user 0 and user 10; payload updated to v5.1.0 and 38 stale
+  libraries swept (TDiB and `dev.vrfrida` untouched); Dumb Fun Sandbox live
+  injection verified v5.1.0 init, menu open and handheld clicks with no fatal
+  errors.
 
 v5.0.0 adds server-synced Gorilla Tag cosmetics and menu upgrades:
 

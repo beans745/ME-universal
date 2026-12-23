@@ -126,6 +126,203 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v5.1.1 "ESP / performance rework + menu-open crash hardening"
+-------------------------------------------------------------------------------------------
+  - ESP / performance rework (Visuals > ESP, tracers, tags, net prefab scan):
+      * Known games (Gorilla Tag, Fearing Gorilla, Animal Company, TDiB, Dumb Fun
+        Sandbox, Kord) no longer call FindObjectsOfType(Renderer) over the whole
+        scene every 0.35 s.  The scanner still refreshes rig components on a
+        0.6 s cadence, but collects renderers by walking each rig's Transform
+        hierarchy once (bounded to 640 transforms and 64 SkinnedMeshRenderer /
+        MeshRenderer components per rig, skipping IIUni_ overlay objects), and
+        re-walks only one rig at a time every ~6 s to pick up added/removed
+        cosmetic or body renderers.  Target entries, bucket indices (colours)
+        and pinned GC handles are kept across scans; only added, removed,
+        out-of-range or local/self targets change.
+      * ESP chams: each targeted renderer's original sharedMaterials array is
+        read and pinned once per target (not every frame).  Material arrays are
+        built once per (bucket, material count) and pinned in a cache, and
+        assigned with Renderer.set_sharedMaterials only when the target list,
+        renderer list, bucket, or cham materials actually change.  The eight
+        shared bucket materials are recoloured at ~15 Hz through cached
+        material colour property pointers instead of per-frame per-renderer
+        material writes.
+      * Overlay pools (markers, tracer lines, world-space TextMesh tags): pool
+        objects are moved to DontDestroyOnLoad and pinned.  Marker/tag transforms,
+        tracer LineRenderer positions/colours/widths, tag rotation and scale,
+        and tag text/colour are only written when the value actually changes;
+        tags use the single camera position/rotation cached once per frame in
+        UpdateESP.  Unchanged values are skipped entirely.
+      * Generic unknown-game mode still uses the scene renderer scan
+        (Characters (Auto) or All Meshes (Slow)) at the 0.6 s cadence.
+      * Motivating measurement (v5.1.0): with ESP on in Dumb Fun Sandbox
+        (~1975 scene renderers), enabled frames took about 7 seconds and froze
+        the game; disabling ESP restored normal frames.  The v5.1.1 rework
+        removes the per-frame scene scan / material churn responsible for that.
+  - General menu overhead reduction:
+      * /proc/self/maps address checks (IsReadableAddress / IsExecutableAddress /
+        IsPlausibleObject hot path) now binary-search the sorted mappings
+        instead of walking the whole mapping list on every check.
+      * FindField results are cached per class (including negative lookups) in a
+        mutex-protected map, avoiding repeated field scans.
+      * Time.deltaTime / Time.unscaledDeltaTime hooks are gated by a native
+        clock_gettime check (at most one fallback attempt every 8 ms) and
+        TryTickFromHook caches IL2CPP thread attachment per thread, so game
+        code calling Time.deltaTime many times per frame no longer re-enters
+        IL2CPP reflection on every call.  Camera.Render and MonoBehaviour
+        hooks remain ungated primary tick sources.
+      * The generic aim-hand fallback (FindObjectsOfType(Transform)) is
+        throttled to 2.5 s in known games (0.5 s in generic fallback mode).
+      * New UI objects are created as plain empty GameObjects instead of
+        temporary primitives that create and destroy colliders/renderers.
+  - Menu-open crash hardening (Gorilla Tag 1.1.155):
+      * Live v5.1.0 crashed on opening the menu in Gorilla Tag 1.1.155:
+        SEGV_ACCERR in Menu::SetGoActive <- RefreshLayout <- Tick (the UI
+        GameObject/component wrappers had no managed GC root, and the UI root
+        was not protected from scene transitions).
+      * The UI root, Canvas, CanvasGroup, RectTransform/Transform and every
+        UGUI Image/Text/TextMesh GameObject and component created for the menu
+        and keyboard are now pinned with il2cpp_gchandle_new; DestroyUI frees
+        them after destroying the root.  The UI root is moved to
+        DontDestroyOnLoad, RefreshLayout checks IsAlive(uiRoot) and recreates
+        the UI cleanly if the root is ever lost, and SetGoActive validates the
+        object with IsAlive before calling SetActive.
+      * Pointer dot/line, ESP marker/tracer/tag pools, gun visuals and their
+        materials are also moved to DontDestroyOnLoad and pinned with GC handles.
+  - Bundle/versions updated to v5.1.1 (versionCode 511 / library version 50101):
+      * ME-Injector.apk v5.1.1 (versionCode 511), md5
+        7a67fd117bedeb03334bcae68d1c44cb (40403297 bytes), sha256
+        0e899f6cb65b343876aa8ea191beabd8b8a765461bf8d8334dac200f469c4a8d.
+      * ondevice/me-device.zip md5 8a9256d0e18184f7a1a1ec057f81968d
+        (40219035 bytes), sha256
+        c28edb692a21c1e0ed44aadaced02f3ad82628973e8a810e0305cd3ead76aee4
+        (me.sh inside md5 545ad71ce45bc5eda7cf04c644422a04, 55948 bytes;
+        README.txt inside md5 f0f7e75bfbaf8a95be4c30d6bdf1a1ea, 18269 bytes).
+      * libIIUniversalMenu.so v5.1.1 md5
+        deae388630bde9ee660a0d8255d6ecf3 (14911952 bytes), sha256
+        f323a5ddd4e6181ec8c00f002482b8b8feeb025c2762504a54e386ae242e1d2b.
+        Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+      * Library rebuilt and stripped (ELF64 AArch64, 16 KB segment alignment
+        0x4000; exports JNI_OnLoad, IIUniversalStart, IIUniversalSetAnchorMode,
+        IIUniversalIsInitialized and IIUniversalMenuVersion returning 50101
+        (0xc3b5); v5.1.1 strings present, v5.1.0 absent; Try-On Room Sync /
+        cos_sync_tryon / inTryOnRoom strings retained; me.sh passes sh -n).
+      * APK rebuilt and re-signed (APK Signature Scheme v3 verified,
+        versionCode 511 / versionName 5.1.1, embedded assets/me-device.zip md5
+        8a9256d0e18184f7a1a1ec057f81968d matching local bundle).
+      * v5.1.0 Try-On Room Sync behavior is carried forward unchanged (default
+        ON, cos_sync_tryon persisted, Try-On Status action).
+  - Live verification status: the Quest 3S (10.0.0.49:5555) went offline /
+    unreachable during this rework session (ADB connect, ping, mDNS and subnet
+    probe all returned nothing), so v5.1.1 artifacts were verified offline only
+    and on-device deployment, the Gorilla Tag menu-open retest, and the ESP
+    frame-time retest in Dumb Fun Sandbox remain pending the next session.
+    Until then the previous on-device payload remains the v5.1.0 build.
+
+ME universal v5.1.0 "Try-On Room Sync for vanilla-visible Gorilla Tag cosmetics"
+--------------------------------------------------------------------------------------------
+  - Try-on zone sync (Cosmetics tab > Online Sync):
+      * Question: can Gorilla Tag's CosmeticWardrobe / try-on systems make
+        unowned synced cosmetics visible on vanilla clients?  Confirmed
+        against the current GT 1.1.155 libil2cpp disassembly:
+          - VRRig.IsItemAllowed accepts an item when itemName is special,
+            when it is a starter/owned item (VRRig._playerOwnedCosmetics),
+            when IsTemporaryCosmeticAllowed(rig, id) is true, when
+            IsGlobalCosmeticAutoGrant(id) is true, or else when
+            CosmeticItem.canTryOn (0x40) is true AND rig.inTryOnRoom (0x468)
+            is true.
+          - CosmeticsController.UpdateWornCosmetics(bool sync, bool playfx)
+            merges currentWornSet + tempUnlockedSet into activeMergedSet,
+            updates the local rig with (activeMergedSet, tryOnSet) and sends
+            RPC_UpdateCosmeticsWithTryonPacked containing BOTH activeMergedSet
+            and tryOnSet packed arrays.  ValidatePackedItems only checks the
+            packed format/slot count, not ownership.
+          - VRRig.SetCosmeticsActive copies prevSet then, when inTryOnRoom is
+            true, merges mergedSet = tryOnSet over cosmeticSet (otherwise
+            tryOnSet is ignored); CosmeticSet.ActivateCosmetic re-checks
+            VRRig.IsItemAllowed for every slot.  inTryOnRoom is set on each
+            client's local copy of a rig by the map's own CosmeticTryOnNotifier
+            (TRY_ON mode -> SetRigTryOn) / CosmeticBoundaryTrigger volumes.
+          - Leaving the zone runs SetRigTryOn(false): the local client clears
+            tryOnSet with nullItem, calls UpdateWornCosmetics(true) and the
+            items stop rendering on vanilla clients.
+          - CosmeticWardrobe (m_useTemporarySet) / tempUnlockedSet /
+            _temporaryCosmetics are map-driven: remote vanilla clients still
+            gate each id via IsItemAllowed, and SetRigTemporarySpace only
+            unlocks the zone's unlockList ids on the rig's local copy, so the
+            wardrobe/temp-space path is not a generic bypass.  The try-on zone
+            path is the one generic vanilla-visible vector for canTryOn items.
+      * New mod "Online Sync: Try-On Room Sync" (default ON, persisted as
+        cos_sync_tryon in <app files>/UniversalMenu/store.cfg): once per
+        second, while the local VRRig has inTryOnRoom=true, it reads
+        CosmeticsController.tryOnSet and currentWornSet, and when tryOnSet is
+        empty (or still holds the menu's previous mirror) copies the equipped
+        set into tryOnSet with CosmeticSet.CopyItems and calls
+        UpdateWornCosmetics(true), sending the tryOnSet to the lobby.  It
+        re-mirrors when the worn set changes, preserves any tryOnSet populated
+        by the game's own try-on UI, and on toggle-off clears tryOnSet only if
+        it still matches the menu's mirror (then re-sends).  Runs on its own
+        toggle even when Auto Resync is off.
+      * New action "Online Sync: Try-On Status": reports inTryOnRoom YES/NO,
+        active CosmeticTryOnNotifier + CosmeticBoundaryTrigger count, equipped
+        count, how many equipped ids have CosmeticItem.canTryOn=true, and the
+        tryOnSet count with (mirrored)/(game-managed) state.
+      * Limits: only works inside maps that actually have a try-on zone;
+        vanilla clients still block unowned items outside the zone (use
+        ME-to-ME Display there) and block items with canTryOn=false even inside
+        the zone; permanent server-side unlocks remain out of scope.  Static
+        verification: GT 1.1.155 libil2cpp.so md5 7491eaf2e6f101efb61fb3b450a3c185
+        (203,470,336 bytes) at VRRig.IsItemAllowed 0x54967C4,
+        VRRig.SetTryOn 0x588DFB0, VRRig.SetCosmeticsActive 0x5494FEC,
+        CosmeticSet.ActivateCosmetic 0x5A47924, UpdateWornCosmetics 0x5A1057C,
+        ValidatePackedItems 0x5A150E4, CosmeticSet.CopyItems 0x5A47290,
+        ClearSet 0x5A47610, temp-space helpers 0x588E1E0/0x588E2F8.
+  - Bundle/versions updated to v5.1.0 (versionCode 510 / library version 50100):
+      * ME-Injector.apk v5.1.0 (versionCode 510), md5
+        2ebd7882ce2328861d25410e086de17b (40382817 bytes), sha256
+        1e9eeba0aaeb4e7d8fee9c4748b5bf720bd2c4490040b23808c9c55066849936.
+      * ondevice/me-device.zip md5 a9e185a8d7e1363ecd5559b88304d09b
+        (40201069 bytes), sha256
+        af78f52b59955854763535fef1b1a53a9dfac213c474bb7b70b778f5b28a16ca
+        (me.sh inside md5 4e6a7589e4602bbd5e829c65cae9de58, 55948 bytes;
+        README.txt inside md5 4bb989f49f89ce3f3d97be8fe4e5d696, 16710 bytes).
+      * libIIUniversalMenu.so v5.1.0 md5
+        cdda69a500271b80bdea2dfb99e89b70 (14839488 bytes), sha256
+        779cec8e88160b185190720b38d6f4cab4c999bac73bede7977120b3a2b22adb.
+        Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+      * Library rebuilt and stripped (ELF64 AArch64, 16 KB segment alignment
+        0x4000; exports JNI_OnLoad, IIUniversalStart, IIUniversalSetAnchorMode,
+        IIUniversalIsInitialized and IIUniversalMenuVersion returning 50100
+        (0xc3b4); v5.1.0 strings present, v5.0.0 absent; Try-On Room Sync /
+        cos_sync_tryon / inTryOnRoom strings present; me.sh passes sh -n).
+      * APK rebuilt and re-signed (APK Signature Scheme v3 verified,
+        versionCode 510 / versionName 5.1.0, embedded assets/me-device.zip md5
+        a9e185a8d7e1363ecd5559b88304d09b matching local bundle; galaxy icon
+        unchanged); installed on user 0 (both user 0 and user 10 report
+        installed=true at versionCode 510 / versionName 5.1.0).
+      * Payload /data/local/tmp/me updated to v5.1.0; payload markers
+        .menu.version 5.1.0, .bundle.md5
+        a9e185a8d7e1363ecd5559b88304d09b, .payload.ok
+        5.1.0:cdda69a500271b80bdea2dfb99e89b70:1fac4a9ba8a53a4e3b99a9e867495366;
+        status reports v5.1.0.  The one-time sweep replaced 38 stale
+        libIIUniversalMenu.so copies across user 0/user 10 apps and
+        /data/local/tmp with the v5.1.0 library; TDiB
+        (com.jittles.thedayitbegan and *tdib* backups) and dev.vrfrida files
+        were left untouched.
+      * Live sandbox check (Dumb Fun Sandbox com.UniversalProductions.Gameoftheyear,
+        pid 28977, user 10, Unity 6000.1.0f1, injected with ME v5.1.0): logcat
+        logged "=== ME universal Menu v5.1.0 starting | Unity 6000.1.0f1 |
+        product 'Game of the year' | game=DumbFunSandbox ===", "initialized:
+        game=DumbFunSandbox cats=12 mods=692", "JNI_OnLoad: initialized ok",
+        "UI created: backend=UGUI cats=12", menu opened with handheld touch
+        clicks working (slot=203, slot=207 -> Handheld menu: OFF (world lock));
+        no fatal errors.  The headset stayed in its sandbox session, so live
+        Gorilla Tag 1.1.155 injection and the try-on room sync test are
+        intentionally deferred to a later session; until then the try-on
+        vector is verified by static GT 1.1.155 disassembly only.
+
 ME universal v5.0.0 "Server-synced Gorilla Tag cosmetics + ESP tags 2.0, profiles & net presets"
 -------------------------------------------------------------------------------------------
   - Server-synced Gorilla Tag cosmetics (Cosmetics tab > Online Sync):

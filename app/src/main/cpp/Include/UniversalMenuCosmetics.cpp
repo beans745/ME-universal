@@ -457,6 +457,26 @@ struct CosState {
     float syncNextResync = 0.f;
     std::vector<SyncRemoteRig> syncRemoteRigs;
     bool syncLoggedOnce = false;
+
+    // ---- v5.1 try-on room sync (cosmeticWardrobe/tryOnSet vector)
+    // While VRRig.inTryOnRoom is true on the local rig, the equipped set is
+    // mirrored into CosmeticsController.tryOnSet before UpdateWornCosmetics.
+    // RPC_UpdateCosmeticsWithTryonPacked carries tryOnSet as its second array;
+    // other clients merge it into that rig's mergedSet while inTryOnRoom is
+    // true, and VRRig.IsItemAllowed accepts item.canTryOn there. That is the
+    // path that lets vanilla clients render unowned try-on-able cosmetics in
+    // a map's try-on room. Never overwrites a tryOnSet that the game's own
+    // try-on UI populated; only an empty set or our previous mirror is
+    // replaced.
+    bool tryOnSync = true;
+    bool tryOnWasInRoom = false;
+    bool tryOnGameManaged = false;
+    std::string tryOnMirrorSig;    // signature of ids this menu last wrote
+    std::string tryOnLastSeenSig;  // last observed tryOnSet signature
+    std::string tryOnLastWornSig;  // last observed equipped-set signature
+    int tryOnLastCount = 0;
+    int tryOnWornCount = 0;
+    int tryOnCanTryOnCount = 0;
 };
 
 CosState g_cos;
@@ -844,10 +864,11 @@ struct GtCatalog {
     void* fLabel = nullptr;
     void* fCat = nullptr;
     void* fThrow = nullptr;
+    void* fTryOn = nullptr;
     void* raw = nullptr; // element 0 of the backing CosmeticItem[] array
     int count = 0;
     int elemSize = 0;
-    int nameOff = -1, labelOff = -1, catOff = -1, thrOff = -1;
+    int nameOff = -1, labelOff = -1, catOff = -1, thrOff = -1, tryOnOff = -1; // v5.1: canTryOn offset
     MethodRef getItem, getCount;
     bool valid() const { return list && itemCls && fName && getItem.valid() && getCount.valid(); }
     bool hasRaw() const { return raw && elemSize > 0 && nameOff >= 0 && count > 0; }
@@ -944,6 +965,7 @@ bool CGTLoadCatalog(void* cls, void* inst, GtCatalog& out) {
     out.fLabel = FindField(out.itemCls, "displayName");
     out.fCat = FindField(out.itemCls, "itemCategory");
     out.fThrow = FindField(out.itemCls, "isThrowable");
+    out.fTryOn = FindField(out.itemCls, "canTryOn");
     if (!out.fName) return false;
     if (api.class_value_size) {
         uint32_t align = 0;
@@ -954,6 +976,7 @@ bool CGTLoadCatalog(void* cls, void* inst, GtCatalog& out) {
     out.labelOff = CGTFieldOff(out.fLabel);
     out.catOff = CGTFieldOff(out.fCat);
     out.thrOff = CGTFieldOff(out.fThrow);
+    out.tryOnOff = CGTFieldOff(out.fTryOn);
     return true;
 }
 
@@ -1342,6 +1365,268 @@ int CGTAllowIdsQuiet(const std::vector<std::string>& ids) {
         }
     }
     return added;
+}
+
+// ===========================================================================
+// v5.1 try-on room sync helpers (CosmeticWardrobe/tryOnSet vector)
+//
+// VRRig.IsItemAllowed allows an item when:
+//   _playerOwnedCosmetics contains it, OR IsTemporaryCosmeticAllowed(rig,id),
+//   OR IsGlobalCosmeticAutoGrant(id), OR (item.canTryOn && rig.inTryOnRoom).
+// CosmeticsController.UpdateWornCosmetics(true) sends BOTH activeMergedSet and
+// tryOnSet via RPC_UpdateCosmeticsWithTryonPacked. Receiving clients store both
+// sets on the remote VRRig; VRRig.SetCosmeticsActive merges tryOnSet over
+// cosmeticSet while that rig has inTryOnRoom=true (set by the map's own
+// CosmeticBoundaryTrigger / CosmeticTryOnNotifier TRY_ON volume). So mirroring
+// the equipped set into tryOnSet while our rig stands in a vanilla try-on zone
+// makes unowned canTryOn items visible to unmodified clients inside the zone.
+// ===========================================================================
+bool CGTUpdateWorn(void* cls, void* inst, bool sync);
+void CDetect(bool force);
+
+void CTryOnForgetState() {
+    g_cos.tryOnWasInRoom = false;
+    g_cos.tryOnGameManaged = false;
+    g_cos.tryOnMirrorSig.clear();
+    g_cos.tryOnLastSeenSig.clear();
+    g_cos.tryOnLastWornSig.clear();
+}
+
+void* CTryOnControllerSet(void* cls, void* inst, const char* fieldName) {
+    if (!cls || !inst || !fieldName) return nullptr;
+    void* f = FindField(cls, fieldName);
+    void* set = nullptr;
+    if (f && CReadRefField(inst, f, set) && set && CReadable(set, 0x10)) return set;
+    std::string gn = std::string("get_") + fieldName;
+    MethodRef g = FindMethod(cls, gn.c_str(), {}, false);
+    if (g.valid()) {
+        bool ok = false;
+        set = nullptr;
+        CCall(g, inst, {}, &ok, &set);
+        if (ok && set && CReadable(set, 0x10)) return set;
+    }
+    return nullptr;
+}
+
+std::vector<std::string> CTryOnSetIds(void* set, GtCatalog& cat) {
+    std::vector<std::string> out;
+    if (!set || !cat.hasRaw() || !CReadable(set, 0x10)) return out;
+    void* setCls = CClassOf(set);
+    if (!setCls) return out;
+    void* itf = FindField(setCls, "items");
+    if (!itf) return out;
+    void* arr = nullptr;
+    if (!CReadRefField(set, itf, arr) || !arr || !CReadable(arr, 0x20)) return out;
+    uint32_t n = ArrayLength(arr);
+    if (n > 64) n = 64;
+    const char* base = (const char*) arr + 0x20;
+    for (uint32_t i = 0; i < n; i++) {
+        const char* e = base + (size_t) i * (size_t) cat.elemSize;
+        if (!CReadable(e + cat.nameOff, sizeof(void*))) continue;
+        std::string id = CGTReadRawStr(e, cat.nameOff);
+        if (id.empty() || id == "NOTHING" || id == "null") continue;
+        out.push_back(id);
+    }
+    return out;
+}
+
+std::vector<std::string> CTryOnControllerSetIds(void* cls, void* inst, const char* fieldName, GtCatalog& cat) {
+    return CTryOnSetIds(CTryOnControllerSet(cls, inst, fieldName), cat);
+}
+
+std::string CTryOnSig(const std::vector<std::string>& ids) {
+    std::string sig;
+    sig.reserve(ids.size() * 20 + 8);
+    for (const std::string& id : ids) {
+        sig += id;
+        sig.push_back('\x1f');
+    }
+    return sig;
+}
+
+bool CGTCopyCosmeticSet(void* dst, void* src) {
+    if (!dst || !src || !CReadable(dst, 0x10) || !CReadable(src, 0x10)) return false;
+    void* setCls = CClassOf(dst);
+    if (!setCls) return false;
+    MethodRef copy = FindMethod(setCls, "CopyItems", {TS::Wildcard(0)}, false);
+    if (!copy.valid()) return false;
+    bool ok = false;
+    CCall(copy, dst, {CArg::Obj(src)}, &ok, nullptr);
+    return ok;
+}
+
+bool CGTClearCosmeticSetToNull(void* cls, void* inst, void* set) {
+    if (!cls || !inst || !set || !CReadable(set, 0x10)) return false;
+    void* setCls = CClassOf(set);
+    if (!setCls) return false;
+    MethodRef clear = FindMethod(setCls, "ClearSet", {TS::Wildcard(0)}, false);
+    void* nf = FindField(cls, "nullItem");
+    if (!clear.valid() || !nf || !api.field_get_offset) return false;
+    size_t off = api.field_get_offset(nf);
+    if (off < 0x10 || off > 0x4000) return false;
+    char* nullItem = (char*) inst + off;
+    if (!CReadable(nullItem, 0x10)) return false;
+    bool ok = false;
+    CCall(clear, set, {CArg::Val(nullItem)}, &ok, nullptr);
+    return ok;
+}
+
+// Count how many equipped ids have CosmeticItem.canTryOn=true. Vanilla
+// clients only allow an unowned item in a try-on zone when canTryOn is set,
+// so this is the realistic upper bound of what Try-On Room Sync can show them.
+int CTryOnCountCanTryOn(const GtCatalog& cat, const std::vector<std::string>& ids) {
+    if (!cat.hasRaw() || cat.tryOnOff < 0 || ids.empty()) return -1;
+    std::unordered_set<std::string> want(ids.begin(), ids.end());
+    int found = 0;
+    for (int i = 0; i < cat.count && !want.empty(); i++) {
+        const char* e = cat.elem(i);
+        if (!e || !CReadable(e + cat.nameOff, sizeof(void*))) continue;
+        std::string id = CGTReadRawStr(e, cat.nameOff);
+        if (id.empty() || !want.count(id)) continue;
+        if (CReadable(e + cat.tryOnOff, 1) && e[cat.tryOnOff]) found++;
+        want.erase(id);
+    }
+    return found;
+}
+
+// Inspect inTryOnRoom/currentWornSet/tryOnSet. Returns true when a fresh
+// UpdateWornCosmetics(true) should be sent (entered zone, mirrored set, or an
+// observed change in the equipped / try-on sets).
+bool CTryOnScan(void* cls, void* inst, GtCatalog& cat, bool allowMirror) {
+    if (!cls || !inst || !cat.hasRaw()) return false;
+    void* rig = CGTGetLocalRig();
+    void* rigCls = rig ? CClassOf(rig) : nullptr;
+    bool inRoom = rig && rigCls && CReadFieldBool(rig, rigCls, "inTryOnRoom", false);
+    if (!inRoom) {
+        if (g_cos.tryOnWasInRoom) Log("cos tryon: left try-on zone");
+        CTryOnForgetState();
+        return false;
+    }
+    bool entered = !g_cos.tryOnWasInRoom;
+    if (entered) {
+        g_cos.tryOnWasInRoom = true;
+        g_cos.tryOnMirrorSig.clear();
+        g_cos.tryOnGameManaged = false;
+        Log("cos tryon: entered try-on zone (inTryOnRoom=1)");
+    }
+    void* curSet = CTryOnControllerSet(cls, inst, "currentWornSet");
+    void* trySet = CTryOnControllerSet(cls, inst, "tryOnSet");
+    std::vector<std::string> worn = CTryOnSetIds(curSet, cat);
+    std::string sigWorn = CTryOnSig(worn);
+    std::vector<std::string> tryIds = CTryOnSetIds(trySet, cat);
+    std::string sigTry = CTryOnSig(tryIds);
+    bool changed = entered;
+    bool mirrored = false;
+    if (allowMirror && trySet && !sigWorn.empty()) {
+        if (sigTry == sigWorn) {
+            g_cos.tryOnMirrorSig = sigWorn;
+            g_cos.tryOnGameManaged = false;
+        } else if (sigTry.empty() ||
+                   (!g_cos.tryOnMirrorSig.empty() && sigTry == g_cos.tryOnMirrorSig)) {
+            if (curSet && CGTCopyCosmeticSet(trySet, curSet)) {
+                mirrored = true;
+                g_cos.tryOnMirrorSig = sigWorn;
+                g_cos.tryOnGameManaged = false;
+                changed = true;
+                tryIds = worn;
+                sigTry = sigWorn;
+            }
+        } else {
+            // Populated by the game's own try-on UI (or another tool): leave it.
+            if (!g_cos.tryOnGameManaged)
+                Log("cos tryon: preserving game-managed tryOnSet (%zu item(s))", tryIds.size());
+            g_cos.tryOnGameManaged = true;
+        }
+    }
+    if (sigTry != g_cos.tryOnLastSeenSig) changed = true;
+    if (sigWorn != g_cos.tryOnLastWornSig) {
+        changed = true;
+        g_cos.tryOnWornCount = (int) worn.size();
+        int ct = CTryOnCountCanTryOn(cat, worn);
+        if (ct >= 0) g_cos.tryOnCanTryOnCount = ct;
+    }
+    g_cos.tryOnLastSeenSig = sigTry;
+    g_cos.tryOnLastWornSig = sigWorn;
+    g_cos.tryOnLastCount = (int) tryIds.size();
+    if (mirrored) Log("cos tryon: mirrored %zu equipped id(s) into tryOnSet", worn.size());
+    return changed;
+}
+
+// Clearing on toggle-off: only clears tryOnSet when it still holds exactly
+// what this menu mirrored, then broadcasts the empty set with the game RPC.
+void CTryOnDisableCleanup() {
+    void* cls = g_cos.adapterClass;
+    void* inst = g_cos.adapterInst;
+    if (!inst && cls) inst = CGTInstance(cls);
+    if (g_cos.adapter == CA_GT && cls && inst && g_cos.tryOnWasInRoom &&
+        !g_cos.tryOnMirrorSig.empty()) {
+        GtCatalog cat;
+        bool resend = false;
+        if (CGTLoadCatalog(cls, inst, cat) && cat.hasRaw()) {
+            void* trySet = CTryOnControllerSet(cls, inst, "tryOnSet");
+            if (trySet) {
+                std::vector<std::string> tryIds = CTryOnSetIds(trySet, cat);
+                std::string sigTry = CTryOnSig(tryIds);
+                if (!tryIds.empty() && sigTry == g_cos.tryOnMirrorSig &&
+                    CGTClearCosmeticSetToNull(cls, inst, trySet)) {
+                    resend = true;
+                    Log("cos tryon: cleared mirrored tryOnSet on disable");
+                }
+            }
+        }
+        if (resend) {
+            bool saved = g_cos.tryOnSync;
+            g_cos.tryOnSync = false;
+            CGTUpdateWorn(cls, inst, true);
+            g_cos.tryOnSync = saved;
+        }
+    }
+    CTryOnForgetState();
+    g_cos.tryOnLastCount = 0;
+    g_cos.tryOnWornCount = 0;
+    g_cos.tryOnCanTryOnCount = 0;
+}
+
+void CTryOnStatus() {
+    if (!g_cos.scanned) CDetect(false);
+    void* cls = g_cos.adapterClass;
+    void* inst = g_cos.adapterInst ? g_cos.adapterInst : CGTInstance(cls);
+    g_cos.adapterInst = inst;
+    if (g_cos.adapter != CA_GT || !cls || !inst) {
+        if (g_menu) g_menu->Notify("Try-On Sync: Gorilla Tag cosmetics controller not available - enter a lobby first", 3.5f);
+        return;
+    }
+    GtCatalog cat;
+    bool haveCat = CGTLoadCatalog(cls, inst, cat) && cat.hasRaw();
+    void* rig = CGTGetLocalRig();
+    bool inRoom = false;
+    if (rig) {
+        void* rc = CClassOf(rig);
+        if (rc) inRoom = CReadFieldBool(rig, rc, "inTryOnRoom", false);
+    }
+    std::vector<std::string> worn, tryIds;
+    if (haveCat) {
+        worn = CTryOnControllerSetIds(cls, inst, "currentWornSet", cat);
+        tryIds = CTryOnControllerSetIds(cls, inst, "tryOnSet", cat);
+    }
+    int canTry = haveCat ? CTryOnCountCanTryOn(cat, worn) : -1;
+    int zones = 0;
+    if (void* zc = FindClassAnywhere("CosmeticTryOnNotifier")) zones += (int) FindObjectsOfType(zc).size();
+    if (void* zc = FindClassAnywhere("CosmeticBoundaryTrigger")) zones += (int) FindObjectsOfType(zc).size();
+    std::string s = std::string("Try-On Sync ") + (g_cos.tryOnSync ? "ON" : "OFF") +
+                    " | zone: " + (inRoom ? "YES" : "NO") +
+                    " | scene zones: " + std::to_string(zones) +
+                    " | worn: " + std::to_string(worn.size()) +
+                    " | canTryOn: " + (canTry >= 0 ? std::to_string(canTry) : std::string("?")) +
+                    " | tryOnSet: " + std::to_string(tryIds.size());
+    if (inRoom && !tryIds.empty()) {
+        if (g_cos.tryOnGameManaged) s += " (game-managed)";
+        else if (!g_cos.tryOnMirrorSig.empty() && g_cos.tryOnMirrorSig == CTryOnSig(worn)) s += " (mirrored)";
+    }
+    if (g_menu) g_menu->Notify(s, 6.f);
+    Log("cos tryon status: %s", s.c_str());
+    if (!inRoom && g_menu)
+        g_menu->Notify("Step into a map try-on room / mirror area (VRRig.inTryOnRoom) - vanilla clients merge tryOnSet only while your rig is in the zone.", 7.f);
 }
 
 // Resolve CosmeticsController.UpdateWornCosmetics(bool sync) (fallback: the
@@ -2013,11 +2298,22 @@ void CSyncRemoteClear() {
 }
 
 void CSyncLocalTick(void* cls, void* inst, GtCatalog* cat, float now) {
-    if (!g_cos.syncAuto) return;
     if (!cls || !inst) return;
+    bool dirty = false;
+    // v5.1 try-on room sync runs on its own toggle so it also works with
+    // auto-resync off. CTryOnScan only acts while the local rig is in a map
+    // try-on zone (VRRig.inTryOnRoom) and leaves a game-populated tryOnSet
+    // alone. It returns true on zone entry, a fresh mirror, or a set change
+    // so the RPC is re-sent with the updated tryOnSet.
+    if (g_cos.tryOnSync || g_cos.tryOnWasInRoom) {
+        if (cat && cat->hasRaw() && CTryOnScan(cls, inst, *cat, g_cos.tryOnSync)) dirty = true;
+    }
+    if (!g_cos.syncAuto) {
+        if (dirty && CGTUpdateWorn(cls, inst, true)) g_cos.syncNextResync = now + 8.f;
+        return;
+    }
     void* rig = CGTGetLocalRig();
     void* owned = CGTGetOwnedSet(rig);
-    bool dirty = false;
     bool rigChanged = (rig != g_cos.syncLocalRig) || (owned != g_cos.syncOwnedSet);
     if (rigChanged) {
         g_cos.syncLocalRig = rig;
@@ -2198,7 +2494,8 @@ void CSyncTick() {
     if (!inst) return;
     GtCatalog cat;
     bool haveCat = CGTLoadCatalog(cls, inst, cat) && cat.hasRaw();
-    if (g_cos.syncAuto) CSyncLocalTick(cls, inst, haveCat ? &cat : nullptr, now);
+    if (g_cos.syncAuto || g_cos.tryOnSync || g_cos.tryOnWasInRoom)
+        CSyncLocalTick(cls, inst, haveCat ? &cat : nullptr, now);
     if (g_cos.meAllowRemote) {
         void* rigCls = g_menu ? g_menu->gtRigCls : nullptr;
         if (!rigCls) rigCls = FindClassAnywhere("VRRig");
@@ -2218,8 +2515,10 @@ void CSyncForceNow() {
     }
     std::vector<std::string> worn;
     GtCatalog cat;
-    if (CGTLoadCatalog(cls, inst, cat) && cat.hasRaw())
-        worn = CGTReadWornSetIds(cls, inst, cat);
+    bool haveCat = CGTLoadCatalog(cls, inst, cat) && cat.hasRaw();
+    if (haveCat) worn = CGTReadWornSetIds(cls, inst, cat);
+    if (haveCat && (g_cos.tryOnSync || g_cos.tryOnWasInRoom))
+        CTryOnScan(cls, inst, cat, g_cos.tryOnSync);
     if (!worn.empty()) CGTAllowIdsQuiet(worn);
     bool ok = CGTUpdateWorn(cls, inst, true);
     std::string s = ok ? "Cosmetics sync sent (" + std::to_string(worn.size()) + " equipped item(s))"
@@ -3548,6 +3847,7 @@ void CDiag() {
 // ===========================================================================
 void Menu::BuildCosmeticMods() {
     CSyncRemoteClear();
+    CTryOnDisableCleanup();
     g_cos = CosState{};
     g_cos.autoInterval = 5.f;
 
@@ -3731,6 +4031,36 @@ void Menu::BuildCosmeticMods() {
         "clients' VRRig.IsItemAllowed gate still blocks items they do not own; other ME users with ME-to-ME display "
         "enabled will see them. GT 1.1.155: permanent account unlocks are server-side and out of scope - use a "
         "private lobby and a secondary account to reduce ban risk.");
+    if (Mod* m = AddMod(3, "cos_sync_tryon", "Online Sync: Try-On Room Sync", ModType::Toggle, [this](bool on) {
+        g_cos.tryOnSync = on;
+        g_cos.syncNextTick = 0.f;
+        if (on) {
+            CTryOnForgetState();
+            Notify("Try-On Room Sync ON - active inside map try-on zones", 2.4f);
+        } else {
+            CTryOnDisableCleanup();
+            Notify("Try-On Room Sync OFF", 1.6f);
+        }
+    }, nullptr, nullptr, {}, false, nullptr,
+        "Vanilla-visibility vector for maps with a try-on room / mirror zone. While your rig has "
+        "VRRig.inTryOnRoom=true (set by the map's CosmeticTryOnNotifier TRY_ON volume / CosmeticBoundaryTrigger), "
+        "this mirrors your equipped currentWornSet into CosmeticsController.tryOnSet and calls "
+        "UpdateWornCosmetics(true), so RPC_UpdateCosmeticsWithTryonPacked carries the tryOnSet to everyone. "
+        "Unmodified clients merge tryOnSet over the rig's cosmeticSet while the rig is in a try-on zone and "
+        "VRRig.IsItemAllowed then accepts any item with CosmeticItem.canTryOn=true even when they do not own it. "
+        "A tryOnSet populated by the game's own try-on UI is left untouched; leaving the zone clears it as usual. "
+        "Outside a try-on zone vanilla clients still block unowned items (only ME-to-ME display works there), "
+        "and items with canTryOn=false stay hidden even inside the zone. Private lobby + secondary account "
+        "recommended (GT 1.1.155 ban risk).")) {
+        m->enabled = true;
+    }
+    AddMod(3, "cos_sync_tryon_status", "Online Sync: Try-On Status", ModType::Action, nullptr, [this]() {
+        CTryOnStatus();
+    }, nullptr, {}, false, nullptr,
+        "Reports whether your local rig is inside a try-on zone (VRRig.inTryOnRoom), how many try-on zone "
+        "components are in the scene, how many equipped items are canTryOn-capable, and how many ids are "
+        "mirrored in CosmeticsController.tryOnSet. Use it to check that Try-On Room Sync is active before "
+        "testing whether vanilla clients render an unowned item.");
 
     // ---- Wardrobe
     AddMod(3, "cos_slot_next", "Slot: Next", ModType::Action, nullptr, [this]() { CSlotCycle(1); },
@@ -3818,6 +4148,13 @@ void Menu::CosmeticsReset() {
     g_cos.meAllowRemote = true;
     if (auto* m = FindMod("cos_sync_auto")) m->enabled = true;
     if (auto* m = FindMod("cos_me_allow_remote")) m->enabled = true;
+    // v5.1 try-on room sync defaults ON; CTryOnDisableCleanup above already
+    // cleared any mirrored tryOnSet and reset zone state.
+    g_cos.tryOnSync = true;
+    g_cos.tryOnLastCount = 0;
+    g_cos.tryOnWornCount = 0;
+    g_cos.tryOnCanTryOnCount = 0;
+    if (auto* m = FindMod("cos_sync_tryon")) m->enabled = true;
     g_cos.slotIdx = 0;
     g_cos.itemIdx = 0;
     g_cos.lastError.clear();

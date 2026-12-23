@@ -126,7 +126,7 @@ bool Menu::IsPersistedSettingId(const std::string& id) const {
             "uiglow", "uiambient", "uitransition", "reducemotion", "opacity", "animspeed", "asciibg",
             "esp_self", "esp_color", "esp_tags", "esp_tag_mode", "esp_tag_color",
             "esp_tag_scale", "esp_tag_dist", "esprange", "espsize", "espalpha", "esptracerwidth",
-            "cos_sync_auto", "cos_me_allow_remote",
+            "cos_sync_auto", "cos_me_allow_remote", "cos_sync_tryon",
             nullptr
     };
     for (int i = 0; kIds[i]; i++)

@@ -1,4 +1,4 @@
-ME Universal Menu v5.0.0 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v5.1.1 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v5.0.0
-                         (md5 d451a296b25c9819090f82b8446f3b2f,
-                         14801784 bytes; 16 KB segment-aligned)
+  libIIUniversalMenu.so  ME Universal Menu v5.1.1
+                         (md5 deae388630bde9ee660a0d8255d6ecf3,
+                         14911952 bytes; 16 KB segment-aligned)
   me_dlopen.js.in        Stage 1 loader: dlopen with dlerror diagnostics,
                          lazy-binding and android_dlopen_ext(fd) fallback
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
@@ -61,7 +61,7 @@ Updating the payload:
   - `sh me.sh status` shows the active menu version.
   - Injector branding (v4.9.4+): ME-Injector.apk uses the galaxy "ME"
     logo for its launcher icon and in the app header.
-  - Server-synced cosmetics + v5.0.0:
+  - Server-synced cosmetics + try-on rooms (v5.0.0 / v5.1.0 / v5.1.1):
       * Cosmetics tab -> Online Sync: the menu adds equipped items to the
         local allow-list and calls CosmeticsController.UpdateWornCosmetics(true)
         so the packed cosmetic set is sent to the private lobby with
@@ -73,6 +73,38 @@ Updating the payload:
         Vanilla clients still block unowned items via VRRig.IsItemAllowed;
         permanent server-side unlocks are out of scope.  GT 1.1.155: use a
         private lobby and a secondary account (account-ban risk).
+      * v5.1.0 Try-On Room Sync (default ON): while your rig has
+        VRRig.inTryOnRoom=true (inside a map try-on zone set by
+        CosmeticTryOnNotifier TRY_ON / CosmeticBoundaryTrigger), the menu
+        mirrors currentWornSet into CosmeticsController.tryOnSet with
+        CosmeticSet.CopyItems and calls UpdateWornCosmetics(true) so the RPC
+        carries both sets.  Unmodified clients merge tryOnSet over cosmeticSet
+        while the rig is in the zone and VRRig.IsItemAllowed accepts any item
+        with CosmeticItem.canTryOn=true even when they do not own it.  A
+        tryOnSet populated by the game's own try-on UI is preserved; leaving
+        the zone clears it as usual.  Try-On Status reports zone state.  The
+        vector is confirmed from the GT 1.1.155 libil2cpp disassembly; live GT
+        try-on verification is still pending (see root README.txt).
+      * v5.1.1 ESP / performance / crash-hardening rework:
+          - ESP target scan: known games walk each rig hierarchy once (bounded)
+            and keep targets/GC pins between scans (0.6 s cadence, staggered 6 s
+            renderer refresh) instead of a scene-wide Renderer scan every 0.35 s;
+            generic unknown-game mode keeps the scene scan but is opt-in.
+          - ESP chams: renderer sharedMaterials are captured once per targeted
+            renderer and material swaps only run when targets/materials change;
+            bucket colours update at ~15 Hz via cached material color properties.
+          - Overlay pools (markers/tracers/tags): pool objects are moved to
+            DontDestroyOnLoad and pin their transforms/materials; per-frame updates
+            skip unchanged positions, scales, colours, labels and widths, and tag
+            rotation/scale use one cached camera read per frame.
+          - General runtime: /proc/self/maps address checks binary-search the
+            mappings; FindField caches field lookups; Time.deltaTime hooks are gated
+            by a native clock + per-thread IL2CPP attachment cache; the generic
+            aim-hand full-scene fallback is throttled in known games.
+          - Crash hardening: UI root, canvas and every UI GameObject/Text/Image/
+            RectTransform are pinned with GC handles, the UI root uses
+            DontDestroyOnLoad, and RefreshLayout recreates cleanly if the root is
+            lost.  Fixed the Gorilla Tag 1.1.155 menu-open crash in SetActive.
       * ESP / player tags 2.0 (pooled TextMesh name / distance labels with mode,
         color, scale and range settings), Net prefab browser + 3 spawn presets,
         3 mod profiles + Favorites / Recent sub-tabs, 42 themes and 10 UI sound
@@ -95,7 +127,7 @@ Updating the payload:
         (/data/user/*/*/files, cache/bundled-payload, code_cache, no_backup),
         /data/data, /data/local/tmp and /data/media through init's mount
         namespace (/proc/1/root), and atomically replaces every stale
-        libIIUniversalMenu*.so with the verified v5.0.0 library.  Owner,
+        libIIUniversalMenu*.so with the verified v5.1.1 library.  Owner,
         group, mode and the directory's SELinux label are preserved, the
         replacement is MD5-verified, and TDiB
         (com.jittles.thedayitbegan, and *tdib* backups) is always skipped.
@@ -109,16 +141,16 @@ Updating the payload:
         deployed MD5 is re-verified and the mapped inode(s) in
         /proc/<pid>/maps must equal the deployed inode after dlopen and
         after the stability wait.
-      * The library exports IIUniversalMenuVersion() returning 50000.
+      * The library exports IIUniversalMenuVersion() returning 50101.
         Stage 1 checks it after dlopen (and rejects an already-mapped older
-        library) and logs `ME_DLOPEN_OK ... version=50000`.  Stage 2 checks it
-        before JNI_OnLoad and logs `ME_LIB_VERSION 50000`; stale libraries
+        library) and logs `ME_DLOPEN_OK ... version=50101`.  Stage 2 checks it
+        before JNI_OnLoad and logs `ME_LIB_VERSION 50101`; stale libraries
         log `ME_ONLOAD_ERR stale libIIUniversalMenu.so ...` and are not
         loaded.  me.sh requires the version marker plus `ME_INIT 1` and
         writes a per-process `.loaded.<pid>` marker
         (version:md5:inode:starttime), so status no longer depends on logcat
-        rotation.  Status/menus show `MENU LOADED v5.0.0`,
-        `MAPPED v5.0.0 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
+        rotation.  Status/menus show `MENU LOADED v5.1.1`,
+        `MAPPED v5.1.1 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
   - Fast startup fix (v4.9.6): stale-session cleanup now runs a single
     `ps -A -o PID,ARGS | awk` pass instead of looping /proc/[0-9]* with
     tr/sed per process (which forked thousands of processes, adding tens of
