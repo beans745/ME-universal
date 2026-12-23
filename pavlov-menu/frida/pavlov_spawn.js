@@ -11,6 +11,8 @@ const LIB_DIR = LIB_PATH.substring(0, LIB_PATH.lastIndexOf('/'));
 
 let pvBind = null, pvXrWrapper = null, pvVkWrap = null, pvDebug = null;
 let pvStop = null, pvShow = null, pvToggle = null, pvVisible = null, pvClick = null;
+let pvFireParams = null, pvFireReady = null;
+let fireHookTried = false, fireHookOk = false;
 let bound = false, busy = false, libReady = false, xrHooked = false, vkHooked = false;
 let boundInst = null;
 let xrLoaderName = '';
@@ -85,8 +87,11 @@ function initLib() {
     const pToggle = sym('pv_toggle');
     const pVisible = sym('pv_visible');
     const pClick = sym('pv_click_point');
+    const pFire = sym('pv_fire_params');
+    const pFireReady = sym('pv_fire_hook_ready');
     log('syms bind=' + pBind + ' xr=' + pXr + ' vk=' + pVk + ' dbg=' + pDbg +
-        ' toggle=' + pToggle + ' show=' + pShow + ' visible=' + pVisible + ' click=' + pClick);
+        ' toggle=' + pToggle + ' show=' + pShow + ' visible=' + pVisible + ' click=' + pClick +
+        ' fire=' + pFire + ' fireReady=' + pFireReady);
     if (!pBind || !pXr || !pVk || !pDbg) { log('missing required exports'); return false; }
     pvBind = new NativeFunction(pBind, 'int', ['pointer', 'pointer']);
     pvXrWrapper = new NativeFunction(pXr, 'pointer', ['pointer']);
@@ -97,6 +102,9 @@ function initLib() {
     if (pToggle) pvToggle = new NativeFunction(pToggle, 'void', []);
     if (pVisible) pvVisible = new NativeFunction(pVisible, 'int', []);
     if (pClick) pvClick = new NativeFunction(pClick, 'int', ['int', 'int', 'int']);
+    if (pFire) pvFireParams = new NativeFunction(pFire, 'int', ['pointer', 'pointer']);
+    else fireHookTried = true;
+    if (pFireReady) pvFireReady = new NativeFunction(pFireReady, 'void', ['int']);
     libReady = true;
     return true;
   } catch (e) {
@@ -290,6 +298,44 @@ function hookVk(mod) {
   }
 }
 
+// Authoritative bullet-spawn hook. When Pavlov has local authority (offline or
+// locally hosted private lobby) the BP gun Fired path calls the
+// PavlovPlayerController spawn UFunction at libUnreal.so+0x4667e68 with the
+// aim vector in avatar-local space. The native callback redirects that vector
+// to the current aim target before the game computes HitLocation/velocity.
+const FIRE_HOOK_OFF = 0x4667e68;
+const FIRE_HOOK_HEAD = [0xee, 0x0f, 0x16, 0xfc, 0xed, 0x33, 0x01, 0x6d, 0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d];
+
+function hookFire(mod) {
+  fireHookTried = true;
+  try {
+    const addr = mod.base.add(FIRE_HOOK_OFF);
+    const raw = addr.readByteArray(FIRE_HOOK_HEAD.length);
+    const head = raw ? Array.from(new Uint8Array(raw)) : [];
+    let match = head.length === FIRE_HOOK_HEAD.length;
+    if (match) {
+      for (let i = 0; i < FIRE_HOOK_HEAD.length; i++) {
+        if (head[i] !== FIRE_HOOK_HEAD[i]) { match = false; break; }
+      }
+    }
+    if (!match) {
+      log('fire hook signature mismatch in ' + mod.name + ' @ +0x' + FIRE_HOOK_OFF.toString(16) +
+          ': ' + head.map(function (b) { return b.toString(16).padStart(2, '0'); }).join(' '));
+      return;
+    }
+    Interceptor.attach(addr, {
+      onEnter(args) {
+        try { pvFireParams(args[0], args[1]); } catch (e) { }
+      }
+    });
+    fireHookOk = true;
+    if (pvFireReady) pvFireReady(1);
+    log('fire hook attached in ' + mod.name + ' @ +0x' + FIRE_HOOK_OFF.toString(16));
+  } catch (e) {
+    log('fire hook failed: ' + e.stack);
+  }
+}
+
 const poll = setInterval(function () {
   if (!xrHooked) {
     let m = null;
@@ -303,7 +349,12 @@ const poll = setInterval(function () {
     let m = null; try { m = Process.findModuleByName('libvulkan.so'); } catch (e) { }
     if (m) hookVk(m);
   }
-  if (xrHooked && vkHooked) clearInterval(poll);
+  if (!fireHookTried && pvFireParams) {
+    let m = null;
+    try { m = Process.findModuleByName('libUnreal.so'); } catch (e) { }
+    if (m) hookFire(m);
+  }
+  if (xrHooked && vkHooked && fireHookTried) clearInterval(poll);
 }, 4);
 
 let lastDbg = '';
@@ -325,6 +376,7 @@ rpc.exports = {
     return {
       libReady: libReady, bound: bound, xrHooked: xrHooked, vkHooked: vkHooked,
       xrLoaderName: xrLoaderName, libPath: LIB_PATH, debug: readDebug(),
+      fireHooked: fireHookOk,
       visible: pvVisible ? pvVisible() : -1
     };
   },

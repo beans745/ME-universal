@@ -10,6 +10,83 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## What's new in v0.2.7
+
+Aimbot / Silent Aim fix at the authoritative bullet-spawn call plus a full
+visual rework of the ESP overlay. The mod registry is unchanged at **13
+categories / 142 mods**.
+
+- **Aimbot / Silent Aim now override the shot at fire time.** The previous
+  implementation rewrote `VRBullet.ProjectileMovement.Velocity` from the
+  render-thread SDK tick, which raced the authoritative round spawned
+  synchronously on the game thread in offline / locally hosted matches, so the
+  first authoritative shot left the barrel un-aimed. `frida/pavlov_spawn.js`
+  now waits for `libUnreal.so` and attaches Frida `Interceptor` to
+  `libUnreal.so+0x4667e68` (`PavlovPlayerController` spawn UFunction, called
+  from the BP gun `Fired` path only when the gun has authority). Before
+  attaching it validates the first 16 function bytes
+  (`ee 0f 16 fc ed 33 01 6d eb 2b 02 6d e9 23 03 6d`) and logs/skips on a
+  mismatch. On every call the hook invokes the new native export
+  `pv_fire_params(pc, params)`.
+- **`fire_aim_override` (native):** counts the call, checks that Aimbot,
+  Silent Aim or OP 360 Aim is enabled, validates that the params Pawn matches
+  the local pawn, then picks a target with the existing aim selector (Aimbot
+  FOV cone, Aimbot Range, Aim Bone, Aim Lead, Target Priority, Skip Dead; OP
+  360 Aim ignores the cone). It reads the local `Avatar` (falling back to the
+  pawn root component) world transform with scale, converts the target world
+  position into the avatar-local aim vector (inverse quaternion rotation and
+  scale divide), and writes the three doubles back to `params+0x08..0x20`
+  before the game transforms them into the world-space `HitLocation` and
+  spawns the authoritative round. First 4 and every 25th application are
+  logged to the `IIPavlovMenu` logcat tag (`fire aim applied #n: target=...
+  local=... pc=...`). Works when the local machine has authority (offline or
+  locally hosted private lobbies); remote dedicated-server clients cannot
+  redirect server-side shots this way. The per-tick `VRBullet` velocity
+  redirect is kept as a fallback (for example for non-authority paths).
+- **Fire-hook diagnostics:** `rpc.exports.state()` now includes
+  `fireHooked`; `pv_fire_hook_ready(1)` is called once the hook is attached.
+  While a combat mod is active, the SDK status line also reports
+  `fire=<applied>/<local>/<calls> fh=<0|1> sh=<local shooter class, or first
+  shooter class seen>` alongside `bul=`/`aim=`, so the hook state and every
+  authoritative fire call can be checked live.
+- **ESP rework (`xr_overlay.cpp`, `draw_esp_eye`):**
+  - Boxes are now thinner: a 1.2px colored outline (alpha 235) over a 2.3px
+    dark halo inset by 0.9px, plus bright corner brackets
+    (`clamp(bw*0.24, 6, 14)px` long, 1.9px thick). Box width is
+    `max(h*0.50, 10)px`.
+  - Skeleton uses a 2.2px dark underlay, 1.1px colored bones and 1.35px joint
+    dots.
+  - Health bar is a slim 3px bar 6px left of the box with a dark shell and
+    rounded 1.5px backing, filled green above 50%, amber above 25%, red below.
+  - Tracers are a faint 1.0px line (alpha 78) to the upper chest
+    (`top + h*0.18`).
+  - The no-box fallback marker is a 2.6px colored dot over a 4px dark dot.
+  - Names are 17px in the target color, distances 14px soft white, both with
+    1px shadows and clamped horizontally inside the view.
+  - Colors: enemy `(255, 86, 92)`, team `(92, 232, 152)` (when Team Colors is
+    on), dead `(158, 164, 180)`. All existing ESP style toggles (Boxes,
+    Skeleton, Health, Names, Distance, Tracers, Team Colors, max distance,
+    Enemies Only, Hide Dead) are preserved.
+- **Validation:** clean arm64-v8a build succeeds with only the two pre-existing
+  unused-symbol warnings; `llvm-nm -D` confirms all previous `pv_*` exports
+  plus `pv_fire_params` and `pv_fire_hook_ready`; `python tools/check_mods.py`
+  reports 13 categories / 142 mods with no duplicate or bad IDs;
+  `node --check frida/pavlov_spawn.js` passes; the offline static audit
+  (`check_v027_static.py`) verifies the hook offset/signature, native exports,
+  JS hook and fire-override logic, ESP constants and this README. **Live
+  startup was verified on device:** the new library loaded through
+  `frida/pavlov_spawn.js`, the log reported
+  `fire hook attached in libUnreal.so @ +0x4667e68` with no signature
+  mismatch, `/state` reported `fireHooked: true`, and the menu rendered when
+  opened through the harness (`visible=1`, layers advancing) without errors.
+  Toggling the Main-tab Aimbot quick card on and off through the harness
+  `/click` endpoint changed the live SDK status to
+  `active=1 | bul=0/0 aim=0 fire=0/0/0 fh=1` and back to `active=0`, confirming
+  the new `fire=`/`fh=` diagnostics and hook-ready flag on device. **In-match
+  firing and the reworked ESP visuals were not live-verified** because the
+  harness cannot enter a match or pull the trigger; confirm the `fire=`
+  counters incrementing and the ESP look in a private/offline match.
+
 ## What's new in v0.2.6
 
 Offline-only feature update (no live headset testing was performed for this
@@ -411,7 +488,9 @@ load, Quest 3S / Android 14):
 | Movement: legacy gravity-based Fly Mode (GravityScale 0, restores 1), Move/Sprint/Crouch speeds, Full Air Control, Zero Friction, Ice Skating, High Step Height, Instant Stop | Verified live at v0.2.0; v0.2.4 `MOVE_Flying` / thumbstick Fly Mode redesign is offline-validated only |
 | Visuals: Field of View slider (DefaultFOV baseline 90) | Verified live |
 | Visuals: per-eye ESP layer pipeline (`esp=1`, `espEyes=2`, `espRendered`/`espLayers` advancing 2 per frame at ~0.2-0.3 ms/frame, clean stop when disabled, no logged errors) | Verified live |
-| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2) | Verified live (v0.2.2 registry); v0.2.3 (100 mods), v0.2.4 (104 mods), v0.2.5 (123 mods, 13 categories) and v0.2.6 (142 mods, 13 categories) statically checked only |
+| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2) | Verified live (v0.2.2 registry); v0.2.3 (100 mods), v0.2.4 (104 mods), v0.2.5 (123 mods, 13 categories), v0.2.6 (142 mods, 13 categories) and v0.2.7 (142 mods, fire hook + ESP rework) statically checked only |
+| v0.2.7 startup: spawn-time load, `libUnreal.so+0x4667e68` fire hook attach (`fireHooked: true`, log `fire hook attached ...`, no signature mismatch), harness-opened menu rendering (`visible=1`, layers advancing, no logged errors), Main-tab Aimbot quick card toggled via `/click` with live status `fire=0/0/0 fh=1` | Verified live (startup / lobby) |
+| v0.2.7 fire-time aim override (`fire=` counters in a match) and reworked ESP visuals | Implemented; in-match firing and ESP visuals pending a real private/offline match (harness cannot enter a match or pull the trigger) |
 | Gameplay cost with Aimbot active in lobby (menu closed): ~71.5 FPS vs ~73.7 FPS idle | Verified live |
 | ESP markers/skeletons, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields and live-linked bullet/skeleton paths; pending a real private match because the tested lobby only had ghost pawns (no `AvatarComp`, no held guns, no live bullets, only a ~999 m ghost outside the FOV/distance clamp) |
 
@@ -450,9 +529,9 @@ pavlov-menu/
     xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + dual per-eye ESP renderers
     menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 13 categories, themes, paged lists)
     menu_mods.cpp    Curated mod/category registry (13 categories, 142 mods)
-    ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, diagnostics
+    ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, fire-time aim override, diagnostics
   frida/
-    pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan function hooks
+    pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan hooks + authoritative fire hook (+0x4667e68)
     pavlov_test.py   Live test/control harness (ADB + Frida + optional local HTTP API)
     pavlov_inject.py One-shot injector: ADB device lookup + frida-server setup + harness launch
   vendor/            Dear ImGui (MIT) and Khronos OpenXR headers (Apache-2.0)
@@ -481,6 +560,7 @@ and prints its size and MD5. Required exported symbols (`llvm-nm -D`):
 ```
 pv_bind  pv_xr_wrapper  pv_vk_wrapper  pv_debug  pv_show
 pv_toggle  pv_visible  pv_click_point  pv_stop
+pv_fire_params  pv_fire_hook_ready
 ```
 
 ## Quick inject (one-click .bat)
@@ -570,7 +650,13 @@ Diagnostics:
   binding counts, FOV status).
 - `pv_debug` reports overlay state plus `esp`, `espN`, `espEyes`, `espRendered`,
   `espLayers`, `espMs`; while a combat mod is active the SDK status also shows
-  `bul=owned/seen aim=redirected`.
+  `bul=owned/seen aim=redirected`, `fire=applied/local/calls` (authoritative
+  fire-hook calls, local-pawn calls, overridden shots), `fh=0|1` (fire hook
+  attached) and `sh=<shooter class>` (local shooter class seen on owned
+  bullets, or the first shooter class otherwise).
+- `/state` also reports `fireHooked` from the Frida loader; the log shows
+  `fire hook attached in libUnreal.so @ +0x4667e68` (or a signature-mismatch
+  line if the game build differs).
 - Logcat tag: `IIPavlovMenu`.
 
 First live-test checklist:
@@ -661,12 +747,22 @@ written.
   player/movement and enemy-scale baseline flags are captured, applied and
   restored; the 13-category sidebar still clears the status card (last row
   bottom 662 < 694).
+- Static v0.2.7 audit (`check_v027_static.py`): verifies the fire hook offset
+  `0x4667e68` and 16-byte signature in `pavlov_spawn.js`, the queued
+  `pv_fire_params`/`pv_fire_hook_ready` exports in the stripped library,
+  `fire_aim_override` wiring (pawn match, `pick_aim_point_locked`, Avatar/Root
+  fallback, inverse-quaternion local conversion, write at `params+8`, counters
+  and status `fire=`/`fh=`), `fireHooked` in RPC state, ESP rework constants
+  (1.2px outline, 2.3px halo, 1.9px brackets, 1.1px skeleton, 3px health bar,
+  1.0px tracer, 17px/14px text) and the v0.2.7 README section.
 - v0.2.3 through v0.2.6 were not tested on a live device (compile, static
-  checks and offline simulation only).
+  checks and offline simulation only). For v0.2.7, startup/hook attach, menu
+  rendering and the combat status line (`fire=0/0/0 fh=1`) were verified live
+  on device in the lobby; in-match firing and ESP visuals were not.
 
 ## Release artifacts
 
-For the `pavlov-v0.2.6` pre-release:
+For the `pavlov-v0.2.7` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)

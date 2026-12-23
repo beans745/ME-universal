@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 namespace pvsdk {
 
 // Compact skeleton representation for ESP. Up to 22 key bones from the avatar's
@@ -71,5 +73,10 @@ int esp_count();
 // the latest ESP target scan. Used by the OpenXR overlay to map Unreal world
 // directions into the live per-eye OpenXR view frames.
 bool esp_camera(double t[3], double q[4]);
+
+// Fire-time aim override, invoked by the Frida hook installed in
+// frida/pavlov_spawn.js on the authoritative bullet-spawn path.
+bool fire_aim_override(uintptr_t pc, uintptr_t params);
+void set_fire_hook_ready(bool ready);
 
 }  // namespace pvsdk

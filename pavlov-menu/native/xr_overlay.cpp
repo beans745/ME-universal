@@ -1081,10 +1081,10 @@ void draw_esp_eye(int eye) {
     ImFont* font = nullptr;
     if (!ImGui::GetIO().Fonts->Fonts.empty()) font = ImGui::GetIO().Fonts->Fonts[0];
     const float W = float(kEspSize), H = float(kEspSize);
-    const ImU32 enemyCol = IM_COL32(255, 82, 82, 255);
-    const ImU32 teamCol = IM_COL32(86, 232, 142, 255);
-    const ImU32 deadCol = IM_COL32(165, 170, 185, 200);
-    const ImU32 dark = IM_COL32(0, 0, 0, 200);
+    const ImU32 enemyCol = IM_COL32(255, 86, 92, 255);
+    const ImU32 teamCol = IM_COL32(92, 232, 152, 255);
+    const ImU32 deadCol = IM_COL32(158, 164, 180, 205);
+    const ImU32 shadow = IM_COL32(0, 0, 0, 180);
     const float ps = W / 1024.f;
     for (int i = 0; i < n; ++i) {
         const auto& t = targets[i];
@@ -1113,22 +1113,40 @@ void draw_esp_eye(int eye) {
             h = 10.f * ps;
             bottom = top + h;
         }
-        const float bw = std::max(h * 0.52f, 12.f * ps);
+        const float bw = std::max(h * 0.50f, 10.f * ps);
+        const float bx0 = cx - bw * 0.5f;
+        const float bx1 = cx + bw * 0.5f;
+
+        // Faint tracer from the bottom of the view to the target's upper chest.
         if (st.lines) {
-            const ImU32 lineCol = (col & 0x00FFFFFFu) | (95u << 24);
-            dl->AddLine(ImVec2(W * 0.5f, H - 2.f), ImVec2(cx, top + h * 0.25f), lineCol, 2.0f * ps);
+            const ImU32 lineCol = (col & 0x00FFFFFFu) | (78u << 24);
+            dl->AddLine(ImVec2(W * 0.5f, H - 2.f * ps), ImVec2(cx, top + h * 0.18f), lineCol, 1.0f * ps);
         }
+
         if (st.boxes && haveBox) {
-            dl->AddRect(ImVec2(cx - bw * 0.5f - 2.f, top - 2.f), ImVec2(cx + bw * 0.5f + 2.f, bottom + 2.f),
-                        dark, 0.f, 0, 4.4f * ps);
-            dl->AddRect(ImVec2(cx - bw * 0.5f, top), ImVec2(cx + bw * 0.5f, bottom), col, 0.f, 0, 2.4f * ps);
+            // Thin 1.2px outline over a soft 1.4px dark halo, plus short bright
+            // corner brackets so the box stays readable on any background.
+            const ImU32 halo = IM_COL32(0, 0, 0, 140);
+            dl->AddRect(ImVec2(bx0 - 0.9f * ps, top - 0.9f * ps), ImVec2(bx1 + 0.9f * ps, bottom + 0.9f * ps),
+                        halo, 0.f, 0, 2.3f * ps);
+            dl->AddRect(ImVec2(bx0, top), ImVec2(bx1, bottom), (col & 0x00FFFFFFu) | (235u << 24), 0.f, 0,
+                        1.2f * ps);
+            const float cl = std::clamp(bw * 0.24f, 6.f * ps, 14.f * ps);
+            const float ct = 1.9f * ps;
+            dl->AddLine(ImVec2(bx0, top), ImVec2(bx0 + cl, top), col, ct);
+            dl->AddLine(ImVec2(bx0, top), ImVec2(bx0, top + cl), col, ct);
+            dl->AddLine(ImVec2(bx1, top), ImVec2(bx1 - cl, top), col, ct);
+            dl->AddLine(ImVec2(bx1, top), ImVec2(bx1, top + cl), col, ct);
+            dl->AddLine(ImVec2(bx0, bottom), ImVec2(bx0 + cl, bottom), col, ct);
+            dl->AddLine(ImVec2(bx0, bottom), ImVec2(bx0, bottom - cl), col, ct);
+            dl->AddLine(ImVec2(bx1, bottom), ImVec2(bx1 - cl, bottom), col, ct);
+            dl->AddLine(ImVec2(bx1, bottom), ImVec2(bx1, bottom - cl), col, ct);
         } else if (!st.skeleton) {
-            const ImVec2 dot(cx, top + h * 0.15f);
-            dl->AddCircleFilled(dot, 8.f * ps, dark, 16);
-            dl->AddCircleFilled(dot, 5.f * ps, col, 16);
+            const ImVec2 dot(cx, top + h * 0.14f);
+            dl->AddCircleFilled(dot, 4.0f * ps, IM_COL32(0, 0, 0, 165), 16);
+            dl->AddCircleFilled(dot, 2.6f * ps, col, 16);
         }
         if (st.skeleton && t.boneCount > 1) {
-            const ImU32 skelCol = (col & 0x00FFFFFFu) | (215u << 24);
             float bx[pvsdk::kEspMaxBones], by[pvsdk::kEspMaxBones];
             bool bok[pvsdk::kEspMaxBones] = {};
             const int nb = std::min(t.boneCount, int(pvsdk::kEspMaxBones));
@@ -1137,41 +1155,57 @@ void draw_esp_eye(int eye) {
                 float dz = 0.f;
                 bok[k] = project_esp_point(p, eye, bx[k], by[k], dz);
             }
+            const ImU32 skelDark = IM_COL32(0, 0, 0, 85);
+            const ImU32 skelCol = (col & 0x00FFFFFFu) | (178u << 24);
             for (int k = 0; k < nb; ++k) {
                 const int par = t.bones[k].parent;
                 if (!bok[k] || par < 0 || par >= nb || !bok[par]) continue;
-                dl->AddLine(ImVec2(bx[par], by[par]), ImVec2(bx[k], by[k]), skelCol, 2.4f * ps);
-                dl->AddCircleFilled(ImVec2(bx[k], by[k]), 2.4f * ps, skelCol, 8);
+                dl->AddLine(ImVec2(bx[par], by[par]), ImVec2(bx[k], by[k]), skelDark, 2.2f * ps);
+            }
+            for (int k = 0; k < nb; ++k) {
+                const int par = t.bones[k].parent;
+                if (!bok[k] || par < 0 || par >= nb || !bok[par]) continue;
+                dl->AddLine(ImVec2(bx[par], by[par]), ImVec2(bx[k], by[k]), skelCol, 1.1f * ps);
+            }
+            const ImU32 jointCol = (col & 0x00FFFFFFu) | (215u << 24);
+            for (int k = 0; k < nb; ++k) {
+                if (!bok[k]) continue;
+                dl->AddCircleFilled(ImVec2(bx[k], by[k]), 1.35f * ps, jointCol, 8);
             }
         }
         if (st.health && t.maxHealth > 0.01f) {
             const float frac = std::clamp(t.health / t.maxHealth, 0.f, 1.f);
-            const float bx0 = cx - bw * 0.5f - 12.f * ps, bwid = 6.f * ps;
-            dl->AddRectFilled(ImVec2(bx0 - 1.f, top - 1.f), ImVec2(bx0 + bwid + 1.f, bottom + 1.f), dark, 2.f);
-            const float fillH = h * frac;
+            const float barW = 3.0f * ps;
+            const float barX = bx0 - 6.0f * ps - barW;
+            const ImU32 shell = IM_COL32(0, 0, 0, 165);
+            dl->AddRectFilled(ImVec2(barX - 1.0f * ps, top - 1.0f * ps),
+                              ImVec2(barX + barW + 1.0f * ps, bottom + 1.0f * ps), shell, 1.5f * ps);
+            const float fillH = std::max(h * frac, frac > 0.f ? 1.5f * ps : 0.f);
             const ImU32 hc = frac > 0.5f ? IM_COL32(92, 236, 122, 255)
                               : frac > 0.25f ? IM_COL32(255, 200, 70, 255)
                                              : IM_COL32(255, 80, 80, 255);
-            dl->AddRectFilled(ImVec2(bx0, bottom - fillH), ImVec2(bx0 + bwid, bottom), hc, 2.f);
+            if (fillH > 0.f)
+                dl->AddRectFilled(ImVec2(barX, bottom - fillH), ImVec2(barX + barW, bottom), hc, 1.0f * ps);
         }
         if (font && st.names) {
             char txt[40];
             std::snprintf(txt, sizeof(txt), "%s", t.name[0] ? t.name : "Player");
-            const float fs = 22.f * ps;
+            const float fs = 17.f * ps;
             const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
             const float tx = std::clamp(cx - ts.x * 0.5f, 2.f, std::max(2.f, W - ts.x - 2.f));
-            const float ty = top - ts.y - 6.f;
-            dl->AddText(font, fs, ImVec2(tx + 1.5f, ty + 1.5f), dark, txt);
-            dl->AddText(font, fs, ImVec2(tx, ty), col, txt);
+            const float ty = top - ts.y - 4.f * ps;
+            dl->AddText(font, fs, ImVec2(tx + 1.f, ty + 1.f), shadow, txt);
+            dl->AddText(font, fs, ImVec2(tx, ty), (col & 0x00FFFFFFu) | (242u << 24), txt);
         }
         if (font && st.distance) {
             char txt[32];
             std::snprintf(txt, sizeof(txt), "%.0fm", t.distance);
-            const float fs = 19.f * ps;
+            const float fs = 14.f * ps;
             const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
             const float tx = std::clamp(cx - ts.x * 0.5f, 2.f, std::max(2.f, W - ts.x - 2.f));
-            dl->AddText(font, fs, ImVec2(tx + 1.f, bottom + 7.f), dark, txt);
-            dl->AddText(font, fs, ImVec2(tx, bottom + 6.f), IM_COL32(238, 243, 255, 238), txt);
+            const float ty = bottom + 4.f * ps;
+            dl->AddText(font, fs, ImVec2(tx + 1.f, ty + 1.f), shadow, txt);
+            dl->AddText(font, fs, ImVec2(tx, ty), IM_COL32(232, 238, 250, 228), txt);
         }
     }
 }

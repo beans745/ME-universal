@@ -1240,7 +1240,11 @@ struct CachedBullet {
 std::vector<CachedBullet> g_bulletCache;
 unsigned g_nextBulletScanTick = 0;
 int g_bulletSeen = 0, g_bulletOwned = 0, g_bulletAimed = 0;
-std::string g_bulletGunCls, g_bulletShooterCls;
+std::string g_bulletGunCls, g_bulletShooterCls, g_bulletLocalShooterCls;
+// Fire-time aim override (updated by the Frida hook on the authoritative
+// PavlovPlayerController bullet-spawn path when it is installed).
+int g_fireCalls = 0, g_fireLocal = 0, g_fireApplied = 0, g_fireNoTarget = 0;
+bool g_fireHookReady = false;
 
 // Baseline values for the currently held weapon so recoil / spread / magazine /
 // fire-rate / reload edits are restored cleanly when released or when the gun
@@ -1555,6 +1559,7 @@ void clear_local_locked() {
     g_bulletSeen = g_bulletOwned = g_bulletAimed = 0;
     g_bulletGunCls.clear();
     g_bulletShooterCls.clear();
+    g_bulletLocalShooterCls.clear();
     g_heldItem = g_heldGun = 0;
     g_gunBase = GunBaseline{};
     g_camValid = false;
@@ -2126,7 +2131,7 @@ constexpr size_t kTransformScaleOff = 0x40;
 constexpr double kEspAspect = 1600.0 / 960.0;
 constexpr double kEspTanHalfH = 1.0;  // 90 degree horizontal FOV
 
-bool read_component_transform_locked(uintptr_t comp, double t[3], double q[4]) {
+bool read_component_transform_scale_locked(uintptr_t comp, double t[3], double q[4], double sc[3]) {
     if (!comp || !obj_valid_locked(comp)) return false;
     const uintptr_t base = comp + kComponentToWorldOff;
     if (!readable_fast(base, kTransformScaleOff + sizeof(double) * 3)) return false;
@@ -2144,10 +2149,15 @@ bool read_component_transform_locked(uintptr_t comp, double t[3], double q[4]) {
         if (!std::isfinite(rt[i]) || std::fabs(rt[i]) > 1e8) return false;
         if (!std::isfinite(rs[i])) return false;
         t[i] = rt[i];
+        if (sc) sc[i] = rs[i];
     }
     const double s = std::fabs(rs[0]) + std::fabs(rs[1]) + std::fabs(rs[2]);
     if (s < 0.01 || s > 1e4) return false;
     return true;
+}
+
+bool read_component_transform_locked(uintptr_t comp, double t[3], double q[4]) {
+    return read_component_transform_scale_locked(comp, t, q, nullptr);
 }
 
 void quat_rotate(const double q[4], const double v[3], double out[3]) {
@@ -4013,6 +4023,57 @@ bool pick_aim_point_locked(double out[3]) {
     return true;
 }
 
+// Fire-time aim override. Called from the Frida hook on the authoritative
+// bullet-spawn path (PavlovPlayerController UFunction at libUnreal.so+0x4667e68)
+// before it transforms params+0x08 from avatar-local space into the world-space
+// HitLocation. Redirecting this vector makes the authoritative round spawn aimed
+// at the target instead of racing a per-tick Velocity rewrite after the fact.
+bool fire_aim_override_locked(uintptr_t pc, uintptr_t params) {
+    ++g_fireCalls;
+    const bool aim =
+            toggle_locked("combat_aimbot") || toggle_locked("combat_silentaim") || toggle_locked("op_aim360");
+    if (!aim || !params) return false;
+    if (!g_objects.ok || !g_layout.valid || !g_localPc || !g_localPawn) return false;
+    u64 paramPawn = 0;
+    if (!read_u64(params, paramPawn) || !paramPawn) return false;
+    if (uintptr_t(paramPawn) != g_localPawn) return false;
+    ++g_fireLocal;
+    double target[3] = {0, 0, 0};
+    if (!pick_aim_point_locked(target)) {
+        ++g_fireNoTarget;
+        return false;
+    }
+    uintptr_t avatar = 0;
+    FieldInfo af;
+    if (find_property_locked(obj_class_locked(g_localPawn), "Avatar", af) && af.className == "ObjectProperty") {
+        u64 v = 0;
+        if (read_u64(g_localPawn + size_t(af.offset), v)) avatar = uintptr_t(v);
+    }
+    if (!avatar || !obj_valid_locked(avatar)) {
+        if (!read_object_property_locked(g_localPawn, "Avatar", avatar) || !obj_valid_locked(avatar)) avatar = 0;
+    }
+    if (!avatar) avatar = g_rootComp;
+    double at[3] = {0, 0, 0}, aq[4] = {0, 0, 0, 1}, as[3] = {1, 1, 1};
+    if (!read_component_transform_scale_locked(avatar, at, aq, as)) return false;
+    const double delta[3] = {target[0] - at[0], target[1] - at[1], target[2] - at[2]};
+    const double invQ[4] = {-aq[0], -aq[1], -aq[2], aq[3]};
+    double local[3] = {0, 0, 0};
+    quat_rotate(invQ, delta, local);
+    for (int i = 0; i < 3; ++i) {
+        const double s = std::fabs(as[i]) > 1e-4 ? as[i] : 1.0;
+        local[i] /= s;
+    }
+    const double n2 = local[0] * local[0] + local[1] * local[1] + local[2] * local[2];
+    if (!(n2 > 100.0) || !std::isfinite(n2)) return false;
+    if (!write_mem_doubles(params + 8, local)) return false;
+    ++g_fireApplied;
+    if (g_fireApplied <= 4 || (g_fireApplied % 25) == 0) {
+        PV_SDK_LOG("fire aim applied #%d: target=(%.0f,%.0f,%.0f) local=(%.1f,%.1f,%.1f) pc=0x%llx", g_fireApplied,
+                   target[0], target[1], target[2], local[0], local[1], local[2], (unsigned long long) pc);
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Projectile (VRBullet) reflection cache and per-bullet edits
 // ---------------------------------------------------------------------------
@@ -4167,15 +4228,19 @@ bool bullet_is_local_locked(uintptr_t obj, const BulletClassInfo& bi) {
     if (bi.shooterOff >= 0) {
         u64 shooter = 0;
         if (read_u64(obj + bi.shooterOff, shooter) && shooter) {
-            if (g_bulletShooterCls.empty()) {
+            const bool local = is_local_bullet_owner_locked(uintptr_t(shooter));
+            if (local || g_bulletShooterCls.empty() || g_bulletLocalShooterCls.empty()) {
                 if (!obj_valid_locked(uintptr_t(shooter))) {
-                    g_bulletShooterCls = "invalid";
+                    if (g_bulletShooterCls.empty()) g_bulletShooterCls = "invalid";
                 } else {
                     std::string sc;
-                    if (obj_class_name_locked(uintptr_t(shooter), sc)) g_bulletShooterCls = sc;
+                    if (obj_class_name_locked(uintptr_t(shooter), sc)) {
+                        if (local && g_bulletLocalShooterCls.empty()) g_bulletLocalShooterCls = sc;
+                        if (g_bulletShooterCls.empty()) g_bulletShooterCls = sc;
+                    }
                 }
             }
-            if (is_local_bullet_owner_locked(uintptr_t(shooter))) return true;
+            if (local) return true;
         }
     }
     for (const char* p : {"Owner", "Instigator"}) {
@@ -4238,6 +4303,7 @@ void apply_bullet_mods_locked() {
         g_bulletSeen = g_bulletOwned = g_bulletAimed = 0;
         g_bulletGunCls.clear();
         g_bulletShooterCls.clear();
+        g_bulletLocalShooterCls.clear();
         return;
     }
     if (!g_objects.ok || !g_layout.valid) return;
@@ -5339,12 +5405,15 @@ const char* status() {
                                  std::fabs(slider_mul_locked("combat_penmul", 1.0f) - 1.0f) > 0.001f ||
                                  toggle_locked("op_rage") || toggle_locked("op_aim360");
         if (combatWatch) {
+            const char* sh = !g_bulletLocalShooterCls.empty() ? g_bulletLocalShooterCls.c_str()
+                                                               : g_bulletShooterCls.c_str();
             std::snprintf(text, sizeof(text),
-                          "UE: %d objs, %d name blocks | mapped=%d/%d | tracked=%zu active=%d | bul=%d/%d aim=%d%s%s",
+                          "UE: %d objs, %d name blocks | mapped=%d/%d | tracked=%zu active=%d | bul=%d/%d aim=%d "
+                          "fire=%d/%d/%d fh=%d%s%s",
                           g_objects.numElements, g_names.usedBlocks, mapped_movement_count_locked(),
                           kMovementModTotal, g_modStates.size(), active_mod_count_locked(), g_bulletOwned,
-                          g_bulletSeen, g_bulletAimed, g_bulletShooterCls.empty() ? "" : " sh=",
-                          g_bulletShooterCls.c_str());
+                          g_bulletSeen, g_bulletAimed, g_fireApplied, g_fireLocal, g_fireCalls,
+                          g_fireHookReady ? 1 : 0, sh[0] ? " sh=" : "", sh);
         } else {
             std::snprintf(text, sizeof(text),
                           "UE: %d objs, %d name blocks | mapped=%d/%d | tracked=%zu active=%d | esp=%zu eng=%zu",
@@ -5418,4 +5487,24 @@ int esp_count() {
     return int(g_espTargets.size());
 }
 
+// Called from the Frida hook on the authoritative bullet-spawn function. Returns
+// true when the outgoing aim vector was redirected to the current aim target.
+bool fire_aim_override(uintptr_t pc, uintptr_t params) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return fire_aim_override_locked(pc, params);
+}
+
+void set_fire_hook_ready(bool ready) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_fireHookReady = ready;
+}
+
 }  // namespace pvsdk
+
+extern "C" __attribute__((visibility("default"))) int pv_fire_params(void* pc, void* params) {
+    return pvsdk::fire_aim_override(reinterpret_cast<uintptr_t>(pc), reinterpret_cast<uintptr_t>(params)) ? 1 : 0;
+}
+
+extern "C" __attribute__((visibility("default"))) void pv_fire_hook_ready(int ready) {
+    pvsdk::set_fire_hook_ready(ready != 0);
+}
