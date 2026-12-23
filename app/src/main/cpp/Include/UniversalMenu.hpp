@@ -144,7 +144,6 @@ public:
     bool freezePhysics = false;
     std::vector<RbState> freezePhysicsList;
     std::vector<void*> disabledLights;
-    std::vector<void*> disabledColliders;
     bool noclipActive = false;
     bool freezePlayerActive = false;
     void* freezeRb = nullptr;
@@ -299,10 +298,19 @@ public:
     void* uiRootTr = nullptr;
     void* uiFont = nullptr;
     void* uiCanvasGroup = nullptr;
+    GcHandle uiFontHandle = 0;
     // v5.1.1 crash hardening: GC handles pinning every UI GameObject/component we keep
     // raw pointers to. Without these the UI wrappers can be collected during a scene
     // change or GC pass and the next SetActive dereferences freed memory.
     std::vector<GcHandle> uiPinHandles;
+    // v5.1.2 UI self-heal: every text/image component we build (dirtied/rebound if
+    // the first UGUI update failed during early game boot).
+    std::vector<void*> uiTextComps;
+    std::vector<void*> uiImageComps;
+    float uiCreateNotBefore = 0.f;
+    bool uiFirstOpenHealed = false;
+    int uiSelfHealPasses = 0;
+    float uiNextSelfHeal = 0.f;
     // Persistent pins for overlay helpers (pointer dot/line, gun visuals) that outlive UI rebuilds.
     std::vector<GcHandle> overlayPinHandles;
     bool uiUseUGUI = false, uiUseTM = false;
@@ -347,6 +355,7 @@ public:
     void* uiAnchorHand = nullptr;
     float uiAnchorNextScan = 0.f;
     // Handheld touch input: the free hand presses the floating panel directly.
+    // v5.1.2: the free hand resolves to the rig's visible hand transform.
     void* uiTouchHand = nullptr;
     float uiTouchNextScan = 0.f;
     float uiTouchNextAt = 0.f;
@@ -381,8 +390,9 @@ public:
     GcHandle uiSfxGoHandle = 0;
     GcHandle uiSfxSourceHandle = 0;
     void* uiSfxClips[SFX_COUNT] = {};
+    GcHandle uiSfxClipHandles[SFX_COUNT] = {};
     bool uiSoundOn = true;
-    bool uiSoundInitTried = false;
+    float uiSoundNextTry = 0.f;
     bool uiSoundOk = false;
     int uiSoundVolIdx = 0; // legacy index (unused by slider)
     int uiSoundPackIdx = 0; // 0=Synth,1=Chime,2=Deep,3=Arcade
@@ -400,7 +410,7 @@ public:
     GcHandle sbSourceHandle = 0;
     void* sbClips[SB_COUNT] = {};
     GcHandle sbClipHandles[SB_COUNT] = {};
-    bool sbInitTried = false;
+    float sbNextTry = 0.f;
     bool sbOk = false;
     bool sbLoopOn = false;
     int sbSelected = 0;
@@ -622,9 +632,15 @@ public:
         std::string name;
         float tagOffset = 0.55f;
         float nextRendRefresh = 0.f;
+        // v5.1.2: cache the formatted distance tag so the per-frame ESP path does
+        // not allocate strings / reformat unchanged labels.
+        int tagMeter = -1;
+        int tagMode = -1;
+        std::string tagLabel;
     };
     std::vector<EspPlayerTarget> espPlayers;
     std::vector<void*> espChamMats;
+    std::vector<GcHandle> espChamMatHandles;
     std::vector<void*> espChamColorProps;
     void* espChamShaderUsed = nullptr;
     std::unordered_map<long long, void*> espChamArrayCache;
@@ -642,6 +658,7 @@ public:
     bool espChamsApplied = false;     // any renderer currently carries cham materials
     float espNextMatCheck = 0.f;
     float espNextColorUpdate = 0.f;
+    float espNextVisualUpdate = 0.f;
     Color espBucketColor[8] = {};
     bool espBucketColValid[8] = {};
     Vector3 espCamPosNow{};
@@ -656,18 +673,27 @@ public:
     void* GetChamArray(int bucket, int count);
     Color EspColorFor(int bucket, float dist, float alpha);
 
-    // ---- v3.5 trigger-held Noclip state
+    // ---- v3.5 trigger-held Noclip state — v5.1.2 bounded local-hierarchy rebuild
+    struct NoclipEntry {
+        void* ptr = nullptr;
+        GcHandle handle = 0;
+        bool prev = false;   // collider enabled / detectCollisions / overlapRecovery
+        bool prev2 = true;   // CharacterController enableOverlapRecovery
+    };
     bool noclipEngaged = false;
     bool noclipScanLogged = false;
     float noclipNextScan = 0.f;
+    float noclipNextReapply = 0.f;
     bool noclipFreeMove = false;
     float noclipMoveSpeed = 6.f;
-    std::vector<void*> noclipCCs;
-    std::vector<std::pair<void*, bool>> noclipCCPrev;
-    std::vector<std::pair<void*, bool>> noclipRbPrev;
-    std::vector<void*> noclipMeshCols;
+    std::vector<NoclipEntry> noclipCols;
+    std::vector<NoclipEntry> noclipCCs;
+    std::vector<NoclipEntry> noclipRbs;
+    int noclipRootCount = 0;
+    int noclipVisitedTransforms = 0;
     void NoclipTick();
     void NoclipRestore();
+    void NoclipScan();
 
     // ---- v3.5 engine / tuning slider overrides
     float tpDistance = 3.f;
@@ -1437,6 +1463,8 @@ public:
     void CreateUI();
     void DestroyUI();
     void EnsureUI();
+    void SyncUiCanvasCamera();
+    void HealUiGraphics(const char* reason);
     void BuildUiText(UiText& t, const char* name, float x, float y, float w, float h,
                      int fontSize, int align, bool bold);
     void BuildUiImage(UiImage& im, const char* name, float x, float y, float w, float h);
@@ -1644,14 +1672,16 @@ public:
     void ExitSearch();
     bool SearchActive() const { return searchActive; }
 
-    // ---- v4.9.1: handheld fingertip click point + visible fingertip ball
-    void* uiTouchFingerT = nullptr;
+    // ---- v5.1.2: handheld click point ball follows the free gorilla HAND transform
+    // (rig rightHandTransform/leftHandTransform, fallback tracked hand transform)
+    // instead of the index fingertip bone, which jittered / glitched in play.
+    void* uiTouchRigHand = nullptr;
     Vector3 uiTouchPoint{};
     bool uiTouchPointValid = false;
     // ---- v4.9.3: press latch + block re-press from behind the panel
     bool uiTouchPressFired = false;
     bool uiTouchBlocked = false;
-    // ---- v4.9.3: freeze the handheld panel's world pose while the free fingertip is near/pressing it
+    // ---- v4.9.3: freeze the handheld panel's world pose while the free hand is near/pressing it
     bool hhLocked = false;
     Vector3 hhLockPos{}, hhLockHandPos{};
     Quaternion hhLockRot{};

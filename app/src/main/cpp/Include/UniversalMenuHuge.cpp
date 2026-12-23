@@ -1617,7 +1617,7 @@ static void HStaticStatusSummary() {
     void* rr = HInvokeGet(FindMethod(HPhotonClass(), "get_CloudRegion", {}, false), nullptr, nullptr, &rok);
     if (rok && rr) region = ReadStringRaw(rr);
     if (region.empty()) region = "?";
-    std::string s = "ME v5.1.1 | mods=" + std::to_string(HCountMods(m)) +
+    std::string s = "ME v5.1.2 | mods=" + std::to_string(HCountMods(m)) +
                     " | room=" + (inRoom ? "yes" : "no") + (master ? "*" : "") +
                     " | players=" + players + " | region=" + region +
                     " | admin=" + (m->netAdminOn ? "on" : "off") +
@@ -3202,11 +3202,11 @@ void Menu::BuildHugeMods() {
                " mods | 30 themes | 11 styles | 16 UI SFX | always-on Web GUI", 5.f);
     }, nullptr, {}, false, nullptr,
         "Shows the v4.0 huge-update summary with the live mod count, theme/style/UI SFX totals and the always-on web GUI note.");
-    AddMod(0, "m_about41", "About ME universal v5.1.1", ModType::Action, nullptr, [this]() {
-        Notify("ME universal v5.1.1 | " + std::to_string(HCountMods(this)) +
+    AddMod(0, "m_about41", "About ME universal v5.1.2", ModType::Action, nullptr, [this]() {
+        Notify("ME universal v5.1.2 | " + std::to_string(HCountMods(this)) +
                " mods | synced cosmetics + try-on room sync | ESP tags 2.0 | net prefabs + presets | profiles + favorites | themes + sounds", 5.f);
     }, nullptr, {}, false, nullptr,
-        "Shows the v5.1.1 summary with the live mod count: ONLINE SYNCED COSMETICS (sends equipped cosmetics via Gorilla Tag's own RPC_UpdateCosmeticsWithTryonPacked, auto-resyncs when the allow-list is cleared, and ME clients can display ME-sent outfits) plus TRY-ON ROOM SYNC (mirrors equipped items into CosmeticsController.tryOnSet while VRRig.inTryOnRoom is true so vanilla clients in a map try-on zone can render unowned canTryOn items), ESP / player tags 2.0 (pooled TextMesh name / distance labels with modes, colors, scale and range), Net prefab browser + 3 spawn presets, 3 mod profiles + Favorites / Recent sub-tabs, and 42 themes / 10 UI sound packs. Keeps the v4.9 menu redesign, handheld fingertip touch ball, Y (left controller) toggle, search flow, stealth injection, stale-library sweep and library version guard. GT 1.1.155: modifying cosmetics can risk your account - use a private lobby and a secondary account; permanent server-side unlocks are out of scope.");
+        "Shows the v5.1.2 summary with the live mod count: ONLINE SYNCED COSMETICS (sends equipped cosmetics via Gorilla Tag's own RPC_UpdateCosmeticsWithTryonPacked, auto-resyncs when the allow-list is cleared, and ME clients can display ME-sent outfits) plus TRY-ON ROOM SYNC (mirrors equipped items into CosmeticsController.tryOnSet while VRRig.inTryOnRoom is true so vanilla clients in a map try-on zone can render unowned canTryOn items), ESP / player tags 2.0 (pooled TextMesh name / distance labels with modes, colors, scale and range), Net prefab browser + 3 spawn presets, 3 mod profiles + Favorites / Recent sub-tabs, and 42 themes / 10 UI sound packs. Keeps the v4.9 menu redesign, hand-anchored handheld touch ball, Y (left controller) toggle, search flow, stealth injection, stale-library sweep and library version guard. GT 1.1.155: modifying cosmetics can risk your account - use a private lobby and a secondary account; permanent server-side unlocks are out of scope.");
 
     // ======================= MOVEMENT (1) =======================
     addBump(1, "mv_fly_plus", "Fly Speed +", "flyspeed", +1, 1,

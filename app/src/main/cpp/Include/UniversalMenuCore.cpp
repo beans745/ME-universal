@@ -22,7 +22,7 @@ extern "C" __attribute__((visibility("default"))) int IIUniversalSetAnchorMode(i
 // older libIIUniversalMenu.so (for example a stale copy left in another user
 // or app data dir) must never be reported as a successful injection.
 extern "C" __attribute__((visibility("default"))) int IIUniversalMenuVersion() {
-    return 50101;
+    return 50102;
 }
 
 void* FindClassAnywhere(const char* name) {
@@ -66,6 +66,8 @@ void Menu::Start() {
     started = true;
     realNow = prevReal = TimeRealtime();
     timeNow = prevTime = TimeNow();
+    // v5.1.2: let the game finish its first frames before creating UGUI/audio objects.
+    uiCreateNotBefore = realNow + 1.25f;
     unityVer = AppString(App_get_unityVersion);
     productName = AppString(App_get_productName);
     {
@@ -112,7 +114,7 @@ void Menu::Start() {
                    (FindClass("Svyaz", "RealtimeAvatar") != nullptr || FindClass("", "Lurker") != nullptr)));
         isGeneric = !isFg && !isGt && !isAc && !isTdib && !isDumb && !isKord;
     }
-    Log("=== ME universal Menu v5.1.1 starting | Unity %s | product '%s' | game=%s ===",
+    Log("=== ME universal Menu v5.1.2 starting | Unity %s | product '%s' | game=%s ===",
         unityVer.c_str(), productName.c_str(), GameTagName(isFg, isGt, isAc, isTdib, isDumb, isKord, isGeneric));
     EnsureRefs(true);
     UM::Store::Init();
@@ -221,6 +223,16 @@ void Menu::Tick() {
             for (auto& p : uiPressT) p = 0.f;
             uiPageSlide = 0.f;
             uiCatPulse = 0.6f;
+            SyncUiCanvasCamera();
+            if (!uiFirstOpenHealed) {
+                // First real display: make sure the canvas has the live world camera,
+                // texts are tracked by the font, every graphic is dirty and the canvas
+                // is flushed. This heals an early-boot text-less UI without reloadui.
+                uiFirstOpenHealed = true;
+                uiSelfHealPasses = 2;
+                uiNextSelfHeal = realNow + 0.20f;
+                HealUiGraphics("first-open");
+            }
         }
         if (!open && ddOpenSlot >= 0) CloseDropdown(false);
         uiOpenTarget = open ? 1.f : 0.f;
@@ -256,6 +268,13 @@ void Menu::Tick() {
     }
 
     if (open && uiCreated) {
+        if (uiSelfHealPasses > 0 && realNow >= uiNextSelfHeal) {
+            // Two cheap follow-up passes (0.2s and ~0.75s after first open) catch a
+            // font atlas / canvas batch that only became available after the first frame.
+            uiSelfHealPasses--;
+            uiNextSelfHeal = realNow + 0.55f;
+            HealUiGraphics(uiSelfHealPasses > 0 ? "delayed-1" : "delayed-2");
+        }
         if (uiDirtyLayout) { RefreshLayout(); uiNextColorRefresh = 0.f; }
         if (uiDirtyText) RefreshTexts();
         AnimateUI(realDt);
@@ -328,12 +347,26 @@ void Menu::EnsureRefs(bool force) {
 }
 
 void Menu::EnsureCamera() {
+    // v5.1.2: always compare against Camera.main so a replaced/switched main camera
+    // rebinds both our refs and Canvas.worldCamera (previously early-return kept a
+    // stale camera and could leave world-space UGUI untargeted/invisible).
+    void* curMain = CamGetMain();
+    if (curMain && IsAlive(curMain)) {
+        if (curMain != cam || !camT || !IsAlive(camT)) {
+            void* prev = cam;
+            cam = curMain;
+            camT = CompTransform(cam);
+            if (cam != prev || !camT) Log("camera resolved: cam=%p tr=%p", cam, camT);
+            SyncUiCanvasCamera();
+        }
+        return;
+    }
     if (cam && camT && IsAlive(cam) && IsAlive(camT)) return;
     void* prev = cam;
     cam = nullptr;
     camT = nullptr;
-    cam = CamGetMain();
-    if (!cam) {
+    cam = curMain;
+    if (!cam || !IsAlive(cam)) {
         auto v = FindObjectsOfType(cCamera);
         float bestDepth = -1e9f;
         for (void* c : v) {
@@ -345,6 +378,7 @@ void Menu::EnsureCamera() {
     if (cam) camT = CompTransform(cam);
     if (cam != prev) {
         Log("camera resolved: cam=%p tr=%p", cam, camT);
+        SyncUiCanvasCamera();
     }
 }
 

@@ -1,6 +1,6 @@
 # ME Injector (Android app)
 
-Standalone root wrapper for **ME Universal Menu v5.1.1** on-device arm64 injector.
+Standalone root wrapper for **ME Universal Menu v5.1.2** on-device arm64 injector.
 
 `ME-Injector.apk` bundles the arm64 stealth payload (patched `frida-inject 17.32.1` +
 `libIIUniversalMenu.so`) and presents the injector menu in a Quest-friendly
@@ -46,7 +46,7 @@ download is needed.
      Before START you can tap the **Handheld menu: ON/OFF** button to switch
      to the world-locked menu (mode 0) or back. The button state is saved
      across app restarts and an explicit saved OFF choice is preserved.
-3. The app extracts and verifies the bundled v5.1.1 payload in its own app
+3. The app extracts and verifies the bundled v5.1.2 payload in its own app
    cache, then the root shell copies it to `/data/local/tmp/me` (first run or
    when the bundle changes, ~40 MB), runs the one-time stale-library sweep and
    opens the interactive injector menu in the output panel.
@@ -100,7 +100,7 @@ Payload update reliability (v4.9.0+):
   prepares the payload at startup/refresh), `me.sh` walks all users' app data
   through init's mount namespace (`/proc/1/root`) plus `/data/data`,
   `/data/local/tmp` and `/data/media`, and atomically replaces every stale
-  `libIIUniversalMenu*.so` copy with the verified v5.1.1 library. Owner,
+  `libIIUniversalMenu*.so` copy with the verified v5.1.2 library. Owner,
   group, mode and the directory's SELinux label are preserved, each
   replacement is MD5-verified, and TDiB paths plus `*tdib*` backups are
   always skipped. A version+hash-keyed `.libsweep` marker makes this a
@@ -114,11 +114,11 @@ Payload update reliability (v4.9.0+):
   must match `LIB_MD5`, and the inode(s) mapped in `/proc/<pid>/maps` must
   equal the deployed inode after dlopen and after the stability wait.
 - Library version guard (v4.9.6): `libIIUniversalMenu.so` exports
-  `IIUniversalMenuVersion()` returning `50101`. Stage 1 checks it after every
+  `IIUniversalMenuVersion()` returning `50102`. Stage 1 checks it after every
   dlopen attempt (and rejects an already-mapped older library) and logs
-  `ME_DLOPEN_OK ... version=50101`; stage 2 checks it before `JNI_OnLoad` and
-  logs `ME_LIB_VERSION 50101` (stale libraries log `ME_ONLOAD_ERR stale ...`
-  and never report success). `me.sh` requires `ME_LIB_VERSION 50101` plus
+  `ME_DLOPEN_OK ... version=50102`; stage 2 checks it before `JNI_OnLoad` and
+  logs `ME_LIB_VERSION 50102` (stale libraries log `ME_ONLOAD_ERR stale ...`
+  and never report success). `me.sh` requires `ME_LIB_VERSION 50102` plus
   `ME_INIT 1`, re-checks the mapped inode, and stores a `.loaded.<pid>`
   marker (version:md5:inode:starttime) so status survives logcat rotation.
 - Fast startup fix (v4.9.6): stale-session cleanup now uses one
@@ -171,17 +171,19 @@ out), or switch live in-game with the top-bar **HANDHELD ON/OFF** button,
 **Main > Handheld Menu (Left Hand)** or **Settings > Menu Position**. In
 handheld mode the panel is smaller (50% scale), floats screen-parallel in a
 clamped view box in front of the face (v4.9.2 anchor fix), follows the holding
-hand and is pressed directly with the free hand's gorilla index fingertip; a
-small visible ball marks that exact click point (v4.9.1). v4.9.3 stabilises
-clicking: the panel world pose is frozen while the free fingertip is near or
-pressing it (holding-hand tremble cannot slide controls away mid-tap), the
+hand and is pressed directly with the free hand's visible gorilla hand
+transform from the local rig (`VRRig.rightHandTransform` /
+`VRRig.leftHandTransform`, e.g. `CenterHand`; v5.1.2 replaces the old index
+fingertip bone); a small visible ball marks that exact hand click point.
+Click stabilisation: the panel world pose is frozen while the free hand is near
+or pressing it (holding-hand tremble cannot slide controls away mid-tap), the
 follow motion is low-pass filtered otherwise, hit testing uses the eye ray
-through the fingertip so the highlight stays under the visible ball, a press
-fires once on the control under the fingertip (sliding onto a control while
-pressed still counts), pushing a finger deep through the panel cannot
-double-click on pull-back, and release uses ~6 cm hysteresis. If no fingertip
-is found, the tracked hand transform and then the ray pointer are used as
-fallbacks. The menu opens/closes with **Y on the left controller** (v4.9.1).
+through the hand point so the highlight stays under the visible ball, a press
+fires once on the control under the hand point (sliding onto a control while
+pressed still counts), pushing the hand deep through the panel cannot
+double-click on pull-back, and release uses ~6 cm hysteresis. If no rig hand
+transform is found, the tracked hand transform and then the ray pointer are
+used as fallbacks. The menu opens/closes with **Y on the left controller** (v4.9.1).
 The injector mode is handed to the library after `JNI_OnLoad` and applied on
 the Unity main thread at the start of the next injection.
 
@@ -236,6 +238,14 @@ verified, versionCode 495 / versionName 4.9.5, embedded
 `LIB_MD5`); library rebuilt and stripped (ELF64 AArch64, 16 KB segment
 alignment, `v4.9.5` strings present, `v4.9.4` absent, exports `JNI_OnLoad`,
 `IIUniversalStart`, `IIUniversalSetAnchorMode`, `IIUniversalIsInitialized`).
+
+v5.1.2 fixes the fresh-start UI/sound regressions, moves handheld clicks to the gorilla hand, and rebuilds ESP and noclip:
+
+- **Fresh-start UI text + UI sounds:** `EnsureUI` waits for a short warmup and an available player/camera, `Canvas.worldCamera` is rebound to the live main camera, the UI font is pinned, and first-open plus two delayed self-heal passes rebuild text/image lists, material state and CanvasRenderer state. UI sound init no longer latches on an early boot failure: it uses a plain empty GameObject + `AddComponent(AudioSource)`, pins the GameObject/AudioSource/all clips with GC handles and `DontDestroyOnLoad`, retries until all 16/16 synthesized clips are built, and rebuilds cleanly after scene transitions.
+- **Handheld touch click point:** handheld mode (left-hand panel) now follows the free gorilla hand's visible transform from the local rig (`VRRig.rightHandTransform` / `leftHandTransform`, e.g. `CenterHand`) instead of the index fingertip, so the ball and hit-testing stay on the stable hand point. Tracked hand transform and ray pointer remain fallbacks; search/keyboard use the same hand point.
+- **ESP rebuild:** raw material builders with one owned GC pin per bucket material; pinned target/renderer/array handles checked with `IsAlivePinned`; unchecked transform/material writes on pinned pools; cached tag labels; 30 Hz overlay writes; bounded hierarchy walks (360 transforms / 48 renderers); full teardown of pools, materials, arrays and pins.
+- **Noclip rebuild:** bounded local-hierarchy BFS over active transforms only (no `FindObjectsOfType` or per-component parent walks), every Collider on each transform collected via `GetComponents<Collider>` (multi-collider hand controllers included), each collected collider / CharacterController / Rigidbody pinned while engaged, re-applied at 10 Hz, rescanned at 0.5 s, and fully restored (enabled / detectCollisions / overlapRecovery) with all pins freed on release/disable. Caps 1500 transforms total / 1200 per root cover the full active Gorilla Tag local player + VRRig subtrees.
+- **Versions:** v5.1.2 / versionCode 512 / library version 50102 (`0xc3b6`) across APK, `me.sh` and `libIIUniversalMenu.so`. `ME-Injector.apk` 40411489 bytes md5 `035c20102c2a345f2b41f6d33a361230` (sha256 `cdc700cd0f21b7c2811e4d466f13575cb770c1a4dfa03a8043491337172cb253`); `me-device.zip` 40226924 bytes md5 `b0f147413a33f77d44f5d65784865fa9` (sha256 `f0174b17034593f0b5fef74829204b8b50224cd67f9bdc9a5e4f6f023ec0787a`; `me.sh` inside md5 `58a4f92e75a6e14f0690310eaa52cb8f`, 55948 bytes; `README.txt` inside md5 `20168809a8e14c162334c37117c0b821`, 21350 bytes); `libIIUniversalMenu.so` 14947720 bytes md5 `1ec6a11a7c016929e3b38d9f3f393ac3` (sha256 `f94ca84949a8c5601f7f83f17d44cecc66250ec5d8fb11e66d79efd56bb14df2`); patched `frida-inject` unchanged md5 `1fac4a9ba8a53a4e3b99a9e867495366` (85804960 bytes). ELF 16 KB LOAD alignment 0x4000, `v5.1.2` strings present / `v5.1.1` absent, APK v3 signature verified, embedded bundle md5 matches. v5.1.1 ESP performance groundwork and v5.1.0 Try-On Room Sync are carried forward unchanged. Live Quest 3S verification (Gorilla Tag 1.1.155, fresh pid 25587): 61 active menu Text components (60 with generated vertices, 2752 verts), 16/16 UI sfx clips with open/close PlayOneShot, pointer-to-CenterHand 0.00004 m, ESP solo tag/tracer/marker ON/OFF clean (FPS 73-77 on / 78-82 off), and noclip scan roots=3 visited=729 cols=27 cc=0 rbs=5 disabling all 19 enabled active colliders (both colliders on each multi-collider hand controller tracked) with 27/27 restored and 0 mismatches (FPS 80-84). See root `README.txt` for details and pending items.
 
 v5.1.1 reworks ESP/performance and hardens the menu against crashes:
 

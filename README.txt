@@ -126,6 +126,108 @@ Quick start (Linux)
   WARNING: Use private lobbies only. Modding online games can get your
   account banned - use a secondary account where possible.
 
+ME universal v5.1.2 "UI text/sound restore, hand-point clicks, ESP + noclip rebuild"
+-------------------------------------------------------------------------------------------
+  - Fresh-start UI text + UI sounds:
+      * EnsureUI waits for a short warmup and an available player/camera, rebinds
+        Canvas.worldCamera to the live main camera, pins the UI font, and runs the
+        first-open pass plus two delayed self-heal passes that rebuild text/image
+        lists, material state and CanvasRenderer state.
+      * UI sound init no longer latches on an early boot failure: it uses a plain
+        empty GameObject + AddComponent(AudioSource), pins the
+        GameObject/AudioSource/all clips with GC handles and DontDestroyOnLoad,
+        retries until all 16/16 synthesized clips are built, and rebuilds cleanly
+        after scene transitions.
+  - Handheld touch click point (Gorilla Tag):
+      * Handheld mode (left-hand panel) now uses the free gorilla hand transform
+        from the local rig (VRRig.rightHandTransform / leftHandTransform, for
+        example CenterHand) instead of the finger/index-tip bone.  The visible ball
+        and hit-testing both use that hand point, so clicks no longer glitch when
+        the finger tip pose is off.  The tracked hand transform and ray pointer
+        remain fallbacks; the in-panel keyboard and search use the same point.
+  - ESP rebuild (Visuals > ESP / Tracers / Tags / Include Self):
+      * Raw material builders with one owned GC pin per bucket material, pinned
+        target/renderer/array handles checked with IsAlivePinned, unchecked
+        transform/material writes on pinned pools, cached tag labels, 30 Hz
+        overlay writes, lighter bounded hierarchy walks (360 transforms / 48
+        renderers) and full cleanup of pools, materials, arrays and pins.
+      * Live solo check: ESP (include self), tracers and player tags ON produced
+        active IIUni_EspTag ("WONTON  [1m]"), IIUni_Tracer and IIUni_EspMarker
+        with rendEnabled=1; toggling all four OFF was clean, no crash; FPS
+        73-77 with ESP on and 78-82 after turning it off.
+  - Noclip rebuild (Movement > Noclip):
+      * Bounded local-hierarchy BFS starting from Gorilla Tag roots (GTPlayer,
+        Main Camera, local VRRig), active transforms only (inactive subtrees are
+        skipped), no FindObjectsOfType and no per-component parent walks.
+      * Every Collider on a transform is collected via GetComponents<Collider>
+        (first GetComponent<Collider>, then GetComponents on hits copying up to 16
+        pointers to a stack array), so multi-collider hand controllers are fully
+        covered.  Colliders classified as CharacterController vs Collider, all
+        added; raw-pointer dedupe runs before IsAlive.  Every collected collider /
+        CharacterController / Rigidbody is pinned with a GC handle while engaged.
+      * Re-applies at 10 Hz, rescans at 0.5 s, and restores every prior enabled /
+        detectCollisions / overlapRecovery state and frees every pin on release or
+        disable.  Caps raised to 1500 transforms total / 1200 per root (GT local
+        VRRig subtree alone is ~902 transforms, ~673 active); GT has no
+        CharacterControllers, so cc=0 is expected.
+      * Live fresh-process check (pid 25587): noclip scan logged roots=3
+        visited=729 cols=27 cc=0 rbs=5.  An independent active-only BFS probe
+        reproduced visited=729 / 581 active GOs / 27 colliders (19 enabled, 8
+        already disabled including both colliders on each RightHand Controller and
+        LeftHand Controller GO).  After NoclipScan all 19 enabled colliders were
+        disabled, 0 still enabled; NoclipRestore restored 27/27 with 0 mismatches;
+        FPS 80-84; no crash.  Toggling noclip ON/OFF via the web API logged clean
+        enable/disable without crashing.
+  - Live verification on Quest 3S (Gorilla Tag 1.1.155, private/offline lobby,
+    fresh process pid 25587 injected with me.sh):
+      * Payload marker 5.1.2:1ec6a11a7c016929e3b38d9f3f393ac3:1fac4a9ba8a53a4e3b99a9e867495366;
+        .loaded.25587 marker 5.1.2:1ec6a11a7c016929e3b38d9f3f393ac3:4686847:766852;
+        logs: ME_DLOPEN_OK base=0x7040875000 size=15704064 via=dlopen-now
+        version=50102, ME_LIB_VERSION 50102, ME_ANCHOR req=3 ret=3 state=ok,
+        ME_INIT 1, ME_ONLOAD_OK ret=65542.  The library sweep replaced stale copies
+        while leaving TDiB and dev.vrfrida untouched.
+      * UI: 61 active IIUni Text components (60 with generated vertices, 2752
+        total vertices; samples: Cosmetics, CONTROLS..., Mod Count, Touch a
+        category..., Panic Button (Reset+Close), BACK, X, Recenter Menu) and 61
+        with text generator chars; ui sfx init logged clips=16/16
+        src=0x6fe7eb1120 go=0x6fe7eb1160 ddol=1 rooted=1; closing/opening the menu
+        triggered PlayOneShot ii_sfx_1 and ii_sfx_0.
+      * Hand click point: IIUni_Pointer activeSelf=1 at
+        (-68.7859, 11.4841, -83.2340) equal to CenterHand at the same position;
+        pointer-to-hand distance 0.00004 m.
+      * ESP: see above (solo only; remote-player cham validation needs a second
+        player and remains pending).
+  - Pending / limits:
+      * Remote-player ESP cham validation still needs an active lobby with a
+        second player; physical in-headset hand-click testing and live Gorilla
+        Tag try-on zone sync validation remain pending.  Permanent server-side
+        cosmetic unlocks are out of scope.  Gorilla Tag 1.1.155 ban risk remains:
+        use private/offline lobbies and a secondary account where possible.
+  - Bundle/versions updated to v5.1.2 (versionCode 512 / library version 50102):
+      * ME-Injector.apk v5.1.2 (versionCode 512 / versionName 5.1.2), md5
+        035c20102c2a345f2b41f6d33a361230 (40411489 bytes), sha256
+        cdc700cd0f21b7c2811e4d466f13575cb770c1a4dfa03a8043491337172cb253.
+      * ondevice/me-device.zip md5 b0f147413a33f77d44f5d65784865fa9
+        (40226924 bytes), sha256
+        f0174b17034593f0b5fef74829204b8b50224cd67f9bdc9a5e4f6f023ec0787a
+        (me.sh inside md5 58a4f92e75a6e14f0690310eaa52cb8f, 55948 bytes;
+        README.txt inside md5 20168809a8e14c162334c37117c0b821, 21350 bytes).
+      * libIIUniversalMenu.so v5.1.2 md5
+        1ec6a11a7c016929e3b38d9f3f393ac3 (14947720 bytes), sha256
+        f94ca84949a8c5601f7f83f17d44cecc66250ec5d8fb11e66d79efd56bb14df2.
+        Patched frida-inject unchanged at md5
+        1fac4a9ba8a53a4e3b99a9e867495366 (85804960 bytes).
+      * Library rebuilt and stripped (ELF64 AArch64, 16 KB segment alignment
+        0x4000; exports JNI_OnLoad, IIUniversalStart, IIUniversalSetAnchorMode,
+        IIUniversalIsInitialized and IIUniversalMenuVersion returning 50102
+        (0xc3b6); v5.1.2 strings present, v5.1.1 absent; handheld click point: rig
+        strings present; me.sh passes sh -n and its LIB_MD5/LIB_SIZE match).
+      * APK rebuilt and re-signed (APK Signature Scheme v3 verified, versionCode
+        512 / versionName 5.1.2, embedded assets/me-device.zip md5
+        b0f147413a33f77d44f5d65784865fa9 matching local bundle).
+      * v5.1.1 ESP / performance groundwork and v5.1.0 Try-On Room Sync behavior
+        are carried forward unchanged.
+
 ME universal v5.1.1 "ESP / performance rework + menu-open crash hardening"
 -------------------------------------------------------------------------------------------
   - ESP / performance rework (Visuals > ESP, tracers, tags, net prefab scan):

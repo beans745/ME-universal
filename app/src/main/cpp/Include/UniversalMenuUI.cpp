@@ -443,7 +443,11 @@ void Menu::PinOverlayHandle(void* obj) {
 }
 
 void Menu::ResolveFont() {
-    if (uiFont) return;
+    if (uiFont && IsAlive(uiFont)) return;
+    if (uiFont) {
+        if (uiFontHandle) { SafeGcHandleFree(uiFontHandle); uiFontHandle = 0; }
+        uiFont = nullptr;
+    }
     if (!cFont) return;
     uiFont = ResGetBuiltin(cFont, "Arial.ttf");
     if (!uiFont) uiFont = ResGetBuiltin(cFont, "LegacyRuntime.ttf");
@@ -458,7 +462,9 @@ void Menu::ResolveFont() {
             if (uiFont) break;
         }
     }
-    if (uiFont && api.gchandle_new) api.gchandle_new(uiFont, true);
+    // Pin the font once and keep the handle so the font is never collected/reused
+    // while the UI (and world-space ESP TextMesh tags) reference it.
+    if (uiFont && api.gchandle_new && !uiFontHandle) uiFontHandle = api.gchandle_new(uiFont, true);
 }
 
 static void* MakeUiObject(const char* name) {
@@ -517,6 +523,7 @@ void Menu::BuildUiImage(UiImage& im, const char* name, float x, float y, float w
     PinUiHandle(go);
     PinUiHandle(img);
     PinUiHandle(rt);
+    uiImageComps.push_back(img);
     im.hasColor = false;
     im.hasRect = false;
     im.rW = -1.f;
@@ -568,6 +575,7 @@ void Menu::BuildUiText(UiText& t, const char* name, float x, float y, float w, f
         PinUiHandle(go);
         PinUiHandle(txt);
         PinUiHandle(rt);
+        uiTextComps.push_back(txt);
         t.color = kColText;
         t.hasColor = true;
         t.hasRect = false;
@@ -950,6 +958,11 @@ void Menu::CreateUI() {
         for (GcHandle h : uiPinHandles) SafeGcHandleFree(h);
         uiPinHandles.clear();
     }
+    uiTextComps.clear();
+    uiImageComps.clear();
+    uiFirstOpenHealed = false;
+    uiSelfHealPasses = 0;
+    uiNextSelfHeal = 0.f;
 
     void* root = MakeUiObject("IIUniRoot");
     if (!root) return;
@@ -1145,7 +1158,7 @@ void Menu::CreateUI() {
     SetUiTextString(catTitleT, "NAVIGATION");
     SetUiTextString(brandT, "ME");
     SetUiTextString(headerT, "ME UNIVERSAL");
-    SetUiTextString(headerSubT, "v5.1.1");
+    SetUiTextString(headerSubT, "v5.1.2");
     SetUiTextString(activeT, "0 ACTIVE");
     SetUiTextString(handheldT, "HANDHELD ON");
     SetUiTextString(searchT, "SEARCH");
@@ -1201,7 +1214,12 @@ void Menu::DestroyUI() {
     // Release the pins only after the root has been destroyed.
     for (GcHandle h : uiPinHandles) SafeGcHandleFree(h);
     uiPinHandles.clear();
-    // Keep the font reference cached across UI recreation.
+    uiTextComps.clear();
+    uiImageComps.clear();
+    uiFirstOpenHealed = false;
+    uiSelfHealPasses = 0;
+    uiNextSelfHeal = 0.f;
+    // Keep the font reference cached (and pinned via uiFontHandle) across UI recreation.
     uiCreated = false;
     wasOpen = false;
     uiOpenT = 0.f;
@@ -1288,8 +1306,56 @@ void Menu::EnsureUI() {
         DestroyUI();
     }
     if (!uiCreated) {
-        if (camT && IsAlive(camT)) CreateUI();
+        // v5.1.2 startup hardening: do not build UGUI/AudioSource objects during the
+        // first frames of game boot (early AddComponent/Destroy calls silently failed
+        // and produced a text-less, sound-less menu until a manual reloadui).
+        // Wait for a short warm-up after Start() and, unless the user already opened
+        // the menu, for the local player to be resolved (a reliable "game ready"
+        // signal). Mid-session injections pre-create the UI ~1.2s after injection.
+        bool warm = realNow >= uiCreateNotBefore;
+        bool ready = warm && (open || (playerGO && playerT) || isGeneric);
+        if (camT && IsAlive(camT) && ready) CreateUI();
     }
+}
+
+void Menu::SyncUiCanvasCamera() {
+    if (!uiUseUGUI || !uiCanvas || !cam) return;
+    if (!IsAlive(uiCanvas) || !IsAlive(cam)) return;
+    if (Canvas_set_worldCamera.valid()) CallI<void>(Canvas_set_worldCamera, uiCanvas, cam);
+}
+
+void Menu::HealUiGraphics(const char* reason) {
+    if (!uiCreated || !uiRoot) return;
+    if (!IsAlive(uiRoot) || !uiRootTr || !IsAlive(uiRootTr)) return;
+    ResolveFont();
+    SyncUiCanvasCamera();
+    if (!uiUseUGUI) return;
+    // Re-bind the font (re-tracks the Text with FontUpdateTracker), rebuild all
+    // tracked text meshes and dirty every UGUI graphic, then force a canvas update
+    // so vertices/material state are regenerated on the current frame.
+    if (uiFont && IsAlive(uiFont)) {
+        if (Text_set_font.valid()) {
+            for (void* t : uiTextComps)
+                if (t && IsAlivePinned(t)) CallI<void>(Text_set_font, t, uiFont);
+        }
+        if (FontUpdate_RebuildForFont.valid()) {
+            // Static method taking Font; CallS handles static invoke.
+            CallS<void>(FontUpdate_RebuildForFont, uiFont);
+        }
+    }
+    if (Graphic_SetAllDirty.valid()) {
+        for (void* t : uiTextComps)
+            if (t && IsAlivePinned(t)) CallI<void>(Graphic_SetAllDirty, t);
+        for (void* im : uiImageComps)
+            if (im && IsAlivePinned(im)) CallI<void>(Graphic_SetAllDirty, im);
+    }
+    uiDirtyLayout = true;
+    uiDirtyText = true;
+    uiNextColorRefresh = 0.f;
+    SyncUiCanvasCamera();
+    if (Canvas_ForceUpdateCanvases.valid()) CallS<void>(Canvas_ForceUpdateCanvases);
+    Log("ui self-heal (%s): texts=%zu images=%zu font=%p canvas=%p cam=%p",
+        reason ? reason : "?", uiTextComps.size(), uiImageComps.size(), uiFont, uiCanvas, cam);
 }
 
 void Menu::RefreshLayout() {
@@ -1457,7 +1523,7 @@ void Menu::RefreshTexts() {
                            (isKord ? "Kord" : "Universal")))));
     std::string sub = gameName + "  |  " + std::to_string(totalMods) + " mods  |  ";
     if (showFps) sub += std::to_string(fpsValue) + " FPS  |  ";
-    sub += "v5.1.1";
+    sub += "v5.1.2";
     SetUiTextString(headerSubT, sub);
     SetUiTextString(headerT, "ME UNIVERSAL");
     SetUiTextString(handheldT, uiAnchorMode >= 3 ? "HANDHELD ON" : "HANDHELD OFF");
@@ -1562,7 +1628,7 @@ void Menu::RefreshTexts() {
         dbody = (handOn
                     ? "Handheld touch mode is ON: the panel follows your " + holder +
                       " hand and your " + presser +
-                      " gorilla index fingertip presses buttons directly (a small ball marks the exact click point). "
+                      " hand presses buttons directly (a small ball marks the exact click point). "
                     : std::string("Handheld touch mode is OFF: the panel is world-locked and the right-hand pointer selects items. "))
                 + "Click to switch. In handheld mode, touch a row and hold to drag sliders; move your hand away to release.";
     } else if (hoverSlot == 206) {
@@ -1598,7 +1664,7 @@ void Menu::RefreshTexts() {
     } else {
         dtitle = "ME UNIVERSAL  /  " + (cats.empty() ? std::string("MENU") : cats[catIndex].name);
         dbody = (uiAnchorMode >= 3
-                    ? "Touch a category, mod or button with your free-hand gorilla fingertip to select it; the ball marks the click point. Hold on a slider and move your hand to drag. "
+                    ? "Touch a category, mod or button with your free hand (the ball marks the click point) to select it. Hold on a slider and move your hand to drag. "
                     : "Point at a category, mod or button to see what it does. Trigger selects and drags sliders. ")
                 + std::string("R-Stick scrolls pages, L-Stick switches tabs, Y on the left controller opens / closes.");
     }
@@ -1615,7 +1681,7 @@ void Menu::RefreshTexts() {
         SetUiTextString(sideInfoT,
                         uiAnchorMode >= 3
                         ? "CONTROLS\n"
-                          "Fingertip Select / drag\n"
+                          "Hand Select / drag\n"
                           "R-Stick   Page up / down\n"
                           "L-Stick   Previous / next tab\n"
                           "Y (left)  Open / close menu"
@@ -2672,14 +2738,14 @@ bool Menu::MenuPointerLocal(Vector3& outPx, bool& inside) {
 void Menu::ResetHandTouch() {
     uiTouchHand = nullptr;
     uiTouchNextScan = 0.f;
-    // Brief grace window after a reset/open so a fingertip already hovering over
+    // Brief grace window after a reset/open so a hand already hovering over
     // where the panel appears cannot fire an accidental click on the first frame.
     uiTouchNextAt = realNow + 0.15f;
     uiTouchDown = false;
     uiTouchEdge = false;
     uiTouchPressFired = false;
     uiTouchBlocked = false;
-    uiTouchFingerT = nullptr;
+    uiTouchRigHand = nullptr;
     uiTouchPointValid = false;
     // v4.9.3: drop the handheld pose lock / follow filter so a fresh open re-anchors.
     hhLocked = false;
@@ -2689,7 +2755,7 @@ void Menu::ResetHandTouch() {
 
 // The handheld panel follows one hand; the other hand presses its front face.
 // Local panel coordinates use the same pixel space as the UGUI elements, so the
-// free hand's live fingertip position can drive HitTestUI directly without a ray.
+// free hand's tracked transform position drives HitTestUI directly without a ray.
 bool Menu::HandTouchLocal(Vector3& outPx, bool& inside) {
     inside = false;
     uiTouchEdge = false;
@@ -2699,35 +2765,40 @@ bool Menu::HandTouchLocal(Vector3& outPx, bool& inside) {
     bool rightFree = uiAnchorMode != 4;
     if (!uiTouchHand || !IsAlive(uiTouchHand) || realNow >= uiTouchNextScan) {
         uiTouchNextScan = realNow + 0.4f;
-        void* prevFinger = uiTouchFingerT;
+        void* prevPoint = uiTouchRigHand;
         uiTouchHand = FindHandTransform(rightFree);
-        uiTouchFingerT = nullptr;
-        if (isGt) {
+        uiTouchRigHand = nullptr;
+        // v5.1.2: use the visible gorilla hand transform from the local rig when available.
+        // The index fingertip bone could jump/jitter while grabbing or animating; the hand
+        // transform gives a stable click point and keeps the ball on the hand.
+        if (isGt && gtRigCls) {
             void* rig = GtLocalRig();
-            if (rig && IsAlive(rig)) uiTouchFingerT = ResolveGtFingertip(rightFree, rig);
+            if (rig && IsAlive(rig)) {
+                void* rh = GetInstObject(rig, gtRigCls, rightFree ? "rightHandTransform" : "leftHandTransform");
+                if (rh && IsAlive(rh)) uiTouchRigHand = rh;
+            }
         }
-        if (uiTouchFingerT != prevFinger) {
-            if (uiTouchFingerT)
-                Log("handheld fingertip: %s (%p) for %s free hand",
-                    NameOf(CompGameObject(uiTouchFingerT)).c_str(), uiTouchFingerT,
-                    rightFree ? "right" : "left");
-            else if (isGt)
-                Log("handheld fingertip unavailable, using %s hand transform", rightFree ? "right" : "left");
+        if (uiTouchRigHand != prevPoint) {
+            if (uiTouchRigHand)
+                Log("handheld click point: rig %s hand %s (%p)", rightFree ? "right" : "left",
+                    NameOf(CompGameObject(uiTouchRigHand)).c_str(), uiTouchRigHand);
+            else
+                Log("handheld click point: using tracked %s hand transform (%p)", rightFree ? "right" : "left", uiTouchHand);
         }
     }
-    if (uiTouchFingerT && (!IsPlausibleObject(uiTouchFingerT) || !IsAlive(uiTouchFingerT))) {
-        uiTouchFingerT = nullptr;
-        uiTouchNextScan = 0.f; // re Resolve the live rig fingertip immediately
+    if (uiTouchRigHand && (!IsPlausibleObject(uiTouchRigHand) || !IsAlive(uiTouchRigHand))) {
+        uiTouchRigHand = nullptr;
+        uiTouchNextScan = 0.f; // re-resolve the hand transform immediately
     }
     if (uiTouchHand && !IsAlive(uiTouchHand)) {
         uiTouchHand = nullptr;
         uiTouchNextScan = 0.f;
     }
-    if (!uiTouchFingerT && !uiTouchHand) return false;
+    if (!uiTouchRigHand && !uiTouchHand) return false;
 
-    // Gorilla Tag: click point = exact gorilla index fingertip. Other games / missing rig:
-    // fall back to the tracked hand transform.
-    void* pointTr = uiTouchFingerT ? uiTouchFingerT : uiTouchHand;
+    // Gorilla Tag: click point = visible gorilla hand transform (rig hand when resolved).
+    // Other games / missing rig: fall back to the tracked hand transform.
+    void* pointTr = uiTouchRigHand ? uiTouchRigHand : uiTouchHand;
     Vector3 pointWorld = GetPosition(pointTr);
     uiTouchPoint = pointWorld;
     uiTouchPointValid = true;
@@ -3091,59 +3162,64 @@ void Menu::InitUiSounds() {
     // stale managed pointers in uiSfxGo/uiSfxSource; IsAlive() on that reused GC memory could
     // report true and then SetPitch/PlayOneShot crashed inside libunity (Kord). Keep the wrappers
     // GC-rooted, persist the object with DontDestroyOnLoad, and rebuild cleanly if it ever dies.
+    //
+    // v5.1.2: use a plain empty GameObject + AddComponent(AudioSource) (no CreatePrimitive or
+    // Destroy calls, which could silently fail during early boot and leak a broken object),
+    // and replace the permanent init latch with a throttled retry that keeps already-built
+    // clips. Missing text/sound on first boot now self-recovers without reloadui.
     if (uiSfxGo && !IsAlive(uiSfxGo)) {
-        if (UR::api.gchandle_free) {
-            if (uiSfxSourceHandle) UR::api.gchandle_free(uiSfxSourceHandle);
-            if (uiSfxGoHandle) UR::api.gchandle_free(uiSfxGoHandle);
-        }
+        if (uiSfxSourceHandle) SafeGcHandleFree(uiSfxSourceHandle);
+        if (uiSfxGoHandle) SafeGcHandleFree(uiSfxGoHandle);
         uiSfxSourceHandle = 0;
         uiSfxGoHandle = 0;
         uiSfxSource = nullptr;
         uiSfxGo = nullptr;
         uiSoundOk = false;
-        uiSoundInitTried = false;
     } else if (uiSfxSource && !IsAlive(uiSfxSource)) {
         if (uiSfxGo && IsAlive(uiSfxGo)) Destroy(uiSfxGo);
-        if (UR::api.gchandle_free) {
-            if (uiSfxSourceHandle) UR::api.gchandle_free(uiSfxSourceHandle);
-            if (uiSfxGoHandle) UR::api.gchandle_free(uiSfxGoHandle);
-        }
+        if (uiSfxSourceHandle) SafeGcHandleFree(uiSfxSourceHandle);
+        if (uiSfxGoHandle) SafeGcHandleFree(uiSfxGoHandle);
         uiSfxSourceHandle = 0;
         uiSfxGoHandle = 0;
         uiSfxSource = nullptr;
         uiSfxGo = nullptr;
         uiSoundOk = false;
-        uiSoundInitTried = false;
     }
-    if (uiSoundOk && uiSfxSource && IsAlive(uiSfxSource)) return;
-    if (uiSoundInitTried) return;
-    uiSoundInitTried = true;
+    if (uiSoundOk && uiSfxSource && (uiSfxSourceHandle ? IsAlivePinned(uiSfxSource) : IsAlive(uiSfxSource))) return;
+    if (realNow < uiSoundNextTry) return;
+    uiSoundNextTry = realNow + 1.0f;
     if (!cAudioSource || !cAudioClip || !AC_Create.valid() || !AC_SetData.valid() || !AS_PlayOneShot.valid()) {
         Log("ui sfx unavailable (srcCls=%p clipCls=%p create=%d setData=%d oneShot=%d)",
             cAudioSource, cAudioClip, AC_Create.valid() ? 1 : 0, AC_SetData.valid() ? 1 : 0,
             AS_PlayOneShot.valid() ? 1 : 0);
         return;
     }
-    void* go = CreatePrimitive(3);
-    if (!go) { Log("ui sfx: CreatePrimitive failed"); return; }
-    if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_Sfx"));
-    void* col = GOGetComponent(go, cCollider);
-    if (col) Destroy(col);
-    void* rend = GOGetComponent(go, cRenderer);
-    if (rend) Destroy(rend);
-    void* src = AddComponent(go, cAudioSource);
-    if (!src) { Destroy(go); Log("ui sfx: AddComponent(AudioSource) failed"); return; }
-    if (Obj_DontDestroyOnLoad.valid()) CallS<void>(Obj_DontDestroyOnLoad, go);
-    if (AS_set_playOnAwake.valid()) CallI<void>(AS_set_playOnAwake, src, false);
-    if (AS_set_spatialBlend.valid()) CallI<void>(AS_set_spatialBlend, src, 0.f);
-    if (AS_set_loop.valid()) CallI<void>(AS_set_loop, src, false);
-    if (AS_set_volume.valid()) CallI<void>(AS_set_volume, src, 1.f);
-    if (AS_set_priority.valid()) CallI<void>(AS_set_priority, src, 0);
-    uiSfxGo = go;
-    uiSfxSource = src;
-    if (UR::api.gchandle_new) {
-        uiSfxGoHandle = UR::api.gchandle_new(go, true);
-        uiSfxSourceHandle = UR::api.gchandle_new(src, true);
+    void* go = uiSfxGo;
+    void* src = uiSfxSource;
+    if (!go || !src || !(uiSfxSourceHandle ? IsAlivePinned(src) : IsAlive(src))) {
+        if (go && IsAlive(go)) Destroy(go);
+        if (uiSfxSourceHandle) SafeGcHandleFree(uiSfxSourceHandle);
+        if (uiSfxGoHandle) SafeGcHandleFree(uiSfxGoHandle);
+        uiSfxSourceHandle = 0;
+        uiSfxGoHandle = 0;
+        uiSfxGo = nullptr;
+        uiSfxSource = nullptr;
+        go = CreateEmptyGameObject("IIUni_Sfx");
+        if (!go) { Log("ui sfx: CreateEmptyGameObject failed"); return; }
+        src = AddComponent(go, cAudioSource);
+        if (!src) { Destroy(go); Log("ui sfx: AddComponent(AudioSource) failed"); return; }
+        if (Obj_DontDestroyOnLoad.valid()) CallS<void>(Obj_DontDestroyOnLoad, go);
+        if (AS_set_playOnAwake.valid()) CallI<void>(AS_set_playOnAwake, src, false);
+        if (AS_set_spatialBlend.valid()) CallI<void>(AS_set_spatialBlend, src, 0.f);
+        if (AS_set_loop.valid()) CallI<void>(AS_set_loop, src, false);
+        if (AS_set_volume.valid()) CallI<void>(AS_set_volume, src, 1.f);
+        if (AS_set_priority.valid()) CallI<void>(AS_set_priority, src, 0);
+        uiSfxGo = go;
+        uiSfxSource = src;
+        if (UR::api.gchandle_new) {
+            uiSfxGoHandle = UR::api.gchandle_new(go, true);
+            uiSfxSourceHandle = UR::api.gchandle_new(src, true);
+        }
     }
 
     const int sr = 44100;
@@ -3153,6 +3229,15 @@ void Menu::InitUiSounds() {
     };
     int made = 0;
     for (int c = 0; c < SFX_COUNT; c++) {
+        if (uiSfxClips[c] && (uiSfxClipHandles[c] ? IsAlivePinned(uiSfxClips[c]) : IsAlive(uiSfxClips[c]))) {
+            made++;
+            continue;
+        }
+        if (uiSfxClips[c] || uiSfxClipHandles[c]) {
+            if (uiSfxClipHandles[c]) SafeGcHandleFree(uiSfxClipHandles[c]);
+            uiSfxClipHandles[c] = 0;
+            uiSfxClips[c] = nullptr;
+        }
         int n = (int) (kDur[c] * (float) sr);
         std::vector<float> buf((size_t) n, 0.f);
         switch (c) {
@@ -3236,22 +3321,32 @@ void Menu::InitUiSounds() {
         if (!clip) continue;
         bool ok = CallI<bool>(AC_SetData, clip, arr, 0);
         if (!ok) { Log("ui sfx: SetData failed clip=%d", c); continue; }
-        if (api.gchandle_new) api.gchandle_new(clip, true);
+        if (api.gchandle_new) uiSfxClipHandles[c] = api.gchandle_new(clip, true);
         uiSfxClips[c] = clip;
         made++;
     }
     uiSoundOk = (made == SFX_COUNT);
-    Log("ui sfx init: clips=%d/%d src=%p go=%p ddol=%d rooted=%d/%u,%u", made, SFX_COUNT, src, go,
-        Obj_DontDestroyOnLoad.valid() ? 1 : 0, (uiSfxGoHandle && uiSfxSourceHandle) ? 1 : 0,
-        uiSfxGoHandle, uiSfxSourceHandle);
+    static int uiSfxFailLogs = 0;
+    if (uiSoundOk) {
+        uiSfxFailLogs = 0;
+        Log("ui sfx init: clips=%d/%d src=%p go=%p ddol=%d rooted=%d/%llu,%llu", made, SFX_COUNT, src, go,
+            Obj_DontDestroyOnLoad.valid() ? 1 : 0, (uiSfxGoHandle && uiSfxSourceHandle) ? 1 : 0,
+            (unsigned long long) uiSfxGoHandle, (unsigned long long) uiSfxSourceHandle);
+    } else {
+        uiSoundNextTry = realNow + 1.0f;
+        if (uiSfxFailLogs++ < 3)
+            Log("ui sfx init incomplete: clips=%d/%d src=%p go=%p (will retry)", made, SFX_COUNT, src, go);
+    }
 }
 
 void Menu::PlayUiSound(int id, float vol) {
     if (!uiSoundOn) return;
     if (id < 0 || id >= SFX_COUNT) return;
-    if (!uiSoundOk || !uiSfxSource || !IsAlive(uiSfxSource)) {
+    bool sourceOk = uiSfxSource && (uiSfxSourceHandle ? IsAlivePinned(uiSfxSource) : IsAlive(uiSfxSource));
+    if (!uiSoundOk || !sourceOk) {
         InitUiSounds();
-        if (!uiSoundOk || !uiSfxSource || !IsAlive(uiSfxSource)) return;
+        sourceOk = uiSfxSource && (uiSfxSourceHandle ? IsAlivePinned(uiSfxSource) : IsAlive(uiSfxSource));
+        if (!uiSoundOk || !sourceOk) return;
     }
     void* clip = uiSfxClips[id];
     if (!clip || !AS_PlayOneShot.valid()) return;
@@ -3271,58 +3366,57 @@ void Menu::PlayUiSound(int id, float vol) {
 // ---------------------------------------------------------------------------
 void Menu::InitSoundboard() {
     if (sbGo && !IsAlive(sbGo)) {
-        if (api.gchandle_free) {
-            if (sbSourceHandle) SafeGcHandleFree(sbSourceHandle);
-            if (sbGoHandle) SafeGcHandleFree(sbGoHandle);
-        }
+        if (sbSourceHandle) SafeGcHandleFree(sbSourceHandle);
+        if (sbGoHandle) SafeGcHandleFree(sbGoHandle);
         sbSourceHandle = sbGoHandle = 0;
         sbSource = nullptr;
         sbGo = nullptr;
         sbOk = false;
-        sbInitTried = false;
         sbLoopOn = false;
     } else if (sbSource && !IsAlive(sbSource)) {
         if (sbGo && IsAlive(sbGo)) Destroy(sbGo);
-        if (api.gchandle_free) {
-            if (sbSourceHandle) SafeGcHandleFree(sbSourceHandle);
-            if (sbGoHandle) SafeGcHandleFree(sbGoHandle);
-        }
+        if (sbSourceHandle) SafeGcHandleFree(sbSourceHandle);
+        if (sbGoHandle) SafeGcHandleFree(sbGoHandle);
         sbSourceHandle = sbGoHandle = 0;
         sbSource = nullptr;
         sbGo = nullptr;
         sbOk = false;
-        sbInitTried = false;
         sbLoopOn = false;
     }
-    if (sbOk && sbSource && IsAlive(sbSource)) return;
-    if (sbInitTried) return;
-    sbInitTried = true;
+    if (sbOk && sbSource && (sbSourceHandle ? IsAlivePinned(sbSource) : IsAlive(sbSource))) return;
+    if (realNow < sbNextTry) return;
+    sbNextTry = realNow + 1.0f;
     if (!cAudioSource || !cAudioClip || !AC_Create.valid() || !AC_SetData.valid() || !AS_PlayOneShot.valid()) {
         Log("soundboard unavailable (srcCls=%p clipCls=%p create=%d setData=%d oneShot=%d)",
             cAudioSource, cAudioClip, AC_Create.valid() ? 1 : 0, AC_SetData.valid() ? 1 : 0,
             AS_PlayOneShot.valid() ? 1 : 0);
         return;
     }
-    void* go = CreatePrimitive(3);
-    if (!go) { Log("soundboard: CreatePrimitive failed"); return; }
-    if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_SfxBoard"));
-    void* col = GOGetComponent(go, cCollider);
-    if (col) Destroy(col);
-    void* rend = GOGetComponent(go, cRenderer);
-    if (rend) Destroy(rend);
-    void* src = AddComponent(go, cAudioSource);
-    if (!src) { Destroy(go); Log("soundboard: AddComponent(AudioSource) failed"); return; }
-    if (Obj_DontDestroyOnLoad.valid()) CallS<void>(Obj_DontDestroyOnLoad, go);
-    if (AS_set_playOnAwake.valid()) CallI<void>(AS_set_playOnAwake, src, false);
-    if (AS_set_spatialBlend.valid()) CallI<void>(AS_set_spatialBlend, src, 0.f);
-    if (AS_set_loop.valid()) CallI<void>(AS_set_loop, src, false);
-    if (AS_set_volume.valid()) CallI<void>(AS_set_volume, src, sbVolume < 0.f ? 0.f : (sbVolume > 1.f ? 1.f : sbVolume));
-    if (AS_set_priority.valid()) CallI<void>(AS_set_priority, src, 0);
-    sbGo = go;
-    sbSource = src;
-    if (api.gchandle_new) {
-        sbGoHandle = api.gchandle_new(go, true);
-        sbSourceHandle = api.gchandle_new(src, true);
+    void* go = sbGo;
+    void* src = sbSource;
+    if (!go || !src || !(sbSourceHandle ? IsAlivePinned(src) : IsAlive(src))) {
+        if (go && IsAlive(go)) Destroy(go);
+        if (sbSourceHandle) SafeGcHandleFree(sbSourceHandle);
+        if (sbGoHandle) SafeGcHandleFree(sbGoHandle);
+        sbSourceHandle = sbGoHandle = 0;
+        sbGo = nullptr;
+        sbSource = nullptr;
+        go = CreateEmptyGameObject("IIUni_SfxBoard");
+        if (!go) { Log("soundboard: CreateEmptyGameObject failed"); return; }
+        src = AddComponent(go, cAudioSource);
+        if (!src) { Destroy(go); Log("soundboard: AddComponent(AudioSource) failed"); return; }
+        if (Obj_DontDestroyOnLoad.valid()) CallS<void>(Obj_DontDestroyOnLoad, go);
+        if (AS_set_playOnAwake.valid()) CallI<void>(AS_set_playOnAwake, src, false);
+        if (AS_set_spatialBlend.valid()) CallI<void>(AS_set_spatialBlend, src, 0.f);
+        if (AS_set_loop.valid()) CallI<void>(AS_set_loop, src, false);
+        if (AS_set_volume.valid()) CallI<void>(AS_set_volume, src, sbVolume < 0.f ? 0.f : (sbVolume > 1.f ? 1.f : sbVolume));
+        if (AS_set_priority.valid()) CallI<void>(AS_set_priority, src, 0);
+        sbGo = go;
+        sbSource = src;
+        if (api.gchandle_new) {
+            sbGoHandle = api.gchandle_new(go, true);
+            sbSourceHandle = api.gchandle_new(src, true);
+        }
     }
 
     const int sr = 44100;
@@ -3335,8 +3429,8 @@ void Menu::InitSoundboard() {
     };
     int made = 0;
     for (int c = 0; c < SB_COUNT; c++) {
-        if (sbClips[c] && IsAlive(sbClips[c])) { made++; continue; }
-        if (sbClips[c] && !IsAlive(sbClips[c])) {
+        if (sbClips[c] && (sbClipHandles[c] ? IsAlivePinned(sbClips[c]) : IsAlive(sbClips[c]))) { made++; continue; }
+        if (sbClips[c] || sbClipHandles[c]) {
             if (sbClipHandles[c]) SafeGcHandleFree(sbClipHandles[c]);
             sbClipHandles[c] = 0;
             sbClips[c] = nullptr;
@@ -3429,9 +3523,18 @@ void Menu::InitSoundboard() {
         made++;
     }
     sbOk = (made == SB_COUNT);
-    Log("soundboard init: clips=%d/%d src=%p go=%p ddol=%d rooted=%d/%u,%u",
-        made, SB_COUNT, src, go, Obj_DontDestroyOnLoad.valid() ? 1 : 0,
-        (sbGoHandle && sbSourceHandle) ? 1 : 0, sbGoHandle, sbSourceHandle);
+    static int sbFailLogs = 0;
+    if (sbOk) {
+        sbFailLogs = 0;
+        Log("soundboard init: clips=%d/%d src=%p go=%p ddol=%d rooted=%d/%llu,%llu",
+            made, SB_COUNT, src, go, Obj_DontDestroyOnLoad.valid() ? 1 : 0,
+            (sbGoHandle && sbSourceHandle) ? 1 : 0,
+            (unsigned long long) sbGoHandle, (unsigned long long) sbSourceHandle);
+    } else {
+        sbNextTry = realNow + 1.0f;
+        if (sbFailLogs++ < 3)
+            Log("soundboard init incomplete: clips=%d/%d src=%p go=%p (will retry)", made, SB_COUNT, src, go);
+    }
 }
 
 void Menu::StopSoundboardLoop() {
@@ -3444,9 +3547,11 @@ void Menu::StopSoundboardLoop() {
 
 void Menu::PlaySoundboard(int idx, float vol) {
     if (idx < 0 || idx >= SB_COUNT) return;
-    if (!sbOk || !sbSource || !IsAlive(sbSource)) {
+    bool sourceOk = sbSource && (sbSourceHandle ? IsAlivePinned(sbSource) : IsAlive(sbSource));
+    if (!sbOk || !sourceOk) {
         InitSoundboard();
-        if (!sbOk || !sbSource || !IsAlive(sbSource)) { Notify("Soundboard unavailable", 1.8f); return; }
+        sourceOk = sbSource && (sbSourceHandle ? IsAlivePinned(sbSource) : IsAlive(sbSource));
+        if (!sbOk || !sourceOk) { Notify("Soundboard unavailable", 1.8f); return; }
     }
     void* clip = sbClips[idx];
     if (!clip || !AS_PlayOneShot.valid()) return;
@@ -4211,7 +4316,7 @@ void Menu::HandleKeyboardPointer() {
         if (inside) dotCol = kbHover >= 0 ? Accent(1.f) : Color(0.72f, 0.80f, 0.96f, 1.f);
     }
     if (touchValid) {
-        // Handheld: keep the visible ball pinned to the gorilla fingertip (never hidden)
+        // Handheld: keep the visible ball pinned to the free hand (never hidden)
         // and tint it green on press / accent on key hover.
         Color tc = Color(1.f, 0.72f, 0.36f, 1.f);
         if (uiTouchDown) tc = Color(0.30f, 1.f, 0.56f, 1.f);
@@ -4439,7 +4544,7 @@ void Menu::HandleMenuPointer() {
         if (inside) dotCol = Accent(1.f);
     }
     if (touchValid) {
-        // Handheld: keep the visible ball pinned to the gorilla fingertip (never hidden)
+        // Handheld: keep the visible ball pinned to the free hand (never hidden)
         // and tint it green on press / accent on control hover.
         Color tc = Color(1.f, 0.72f, 0.36f, 1.f);
         if (uiTouchDown) tc = Color(0.30f, 1.f, 0.56f, 1.f);

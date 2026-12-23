@@ -1,4 +1,4 @@
-ME Universal Menu v5.1.1 - on-device arm64 injector (rooted Quest / Android)
+ME Universal Menu v5.1.2 - on-device arm64 injector (rooted Quest / Android)
 ==============================================================================
 
 This is an on-device alternative to the desktop injector.  The desktop
@@ -12,9 +12,9 @@ Bundle files (usually installed under /data/local/tmp/me):
                          generic thread names, media.codec helper alias
                          (md5 1fac4a9ba8a53a4e3b99a9e867495366,
                          85804960 bytes)
-  libIIUniversalMenu.so  ME Universal Menu v5.1.1
-                         (md5 deae388630bde9ee660a0d8255d6ecf3,
-                         14911952 bytes; 16 KB segment-aligned)
+  libIIUniversalMenu.so  ME Universal Menu v5.1.2
+                         (md5 1ec6a11a7c016929e3b38d9f3f393ac3,
+                         14947720 bytes; 16 KB segment-aligned)
   me_dlopen.js.in        Stage 1 loader: dlopen with dlerror diagnostics,
                          lazy-binding and android_dlopen_ext(fd) fallback
   me_onload.js.in        Stage 2 loader: fresh attach calls JNI_OnLoad
@@ -61,7 +61,7 @@ Updating the payload:
   - `sh me.sh status` shows the active menu version.
   - Injector branding (v4.9.4+): ME-Injector.apk uses the galaxy "ME"
     logo for its launcher icon and in the app header.
-  - Server-synced cosmetics + try-on rooms (v5.0.0 / v5.1.0 / v5.1.1):
+  - Server-synced cosmetics + try-on rooms (v5.0.0 / v5.1.0 / v5.1.1 / v5.1.2):
       * Cosmetics tab -> Online Sync: the menu adds equipped items to the
         local allow-list and calls CosmeticsController.UpdateWornCosmetics(true)
         so the packed cosmetic set is sent to the private lobby with
@@ -85,6 +85,45 @@ Updating the payload:
         the zone clears it as usual.  Try-On Status reports zone state.  The
         vector is confirmed from the GT 1.1.155 libil2cpp disassembly; live GT
         try-on verification is still pending (see root README.txt).
+      * v5.1.2 UI/sound, hand-click, ESP and noclip rebuild:
+          - Fresh-start UI: EnsureUI waits for a short warmup and available
+            player/camera, Canvas.worldCamera rebinds to the live main camera, the
+            UI font is pinned, and first-open/delayed self-heal passes rebuild
+            text/image lists, material state and CanvasRenderer state.  UI sound
+            init now retries with a plain empty GameObject +
+            AddComponent(AudioSource), pins its GameObject/AudioSource/clips with
+            GC handles and DontDestroyOnLoad, and rebuilds all 16/16 clips cleanly
+            after scene transitions.
+          - Handheld touch click point now follows the free gorilla hand transform
+            from the local rig (VRRig.rightHandTransform / leftHandTransform, for
+            example CenterHand) instead of the index fingertip.  The visible ball
+            and hit testing both use that hand point; the tracked hand transform
+            and ray pointer remain fallbacks.
+          - ESP rebuilt for stability and performance: raw material builders with
+            one owned GC pin per bucket material, pinned target/renderer/array
+            handles checked with IsAlivePinned, unchecked transform/material writes
+            on pinned pools, cached tag labels, 30 Hz overlay writes, lighter
+            hierarchy walks (360 transforms / 48 renderers) and full cleanup of
+            pools, materials, arrays and pins.
+          - Noclip rebuilt: bounded local-hierarchy BFS over active transforms only
+            (no FindObjectsOfType, no per-component parent walks), collects every
+            Collider on each transform via GetComponents<Collider> (covers
+            multi-collider hand controllers), pins each collected collider /
+            CharacterController / Rigidbody with a GC handle while engaged,
+            re-applies at 10 Hz, rescans at 0.5 s, and restores all prior
+            enabled / detectCollisions / overlapRecovery states and frees every pin
+            on release or disable.  Caps 1500 transforms total / 1200 per root cover
+            the full active Gorilla Tag local player + VRRig subtrees.
+          - Live verification (Quest 3S, Gorilla Tag 1.1.155, private/offline,
+            fresh process pid 25587): payload loaded via me.sh with version=50102
+            and all stale lib copies swept; 61 active IIUni menu Text components
+            (60 with generated vertices, 2752 vertices); UI sfx 16/16 clips and
+            open/close PlayOneShot ii_sfx_1 / ii_sfx_0; pointer-to-CenterHand
+            distance 0.00004 m; ESP tag/tracer/marker ON/OFF clean (solo FPS
+            73-77 on / 78-82 off); noclip scan roots=3 visited=729 cols=27 cc=0
+            rbs=5 disabled all 19 enabled active colliders (8 already disabled,
+            including both colliders on each multi-collider hand controller) and
+            restored 27/27 with 0 mismatches; FPS 80-84; no crash.
       * v5.1.1 ESP / performance / crash-hardening rework:
           - ESP target scan: known games walk each rig hierarchy once (bounded)
             and keep targets/GC pins between scans (0.6 s cadence, staggered 6 s
@@ -127,7 +166,7 @@ Updating the payload:
         (/data/user/*/*/files, cache/bundled-payload, code_cache, no_backup),
         /data/data, /data/local/tmp and /data/media through init's mount
         namespace (/proc/1/root), and atomically replaces every stale
-        libIIUniversalMenu*.so with the verified v5.1.1 library.  Owner,
+        libIIUniversalMenu*.so with the verified v5.1.2 library.  Owner,
         group, mode and the directory's SELinux label are preserved, the
         replacement is MD5-verified, and TDiB
         (com.jittles.thedayitbegan, and *tdib* backups) is always skipped.
@@ -141,16 +180,16 @@ Updating the payload:
         deployed MD5 is re-verified and the mapped inode(s) in
         /proc/<pid>/maps must equal the deployed inode after dlopen and
         after the stability wait.
-      * The library exports IIUniversalMenuVersion() returning 50101.
+      * The library exports IIUniversalMenuVersion() returning 50102.
         Stage 1 checks it after dlopen (and rejects an already-mapped older
-        library) and logs `ME_DLOPEN_OK ... version=50101`.  Stage 2 checks it
-        before JNI_OnLoad and logs `ME_LIB_VERSION 50101`; stale libraries
+        library) and logs `ME_DLOPEN_OK ... version=50102`.  Stage 2 checks it
+        before JNI_OnLoad and logs `ME_LIB_VERSION 50102`; stale libraries
         log `ME_ONLOAD_ERR stale libIIUniversalMenu.so ...` and are not
         loaded.  me.sh requires the version marker plus `ME_INIT 1` and
         writes a per-process `.loaded.<pid>` marker
         (version:md5:inode:starttime), so status no longer depends on logcat
-        rotation.  Status/menus show `MENU LOADED v5.1.1`,
-        `MAPPED v5.1.1 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
+        rotation.  Status/menus show `MENU LOADED v5.1.2`,
+        `MAPPED v5.1.2 (not verified)` or `STALE OLD LIB MAPPED - restart game`.
   - Fast startup fix (v4.9.6): stale-session cleanup now runs a single
     `ps -A -o PID,ARGS | awk` pass instead of looping /proc/[0-9]* with
     tr/sed per process (which forked thousands of processes, adding tens of
@@ -179,34 +218,36 @@ Handheld menu toggle (injector + in-game):
     mode (mode 3) and world lock (mode 0) live. Main > "Handheld Menu
     (Left Hand)" and Settings > "Menu Position" expose the same setting
     plus Handheld (Right Hand), On Left/Right Hand and World Lock.
-  - Handheld touch (v4.9.3 click stabilisation, on top of the v4.9.2 anchor
-    fix): the panel floats screen-parallel in front of your face at a
-    comfortable reachable distance, follows the holding hand inside a clamped
-    view box so it never ends up as an edge-on tray under the chin when the
-    holding hand is low, and is pressed directly with the free hand's gorilla
-    index fingertip (the live visual fingertip end bone). A small visible
-    ball marks the exact click point and tints on hover/press.
-      * While the free fingertip is near or pressing the panel its world pose
-        is frozen, so holding-hand tremble cannot slide controls out from
-        under your finger mid-tap. Otherwise the follow motion is low-pass
-        filtered in camera-local space (head turns still track instantly).
-        Moving the holding hand by more than 14 cm repositions the panel.
-      * Hit testing uses the eye ray through the fingertip, so the hover
+  - Handheld touch (v5.1.2 hand-point revision of the v4.9.3 click
+    stabilisation): the panel floats screen-parallel in front of your face at
+    a comfortable reachable distance, follows the holding hand inside a
+    clamped view box so it never ends up as an edge-on tray under the chin
+    when the holding hand is low, and is pressed directly with the free
+    hand's visible gorilla hand transform from the local rig
+    (VRRig.rightHandTransform / VRRig.leftHandTransform, e.g. CenterHand)
+    instead of the index fingertip bone. The small visible ball marks the
+    hand click point and tints on hover/press.
+      * While the free hand is near or pressing the panel its world pose is
+        frozen, so holding-hand tremble cannot slide controls out from under
+        your hand mid-tap. Otherwise the follow motion is low-pass filtered
+        in camera-local space (head turns still track instantly). Moving the
+        holding hand by more than 14 cm repositions the panel.
+      * Hit testing uses the eye ray through the hand point, so the hover
         highlight stays under the visible ball exactly where it covers the
         panel; at contact the two coincide.
-      * A press latches and fires once on the control under the fingertip;
+      * A press latches and fires once on the control under the hand point;
         if the press starts in a gap or slightly off a control, sliding onto
         a control while still pressed activates it, and one press can never
         fire twice.
-      * Press on the front of the panel (~3 cm before the face); once down
-        it stays latched even if the finger pushes deep through the panel,
-        so pulling back out cannot double-click. Release needs pulling back
-        ~6 cm in front (hysteresis), and a fingertip behind the panel is
+      * Press on the front of the panel (~3 cm before the face); once down it
+        stays latched even if the hand pushes deep through the panel, so
+        pulling back out cannot double-click. Release needs pulling back
+        ~6 cm in front (hysteresis), and a hand point behind the panel is
         blocked from starting a press until pulled back out in front.
     Touch a row to select; hold and move along a slider to drag. The
-    in-panel keyboard accepts the same fingertip touch. If no fingertip
-    can be found, the tracked hand transform and then the ray pointer are
-    used as fallbacks.
+    in-panel keyboard accepts the same hand-point touch. If no rig hand
+    transform can be resolved, the tracked hand transform and then the ray
+    pointer are used as fallbacks.
   - Menu toggle: press Y on the LEFT controller to open/close (desktop:
     Y key, F1 or right mouse).
   - Search: tap SEARCH, type with the on-panel keyboard, press DONE; results

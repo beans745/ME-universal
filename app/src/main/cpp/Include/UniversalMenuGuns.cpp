@@ -874,20 +874,24 @@ void* Menu::EnsureMarker(int idx) {
     void* tr = GOTransform(go);
     void* rend = GOGetComponent(go, cRenderer);
     if (rend) {
-        void* mat = CreateChamMaterial();
+        // Raw factories: the pool entry owns exactly one GC pin (m.matHandle).
+        void* mat = CreateChamMaterialRaw();
+        if (!mat) mat = CreateLineMaterialRaw();
         if (mat) {
             SetMatColor(mat, Color(1, 1, 1, 1));
             if (Rend_set_sharedMaterial.valid()) CallI<void>(Rend_set_sharedMaterial, rend, mat);
             else SetRendererColor(rend, Color(1, 1, 1, 1));
             m.mat = mat;
+            m.matProp = PickColorProp(mat);
+            if (api.gchandle_new) m.matHandle = api.gchandle_new(mat, true);
         } else {
-            m.mat = AssignOverlayMaterial(rend, Color(1, 1, 1, 1));
+            SetRendererColor(rend, Color(1, 1, 1, 1));
         }
     }
     m.go = go;
     m.rend = rend;
     m.tr = tr;
-    m.matProp = m.mat ? PickColorProp(m.mat) : nullptr;
+    if (!m.mat) m.matProp = nullptr;
     SetActive(go, false);
     m.active = false;
     m.posValid = false;
@@ -895,7 +899,6 @@ void* Menu::EnsureMarker(int idx) {
     m.scale = -1.f;
     if (api.gchandle_new) {
         m.goHandle = api.gchandle_new(go, true);
-        if (m.mat) m.matHandle = api.gchandle_new(m.mat, true);
         if (tr) m.trHandle = api.gchandle_new(tr, true);
     }
     return go;
@@ -908,11 +911,11 @@ Menu::LineObj* Menu::EnsureLine(int idx) {
     if (e.go) return &e;
     // Use the through-wall cham shader when available so tracers stay visible
     // behind geometry; otherwise use the proven URP Unlit / overlay material.
-    void* mat = CreateTracerMaterial();
+    void* mat = CreateTracerMaterialRaw();
     bool tw = ChamMaterialThroughWall();
     if (!mat) return nullptr;
     void* go = CreatePrimitive(0);
-    if (!go) return nullptr;
+    if (!go) { Destroy(mat); return nullptr; }
     if (Obj_set_name.valid()) CallI<void>(Obj_set_name, go, NewStringRaw("IIUni_Tracer"));
     DontDestroyOnLoad(go);
     void* col = GOGetComponent(go, cCollider);
@@ -920,7 +923,7 @@ Menu::LineObj* Menu::EnsureLine(int idx) {
     void* rend = GOGetComponent(go, cRenderer);
     if (rend) Destroy(rend);
     void* lr = AddComponent(go, cLineRenderer);
-    if (!lr) { Destroy(go); return nullptr; }
+    if (!lr) { Destroy(go); Destroy(mat); return nullptr; }
     CallI<void>(LR_set_useWorldSpace, lr, true);
     CallI<void>(LR_set_positionCount, lr, 2);
     CallI<void>(LR_set_startWidth, lr, 0.02f);
@@ -950,25 +953,24 @@ void Menu::SetMarker(int idx, Vector3 pos, float scale, Color c) {
     if (!go || idx < 0 || idx >= (int) markerPool.size()) return;
     EspMarkerObj& m = markerPool[idx];
     if (!m.active) {
-        SetActive(go, true);
+        SetActiveUnchecked(go, true);
         m.active = true;
     }
     if (m.tr) {
         if (!m.posValid || std::fabs(m.pos.x - pos.x) > 1e-3f || std::fabs(m.pos.y - pos.y) > 1e-3f ||
             std::fabs(m.pos.z - pos.z) > 1e-3f) {
-            SetPosition(m.tr, pos);
+            SetPositionUnchecked(m.tr, pos);
             m.pos = pos;
             m.posValid = true;
         }
         if (m.scale < 0.f || std::fabs(m.scale - scale) > 1e-4f) {
-            SetLocalScale(m.tr, Vector3(scale, scale, scale));
+            SetLocalScaleUnchecked(m.tr, Vector3(scale, scale, scale));
             m.scale = scale;
         }
     }
     if (m.hasColor && !EspColorDiffers(m.color, c)) return;
     if (m.mat) {
-        if (m.matProp) SetMatColorProp(m.mat, m.matProp, c);
-        else SetMatColor(m.mat, c);
+        SetMatColorUnchecked(m.mat, m.matProp, c);
         m.color = c;
         m.hasColor = true;
     } else if (m.rend) {
@@ -982,7 +984,7 @@ void Menu::HideMarker(int idx) {
     if (idx < 0 || idx >= (int) markerPool.size()) return;
     EspMarkerObj& m = markerPool[idx];
     if (m.active) {
-        if (m.go) SetActive(m.go, false);
+        if (m.go) SetActiveUnchecked(m.go, false);
         m.active = false;
     }
 }
@@ -991,7 +993,7 @@ void Menu::SetLine(int idx, Vector3 a, Vector3 b, Color c) {
     LineObj* line = EnsureLine(idx);
     if (!line) return;
     if (!line->active) {
-        SetActive(line->go, true);
+        SetActiveUnchecked(line->go, true);
         line->active = true;
         line->posValid = false;
         line->hasColor = false;
@@ -1016,10 +1018,7 @@ void Menu::SetLine(int idx, Vector3 a, Vector3 b, Color c) {
             CallI<void>(LR_set_startColor, line->lr, c);
             CallI<void>(LR_set_endColor, line->lr, c);
         }
-        if (line->mat) {
-            if (line->matProp) SetMatColorProp(line->mat, line->matProp, c);
-            else SetMatColor(line->mat, c);
-        }
+        if (line->mat) SetMatColorUnchecked(line->mat, line->matProp, c);
         line->color = c;
         line->hasColor = true;
     }
@@ -1036,7 +1035,7 @@ void Menu::HideLine(int idx) {
     if (idx < 0 || idx >= (int) linePool.size()) return;
     LineObj& e = linePool[idx];
     if (e.active) {
-        if (e.go) SetActive(e.go, false);
+        if (e.go) SetActiveUnchecked(e.go, false);
         e.active = false;
     }
 }
@@ -1099,7 +1098,7 @@ void Menu::SetTag(int idx, Vector3 pos, const std::string& text, Color c) {
     EspTagObj& e = tagPool[idx];
     if (!e.go || !e.tm) return;
     if (!e.active) {
-        SetActive(e.go, true);
+        SetActiveUnchecked(e.go, true);
         e.active = true;
         e.posValid = false;
         e.rotValid = false;
@@ -1108,7 +1107,7 @@ void Menu::SetTag(int idx, Vector3 pos, const std::string& text, Color c) {
     if (e.tr) {
         if (!e.posValid || std::fabs(e.lastPos.x - pos.x) > 1e-3f || std::fabs(e.lastPos.y - pos.y) > 1e-3f ||
             std::fabs(e.lastPos.z - pos.z) > 1e-3f) {
-            SetPosition(e.tr, pos);
+            SetPositionUnchecked(e.tr, pos);
             e.lastPos = pos;
             e.posValid = true;
         }
@@ -1116,7 +1115,7 @@ void Menu::SetTag(int idx, Vector3 pos, const std::string& text, Color c) {
             const Quaternion& q = espCamRotNow;
             if (!e.rotValid || std::fabs(e.lastRot.x - q.x) > 1e-4f || std::fabs(e.lastRot.y - q.y) > 1e-4f ||
                 std::fabs(e.lastRot.z - q.z) > 1e-4f || std::fabs(e.lastRot.w - q.w) > 1e-4f) {
-                SetRotation(e.tr, q);
+                SetRotationUnchecked(e.tr, q);
                 e.lastRot = q;
                 e.rotValid = true;
             }
@@ -1125,7 +1124,7 @@ void Menu::SetTag(int idx, Vector3 pos, const std::string& text, Color c) {
         float k = std::max(0.5f, std::min(6.f, d * 0.045f));
         float sc = (espTagScale > 0.05f ? espTagScale : 1.f) * k;
         if (!e.scaleValid || std::fabs(e.lastScale - sc) > 1e-3f) {
-            SetLocalScale(e.tr, Vector3(sc, sc, sc));
+            SetLocalScaleUnchecked(e.tr, Vector3(sc, sc, sc));
             e.lastScale = sc;
             e.scaleValid = true;
         }
@@ -1145,7 +1144,7 @@ void Menu::HideTag(int idx) {
     if (idx < 0 || idx >= (int) tagPool.size()) return;
     EspTagObj& e = tagPool[idx];
     if (e.active) {
-        if (e.go) SetActive(e.go, false);
+        if (e.go) SetActiveUnchecked(e.go, false);
         e.active = false;
     }
 }
@@ -1203,12 +1202,13 @@ static std::string EspNameForRig(void* rig, void* go) {
     return g;
 }
 
+static void ClearEspChamArrayCache(std::unordered_map<long long, void*>& cache);
+
 void Menu::CleanupOverlayPools() {
-    for (int i = 0; i < (int) markerPool.size(); i++) HideMarker(i);
-    for (int i = 0; i < (int) linePool.size(); i++) HideLine(i);
-    for (int i = 0; i < (int) tagPool.size(); i++) HideTag(i);
-    RestoreEspChams();
+    // Restore all chammed renderer materials while the target/renderer wrappers are
+    // still pinned, then release every target/array handle.
     ClearEspTargets();
+    ClearEspChamArrayCache(espChamArrayCache);
     ClearNetPrefabs();
     gNetScanNext = 0.f;
     gNetLastViews = gNetLastMarked = -1;
@@ -1216,6 +1216,50 @@ void Menu::CleanupOverlayPools() {
     espScanAt = 0.f;
     espChamState = -1;
     espChamLastRemote = -1;
+    espChamShaderUsed = nullptr;
+    espChamDirty = true;
+    for (int i = 0; i < 8; i++) espBucketColValid[i] = false;
+
+    // v5.1.2: fully tear down pooled overlay objects + their owned materials and
+    // release the GC pins so repeated Clear Visuals / scene changes leave nothing stale.
+    for (auto& m : markerPool) {
+        if (m.go) SetActiveUnchecked(m.go, false);
+        if (m.go) Destroy(m.go);
+        if (m.mat) Destroy(m.mat);
+        if (m.goHandle) SafeGcHandleFree(m.goHandle);
+        if (m.matHandle) SafeGcHandleFree(m.matHandle);
+        if (m.trHandle) SafeGcHandleFree(m.trHandle);
+    }
+    markerPool.clear();
+    for (auto& e : linePool) {
+        if (e.go) SetActiveUnchecked(e.go, false);
+        if (e.go) Destroy(e.go);
+        if (e.mat) Destroy(e.mat);
+        if (e.goHandle) SafeGcHandleFree(e.goHandle);
+        if (e.lrHandle) SafeGcHandleFree(e.lrHandle);
+        if (e.matHandle) SafeGcHandleFree(e.matHandle);
+    }
+    linePool.clear();
+    for (auto& e : tagPool) {
+        if (e.go) SetActiveUnchecked(e.go, false);
+        if (e.go) Destroy(e.go);
+        if (e.goHandle) SafeGcHandleFree(e.goHandle);
+        if (e.tmHandle) SafeGcHandleFree(e.tmHandle);
+        if (e.trHandle) SafeGcHandleFree(e.trHandle);
+    }
+    tagPool.clear();
+    // Bucket cham materials are owned by the ESP manager: one pin per material.
+    for (size_t i = 0; i < espChamMats.size(); i++) {
+        if (espChamMats[i]) Destroy(espChamMats[i]);
+        if (i < espChamMatHandles.size() && espChamMatHandles[i]) SafeGcHandleFree(espChamMatHandles[i]);
+    }
+    espChamMats.clear();
+    espChamMatHandles.clear();
+    espChamColorProps.clear();
+    espChamsApplied = false;
+    espTargetsDirty = true;
+    espNextColorUpdate = 0.f;
+    espNextVisualUpdate = 0.f;
 }
 
 Color Menu::EspColorFor(int bucket, float dist, float alpha) {
@@ -1252,8 +1296,9 @@ static void RestoreTargetChams(Menu::EspPlayerTarget& t) {
         Menu::SavedRendMat& s = t.saved[i];
         void* rend = (i < t.rends.size()) ? t.rends[i] : s.rend;
         // origArr is a managed Material[] (not a UnityEngine.Object): never call IsAlive on it.
-        // The gchandle keeps it pinned until after the restore call.
-        if (rend && s.origArr && IsAlive(rend) && Rend_set_sharedMaterials.valid())
+        // The gchandle keeps it pinned until after the restore call. The renderer wrapper is
+        // pinned by t.rendHandles until after RestoreTargetChams returns.
+        if (rend && s.origArr && IsAlivePinned(rend) && Rend_set_sharedMaterials.valid())
             CallI<void>(Rend_set_sharedMaterials, rend, s.origArr);
         if (s.origHandle) SafeGcHandleFree(s.origHandle);
         if (s.rendHandle) SafeGcHandleFree(s.rendHandle);
@@ -1265,13 +1310,19 @@ static void RestoreTargetChams(Menu::EspPlayerTarget& t) {
 // v5.1.1: collect body renderers under a rig root by walking its Transform
 // hierarchy (bounded). In known games this replaces a scene-wide
 // FindObjectsOfType(Renderer) every 0.35s (thousands of renderers in big maps).
+// v5.1.2: direct il2cpp calls inside the hierarchy walk (the transforms come from
+// the live GameObject hierarchy, so no per-node /proc/self/maps validation) and
+// tighter node/renderer caps.
 static void CollectRigRendsByHierarchy(void* rootGo, std::vector<void*>& out) {
     out.clear();
-    if (!rootGo || !cRenderer) return;
-    const int kMaxTransforms = 640;
-    const int kMaxRends = 64;
+    if (!rootGo || !cRenderer || !Comp_GetComponent.valid() || !Tr_get_childCount.valid() || !Tr_GetChild.valid()) return;
+    const int kMaxTransforms = 360;
+    const int kMaxRends = 48;
+    if (!IsAlive(rootGo)) return;
     void* rootTr = GOTransform(rootGo);
     if (!rootTr) return;
+    void* rendererType = TypeObj(cRenderer);
+    if (!rendererType) return;
     std::vector<void*> stack;
     stack.reserve(64);
     stack.push_back(rootTr);
@@ -1281,36 +1332,49 @@ static void CollectRigRendsByHierarchy(void* rootGo, std::vector<void*>& out) {
         stack.pop_back();
         if (!tr) continue;
         visited++;
-        void* r = CompGetComponent(tr, cRenderer);
-        if (r && IsAlive(r) && RendGetEnabled(r)) {
+        void* r = CallI<void*>(Comp_GetComponent, tr, rendererType);
+        if (r) {
             void* rklass = *reinterpret_cast<void**>(r);
             const char* rcn = (rklass && api.class_get_name) ? api.class_get_name(rklass) : nullptr;
-            if (rcn && (strcmp(rcn, "SkinnedMeshRenderer") == 0 || strcmp(rcn, "MeshRenderer") == 0)) {
-                void* rgo = CompGameObject(r);
-                if (rgo && NameOf(rgo).rfind("IIUni_", 0) != 0) {
+            if (rcn && (strcmp(rcn, "SkinnedMeshRenderer") == 0 || strcmp(rcn, "MeshRenderer") == 0) &&
+                Rend_get_enabled.valid() && CallI<bool>(Rend_get_enabled, r)) {
+                void* rgo = Comp_get_gameObject.valid() ? CallI<void*>(Comp_get_gameObject, r) : nullptr;
+                bool okName = true;
+                if (rgo && Obj_get_name.valid()) {
+                    void* sp = CallI<void*>(Obj_get_name, rgo);
+                    if (sp && IsReadableAddress(sp, 0x14)) {
+                        std::string nm = ReadStringRaw(sp);
+                        if (nm.rfind("IIUni_", 0) == 0) okName = false;
+                    }
+                }
+                if (okName) {
                     bool dup = false;
                     for (void* e : out) if (e == r) { dup = true; break; }
                     if (!dup) out.push_back(r);
                 }
             }
         }
-        int cn = ChildCount(tr);
-        if (cn > 96) cn = 96;
+        int cn = CallI<int>(Tr_get_childCount, tr);
+        if (cn > 64) cn = 64;
         for (int i = 0; i < cn; i++) {
-            void* ch = GetChild(tr, i);
-            if (ch && stack.size() < 2048) stack.push_back(ch);
+            void* ch = CallI<void*>(Tr_GetChild, tr, i);
+            if (ch && stack.size() < 1024) stack.push_back(ch);
         }
     }
 }
 
 void Menu::EnsureChamMaterials() {
+    if (espChamMatHandles.size() < espChamMats.size())
+        espChamMatHandles.resize(espChamMats.size(), 0);
     void* wantShader = GetChamShader();
     if (!espChamMats.empty() && wantShader && espChamShaderUsed == wantShader) {
         if (realNow < espNextMatCheck) return;
         espNextMatCheck = realNow + 2.f;
         bool ok = true;
-        for (void* m : espChamMats) {
-            if (!m || !IsAlive(m)) { ok = false; break; }
+        for (size_t i = 0; i < espChamMats.size(); i++) {
+            void* m = espChamMats[i];
+            bool alive = m && (espChamMatHandles[i] ? IsAlivePinned(m) : IsAlive(m));
+            if (!alive) { ok = false; break; }
         }
         if (ok) return;
     }
@@ -1318,18 +1382,25 @@ void Menu::EnsureChamMaterials() {
     if (espChamMats.empty() && nextRetry > 0.f && realNow < nextRetry) return;
     if (!espChamMats.empty()) {
         // Shader changed (e.g. fallback -> through-wall after gameplay shaders loaded):
-        // drop old buckets and force every tracked renderer to be reassigned.
-        espChamMats.clear();
-        espChamColorProps.clear();
+        // drop cached arrays, destroy old bucket materials, release their pins and force
+        // every tracked renderer to be reassigned.
         ClearEspChamArrayCache(espChamArrayCache);
+        for (size_t i = 0; i < espChamMats.size(); i++) {
+            if (espChamMats[i]) Destroy(espChamMats[i]);
+            if (i < espChamMatHandles.size() && espChamMatHandles[i]) SafeGcHandleFree(espChamMatHandles[i]);
+        }
+        espChamMats.clear();
+        espChamMatHandles.clear();
+        espChamColorProps.clear();
         for (int i = 0; i < 8; i++) espBucketColValid[i] = false;
         espChamDirty = true;
     }
     espChamShaderUsed = wantShader;
     for (int i = 0; i < 8; i++) {
-        void* m = CreateChamMaterial();
+        void* m = CreateChamMaterialRaw();
         if (!m) break;
         espChamMats.push_back(m);
+        espChamMatHandles.push_back(api.gchandle_new ? api.gchandle_new(m, true) : 0);
         espChamColorProps.push_back(PickColorProp(m));
     }
     if (!espChamMats.empty()) {
@@ -1397,7 +1468,7 @@ void Menu::ClearEspTargets() {
 
 void Menu::ScanEspTargets(float now) {
     if (!cRenderer) return;
-    espNextScan = now + 0.6f;
+    espNextScan = now + (isGeneric ? 1.2f : 0.6f);
     if ((isGt && !gtRigCls) || (isAc && !acNetPlayerCls)) ScanAc();
     if (isTdib && (!tdibRigCls || !tdibPvpCls || !tdibMgrCls)) {
         if (realNow >= nextTdibScan) ScanTdib();
@@ -1532,7 +1603,7 @@ void Menu::ScanEspTargets(float now) {
         // Generic Unity IL2CPP fallback: no known player/avatar component. Discover
         // candidate character roots heuristically from the scene renderer list. This
         // is the only mode that still performs a scene-wide Renderer scan.
-        allRends = cRenderer ? FindObjectsOfType(cRenderer) : std::vector<void*>{};
+        allRends = cRenderer ? FindObjectsOfTypeUnfiltered(cRenderer) : std::vector<void*>{};
         auto lowerOf = [](std::string s) {
             for (char& ch : s) if (ch >= 'A' && ch <= 'Z') ch = (char) (ch - 'A' + 'a');
             return s;
@@ -1598,20 +1669,22 @@ void Menu::ScanEspTargets(float now) {
         };
         auto collectSkinned = [&](bool requireName) {
             for (void* r : allRends) {
-                if (!r || !IsAlive(r) || !RendGetEnabled(r)) continue;
+                if (!r) continue;
                 void* rk = *reinterpret_cast<void**>(r);
                 const char* rcn = (rk && api.class_get_name) ? api.class_get_name(rk) : nullptr;
                 if (!rcn || strcmp(rcn, "SkinnedMeshRenderer") != 0) continue;
+                if (Rend_get_enabled.valid() && !CallI<bool>(Rend_get_enabled, r)) continue;
                 void* go = rootOf(r, requireName);
                 if (go) addRoot(go);
             }
         };
         auto collectNamedMeshes = [&]() {
             for (void* r : allRends) {
-                if (!r || !IsAlive(r) || !RendGetEnabled(r)) continue;
+                if (!r) continue;
                 void* rk = *reinterpret_cast<void**>(r);
                 const char* rcn = (rk && api.class_get_name) ? api.class_get_name(rk) : nullptr;
                 if (!rcn || strcmp(rcn, "MeshRenderer") != 0) continue;
+                if (Rend_get_enabled.valid() && !CallI<bool>(Rend_get_enabled, r)) continue;
                 void* go = rootOf(r, true);
                 if (go) addRoot(go);
             }
@@ -1619,10 +1692,11 @@ void Menu::ScanEspTargets(float now) {
         if (genericEspMode == 1) {
             // Slow mode: every non-UI/non-local mesh root becomes a target (capped).
             for (void* r : allRends) {
-                if (!r || !IsAlive(r) || !RendGetEnabled(r)) continue;
+                if (!r) continue;
                 void* rk = *reinterpret_cast<void**>(r);
                 const char* rcn = (rk && api.class_get_name) ? api.class_get_name(rk) : nullptr;
                 if (!rcn || (strcmp(rcn, "SkinnedMeshRenderer") != 0 && strcmp(rcn, "MeshRenderer") != 0)) continue;
+                if (Rend_get_enabled.valid() && !CallI<bool>(Rend_get_enabled, r)) continue;
                 void* go = rootOf(r, false);
                 if (go) addRoot(go);
                 if (roots.size() >= 256) break;
@@ -1661,6 +1735,9 @@ void Menu::ScanEspTargets(float now) {
     for (auto& c : cands) if (!c.local) { hasRemote = true; break; }
     size_t rendRejected = 0;
 
+    auto pinnedAlive = [](void* o, GcHandle h) -> bool {
+        return o && (h ? IsAlivePinned(o) : IsAlive(o));
+    };
     auto freeTarget = [&](EspPlayerTarget& t) {
         RestoreTargetChams(t);
         if (t.rigHandle) SafeGcHandleFree(t.rigHandle);
@@ -1678,9 +1755,13 @@ void Menu::ScanEspTargets(float now) {
         int cnt = 0;
         bool camInside = false;
         float topY = -1e30f;
-        for (void* r : t.rends) {
-            if (!r || !IsAlive(r)) continue;
-            Bounds b = GetBounds(r);
+        if (!Rend_get_bounds.valid()) return false;
+        for (size_t ri = 0; ri < t.rends.size(); ri++) {
+            void* r = t.rends[ri];
+            if (!r) continue;
+            bool alive = (ri < t.rendHandles.size() && t.rendHandles[ri]) ? IsAlivePinned(r) : IsAlive(r);
+            if (!alive) continue;
+            Bounds b = CallI<Bounds>(Rend_get_bounds, r);
             if (!std::isfinite(b.center.x) || !std::isfinite(b.center.y) || !std::isfinite(b.center.z)) continue;
             sum += b.center;
             cnt++;
@@ -1691,11 +1772,19 @@ void Menu::ScanEspTargets(float now) {
                 std::fabs(camPos.z - b.center.z) <= b.extents.z + 0.08f)
                 camInside = true;
         }
-        Vector3 base = (t.rootTr && IsAlive(t.rootTr)) ? GetPosition(t.rootTr) : PlayerPos();
+        bool trAlive = t.rootTr && (t.rootTrHandle ? IsAlivePinned(t.rootTr) : IsAlive(t.rootTr));
+        Vector3 base = trAlive ? GetPositionUnchecked(t.rootTr) : PlayerPos();
         t.center = cnt ? sum / (float) cnt : base + Vector3(0, 1.15f, 0);
         t.centerOffset = t.center - base;
         if (topY > -1e20f) t.tagOffset = std::max(0.45f, std::min(4.0f, topY - t.center.y + 0.30f));
-        if (updateName) t.name = EspNameForRig(t.rig, t.rootGo);
+        if (updateName) {
+            std::string nn = EspNameForRig(t.rig, t.rootGo);
+            if (nn != t.name) {
+                t.name = std::move(nn);
+                t.tagMode = -1;
+                t.tagMeter = -1;
+            }
+        }
         t.dist = Distance(t.center, camPos);
         return camInside;
     };
@@ -1705,7 +1794,8 @@ void Menu::ScanEspTargets(float now) {
     for (size_t i = 0; i < espPlayers.size();) {
         EspPlayerTarget& t = espPlayers[i];
         bool keep = t.rig && t.rootGo && t.rootTr &&
-                    IsAlive(t.rig) && IsAlive(t.rootGo) && IsAlive(t.rootTr);
+                    pinnedAlive(t.rig, t.rigHandle) && pinnedAlive(t.rootGo, t.rootGoHandle) &&
+                    pinnedAlive(t.rootTr, t.rootTrHandle);
         bool candFound = false;
         bool candLocal = false;
         if (keep) {
@@ -1724,7 +1814,7 @@ void Menu::ScanEspTargets(float now) {
             if (keep) t.local = localNow;
         }
         if (keep) {
-            Vector3 rp = GetPosition(t.rootTr);
+            Vector3 rp = GetPositionUnchecked(t.rootTr);
             t.center = rp + t.centerOffset;
             t.dist = Distance(t.center, camPos);
             if (t.dist > range * 1.05f) keep = false;
@@ -1760,7 +1850,7 @@ void Menu::ScanEspTargets(float now) {
         } else {
             t.rendHandles.assign(t.rends.size(), 0);
         }
-        t.nextRendRefresh = now + 6.f + (float) (espPlayers.size() % 3);
+        t.nextRendRefresh = now + 10.f + (float) (espPlayers.size() % 3);
         bool camInside = computeTargetGeometry(t, true);
         // Robust local-rig detection: the first-person rig can be missing its isLocalRig
         // flag or sit right on top of the camera, and a ZTest-Always cham on it fills the
@@ -1815,10 +1905,11 @@ void Menu::ScanEspTargets(float now) {
     for (size_t i = 0; i < espPlayers.size();) {
         EspPlayerTarget& t = espPlayers[i];
         bool kill = false;
-        if (!t.rig || !IsAlive(t.rig) || !t.rootGo || !IsAlive(t.rootGo) || !t.rootTr || !IsAlive(t.rootTr)) {
+        if (!t.rig || !pinnedAlive(t.rig, t.rigHandle) || !t.rootGo || !pinnedAlive(t.rootGo, t.rootGoHandle) ||
+            !t.rootTr || !pinnedAlive(t.rootTr, t.rootTrHandle)) {
             kill = true;
         } else if (now >= t.nextRendRefresh) {
-            t.nextRendRefresh = now + 6.f + (float) (i % 3);
+            t.nextRendRefresh = now + 10.f + (float) (i % 3);
             std::vector<void*> newRends;
             CollectRigRendsByHierarchy(t.rootGo, newRends);
             bool same = newRends.size() == t.rends.size();
@@ -1846,12 +1937,12 @@ void Menu::ScanEspTargets(float now) {
                 }
             }
             if (!kill) {
-                Vector3 rp = GetPosition(t.rootTr);
+                Vector3 rp = GetPositionUnchecked(t.rootTr);
                 t.center = rp + t.centerOffset;
                 t.dist = Distance(t.center, camPos);
             }
         } else {
-            Vector3 rp = GetPosition(t.rootTr);
+            Vector3 rp = GetPositionUnchecked(t.rootTr);
             t.center = rp + t.centerOffset;
             t.dist = Distance(t.center, camPos);
         }
@@ -1912,9 +2003,9 @@ void Menu::ApplyEspChams(float now) {
             Color c = EspColorFor(bucket, t.dist, alpha);
             if (espBucketColValid[bucket] && !EspColorDiffers(espBucketColor[bucket], c)) continue;
             if ((size_t) bucket < espChamColorProps.size() && espChamColorProps[bucket])
-                SetMatColorProp(espChamMats[bucket], espChamColorProps[bucket], c);
+                SetMatColorPropUnchecked(espChamMats[bucket], espChamColorProps[bucket], c);
             else
-                SetMatColor(espChamMats[bucket], c);
+                SetMatColorUnchecked(espChamMats[bucket], espChamColorProps.size() > (size_t) bucket ? espChamColorProps[bucket] : nullptr, c);
             espBucketColor[bucket] = c;
             espBucketColValid[bucket] = true;
         }
@@ -1931,7 +2022,7 @@ void Menu::ApplyEspChams(float now) {
     int remoteTargets = 0, appliedRends = 0;
     for (size_t i = 0; i < espPlayers.size(); i++) {
         EspPlayerTarget& t = espPlayers[i];
-        if (!t.rig || !IsAlive(t.rig)) continue;
+        if (!t.rig || !(t.rigHandle ? IsAlivePinned(t.rig) : IsAlive(t.rig))) continue;
         if (t.local) continue;
         remoteTargets++;
         if (t.saved.size() != t.rends.size()) {
@@ -1945,7 +2036,9 @@ void Menu::ApplyEspChams(float now) {
         int bucket = (int) (i & 7);
         for (size_t k = 0; k < t.rends.size(); k++) {
             void* r = t.rends[k];
-            if (!r || !IsAlive(r)) continue;
+            if (!r) continue;
+            bool rAlive = (k < t.rendHandles.size() && t.rendHandles[k]) ? IsAlivePinned(r) : IsAlive(r);
+            if (!rAlive) continue;
             SavedRendMat& s = t.saved[k];
             s.rend = r;
             s.lastGen = gen;
@@ -1997,10 +2090,10 @@ void Menu::UpdateESP(float now) {
     Quaternion camRot(0, 0, 0, 1);
     bool camOk = camT && IsAlive(camT);
     if (camOk) {
-        camPos = GetPosition(camT);
-        camFwd = GetForward(camT);
-        camUp = GetUp(camT);
-        camRot = GetRotation(camT);
+        camPos = GetPositionUnchecked(camT);
+        camFwd = GetForwardUnchecked(camT);
+        camUp = GetUpUnchecked(camT);
+        camRot = GetRotationUnchecked(camT);
     }
     espCamPosNow = camPos;
     espCamRotNow = camRot;
@@ -2009,11 +2102,15 @@ void Menu::UpdateESP(float now) {
     bool playersOn = espEnabled || tracersEnabled || espTagsOn;
     if (playersOn) {
         if (now >= espNextScan) ScanEspTargets(now);
-        // Cheap per-frame center update: root transform position + cached offset.
+        // Cheap center update: root transform position + cached offset. Root wrappers are
+        // pinned while tracked, so use the pinned liveness check and raw position getter
+        // instead of full /proc/self/maps validation on every target every frame.
         for (size_t i = 0; i < espPlayers.size(); i++) {
             EspPlayerTarget& t = espPlayers[i];
-            if (!t.rootTr || !IsAlive(t.rootTr)) continue;
-            Vector3 rp = GetPosition(t.rootTr);
+            if (!t.rootTr) continue;
+            bool trAlive = t.rootTrHandle ? IsAlivePinned(t.rootTr) : IsAlive(t.rootTr);
+            if (!trAlive) continue;
+            Vector3 rp = GetPositionUnchecked(t.rootTr);
             t.center = rp + t.centerOffset;
             t.dist = Distance(t.center, camPos);
         }
@@ -2029,6 +2126,13 @@ void Menu::UpdateESP(float now) {
     } else if (!gNetPrefabs.empty()) {
         ClearNetPrefabs();
     }
+
+    // v5.1.2: marker/tracer/tag transform + material writes are throttled to ~30 Hz.
+    // Positions still look smooth in VR, while per-frame IL2CPP transform/material calls
+    // and hidden-pool scans drop to a fraction of their previous cost.
+    bool visualDue = now >= espNextVisualUpdate;
+    if (!visualDue) return;
+    espNextVisualUpdate = now + 0.033f;
 
     Vector3 start = camPos + camFwd * 0.25f - camUp * 0.2f;
     int usedM = 0, usedL = 0, usedT = 0;
@@ -2051,20 +2155,20 @@ void Menu::UpdateESP(float now) {
             float bestD = 1e30f;
             for (size_t i = 0; i < espPlayers.size(); i++) {
                 EspPlayerTarget& t = espPlayers[i];
-                if (!t.rig || !IsAlive(t.rig) || t.local) continue;
+                if (!t.rig || !(t.rigHandle ? IsAlivePinned(t.rig) : IsAlive(t.rig)) || t.local) continue;
                 if (t.dist < bestD) { bestD = t.dist; nearestIdx = (int) i; }
             }
             if (nearestIdx < 0) {
                 for (size_t i = 0; i < espPlayers.size(); i++) {
                     EspPlayerTarget& t = espPlayers[i];
-                    if (!t.rig || !IsAlive(t.rig)) continue;
+                    if (!t.rig || !(t.rigHandle ? IsAlivePinned(t.rig) : IsAlive(t.rig))) continue;
                     if (t.dist < bestD) { bestD = t.dist; nearestIdx = (int) i; }
                 }
             }
         }
         for (size_t i = 0; i < espPlayers.size(); i++) {
             EspPlayerTarget& t = espPlayers[i];
-            if (!t.rig || !IsAlive(t.rig)) continue;
+            if (!t.rig || !(t.rigHandle ? IsAlivePinned(t.rig) : IsAlive(t.rig))) continue;
             int bucket = (int) (i & 7);
             Color c = EspColorFor(bucket, t.dist, alpha);
             if (espEnabled) {
@@ -2077,17 +2181,21 @@ void Menu::UpdateESP(float now) {
                 usedL++;
             }
             if (espTagsOn && usedT < 32 && t.dist <= tagRange) {
-                char db[32];
-                snprintf(db, sizeof(db), "%.0fm", (double) t.dist);
-                std::string nm = t.name.empty() ? std::string("Player") : t.name;
-                std::string lbl;
-                if (espTagMode == 1) lbl = nm;
-                else if (espTagMode == 2) lbl = db;
-                else lbl = nm + "  [" + db + "]";
+                int meter = (int) (t.dist + 0.5f);
+                if (meter != t.tagMeter || espTagMode != t.tagMode) {
+                    char db[32];
+                    snprintf(db, sizeof(db), "%.0fm", (double) meter);
+                    std::string nm = t.name.empty() ? std::string("Player") : t.name;
+                    if (espTagMode == 1) t.tagLabel = std::move(nm);
+                    else if (espTagMode == 2) t.tagLabel = db;
+                    else t.tagLabel = nm + "  [" + db + "]";
+                    t.tagMeter = meter;
+                    t.tagMode = espTagMode;
+                }
                 float off = t.tagOffset > 0.1f ? t.tagOffset : 0.75f;
                 Vector3 tp = t.center;
                 tp.y += off;
-                SetTag(usedT, tp, lbl, tagColor(espTagColorMode, c));
+                SetTag(usedT, tp, t.tagLabel, tagColor(espTagColorMode, c));
                 usedT++;
             }
             if (usedM >= 48 && usedL >= 48 && (!espTagsOn || usedT >= 32)) break;
@@ -2096,10 +2204,12 @@ void Menu::UpdateESP(float now) {
     if (gNetScanOn) {
         for (size_t i = 0; i < gNetPrefabs.size(); i++) {
             NetPrefabTarget& t = gNetPrefabs[i];
-            if (!t.view || !IsAlive(t.view) || !t.go || !IsAlive(t.go)) continue;
-            void* tr = GOTransform(t.go);
-            if (tr && IsAlive(tr)) {
-                Vector3 p = GetPosition(tr);
+            bool viewAlive = t.view && (t.viewHandle ? IsAlivePinned(t.view) : IsAlive(t.view));
+            bool goAlive = t.go && (t.goHandle ? IsAlivePinned(t.go) : IsAlive(t.go));
+            if (!viewAlive || !goAlive) continue;
+            void* tr = GO_get_transform.valid() ? CallI<void*>(GO_get_transform, t.go) : nullptr;
+            if (tr) {
+                Vector3 p = GetPositionUnchecked(tr);
                 if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
                     t.center = p;
                     t.dist = Distance(p, camPos);

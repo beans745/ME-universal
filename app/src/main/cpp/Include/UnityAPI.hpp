@@ -26,8 +26,9 @@ inline void* cCamera = nullptr, *cRigidbody = nullptr, *cPhysics = nullptr, *cTi
 inline void* cApplication = nullptr, *cResources = nullptr, *cFont = nullptr, *cTextMesh = nullptr;
 inline void* cLineRenderer = nullptr, *cLight = nullptr, *cAudioListener = nullptr;
 inline void* cCollider = nullptr, *cCharacterController = nullptr, *cSkinnedMeshRenderer = nullptr, *cMeshCollider = nullptr;
+inline void* cMeshRenderer = nullptr;
 inline void* cUIText = nullptr, *cCanvas = nullptr, *cCanvasScaler = nullptr, *cRectTransform = nullptr;
-inline void* cCanvasRenderer = nullptr, *cGraphicRaycaster = nullptr;
+inline void* cCanvasRenderer = nullptr, *cGraphicRaycaster = nullptr, *cFontUpdateTracker = nullptr;
 inline void* cXRInputDevices = nullptr, *cXRInputTracking = nullptr, *cInput = nullptr;
 inline void* cControllerInputPoller = nullptr, *cOVRInput = nullptr;
 inline void* cVector2 = nullptr, *cVector3 = nullptr, *cQuaternion = nullptr, *cColor = nullptr;
@@ -47,7 +48,7 @@ inline MethodRef RS_get_fog, RS_set_fog, QS_get_vSyncCount, QS_set_vSyncCount;
 inline MethodRef Mat_ctor_shader;
 inline MethodRef GO_CreatePrimitive, GO_GetComponent, GO_GetComponentsInChildren, GO_AddComponent, GO_SetActive,
         GO_get_activeSelf, GO_get_transform, GO_set_layer, GO_Find, GO_ctor, GO_Ctor0, GO_tryGetComponent;
-inline MethodRef Comp_get_transform, Comp_get_gameObject, Comp_GetComponent, Comp_GetComponentsInChildren;
+inline MethodRef Comp_get_transform, Comp_get_gameObject, Comp_GetComponent, Comp_GetComponents, Comp_GetComponentsInChildren;
 inline MethodRef Tr_get_position, Tr_set_position, Tr_get_localPosition, Tr_set_localPosition;
 inline MethodRef Tr_get_rotation, Tr_set_rotation, Tr_get_localRotation, Tr_set_localRotation;
 inline MethodRef Tr_get_forward, Tr_get_right, Tr_get_up, Tr_get_localScale, Tr_set_localScale;
@@ -85,7 +86,8 @@ inline MethodRef Time_get_time, Time_get_deltaTime, Time_get_unscaledDeltaTime, 
 inline MethodRef App_get_unityVersion, App_get_productName, App_get_version, App_get_companyName,
         App_get_targetFrameRate, App_set_targetFrameRate;
 inline MethodRef Res_GetBuiltinResource, Res_FindObjectsOfTypeAll, Font_CreateDynamic;
-inline MethodRef Canvas_set_renderMode, Canvas_set_worldCamera, CS_set_dynamicPixelsPerUnit;
+inline MethodRef Canvas_set_renderMode, Canvas_set_worldCamera, Canvas_ForceUpdateCanvases, CS_set_dynamicPixelsPerUnit;
+inline MethodRef Graphic_SetAllDirty, Graphic_SetVerticesDirty, Graphic_SetMaterialDirty, FontUpdate_RebuildForFont;
 inline MethodRef RT_set_sizeDelta, RT_set_anchoredPosition, RT_set_anchorMin, RT_set_anchorMax, RT_set_pivot;
 inline MethodRef Text_get_color, Text_get_fontSize, Text_get_font;
 inline MethodRef Text_set_text, Text_get_text, Text_set_font, Text_set_fontSize, Text_set_color,
@@ -236,6 +238,17 @@ inline bool IsAlive(void* obj) {
     return true;
 }
 
+// v5.1.2: liveness check for objects whose managed wrapper is kept alive by a
+// pinned GC handle (ESP pools/targets, noclip component caches, UI objects).
+// The wrapper memory cannot be collected/reused, so we can skip the expensive
+// /proc/self/maps header validation and only ask Unity whether the native
+// object behind it is still alive (destroyed objects compare equal to null).
+inline bool IsAlivePinned(void* obj) {
+    if (!obj) return false;
+    if (Obj_op_Equality.valid()) return !CallS<bool>(Obj_op_Equality, obj, nullptr);
+    return true;
+}
+
 inline void Destroy(void* obj) {
     if (!obj || !IsPlausibleObject(obj)) return;
     if (Obj_Destroy.valid()) CallS<void>(Obj_Destroy, obj);
@@ -271,6 +284,12 @@ inline Vector3 GetPosition(void* tr) {
     if (!IsPlausibleObject(tr)) return Vector3(0, 0, 0);
     return CallI<Vector3>(Tr_get_position, tr);
 }
+// Raw variants: callers guarantee tr/component is alive and pinned. Avoids the
+// repeated IsPlausibleObject (/proc/self/maps + mutex) cost on hot render paths.
+inline Vector3 GetPositionUnchecked(void* tr) { return CallI<Vector3>(Tr_get_position, tr); }
+inline void SetPositionUnchecked(void* tr, Vector3 v) { CallI<void>(Tr_set_position, tr, v); }
+inline void SetRotationUnchecked(void* tr, Quaternion q) { CallI<void>(Tr_set_rotation, tr, q); }
+inline void SetLocalScaleUnchecked(void* tr, Vector3 v) { CallI<void>(Tr_set_localScale, tr, v); }
 inline void SetPosition(void* tr, Vector3 v) {
     if (IsPlausibleObject(tr)) CallI<void>(Tr_set_position, tr, v);
 }
@@ -285,6 +304,7 @@ inline Quaternion GetRotation(void* tr) {
     if (!IsPlausibleObject(tr)) return Quaternion(0, 0, 0, 1);
     return CallI<Quaternion>(Tr_get_rotation, tr);
 }
+inline Quaternion GetRotationUnchecked(void* tr) { return CallI<Quaternion>(Tr_get_rotation, tr); }
 inline void SetRotation(void* tr, Quaternion q) {
     if (IsPlausibleObject(tr)) CallI<void>(Tr_set_rotation, tr, q);
 }
@@ -299,6 +319,9 @@ inline Vector3 GetForward(void* tr) {
     if (!IsPlausibleObject(tr)) return Vector3(0, 0, 1);
     return CallI<Vector3>(Tr_get_forward, tr);
 }
+inline Vector3 GetForwardUnchecked(void* tr) { return CallI<Vector3>(Tr_get_forward, tr); }
+inline Vector3 GetRightUnchecked(void* tr) { return CallI<Vector3>(Tr_get_right, tr); }
+inline Vector3 GetUpUnchecked(void* tr) { return CallI<Vector3>(Tr_get_up, tr); }
 inline Vector3 GetRight(void* tr) {
     if (!IsPlausibleObject(tr)) return Vector3(1, 0, 0);
     return CallI<Vector3>(Tr_get_right, tr);
@@ -385,6 +408,12 @@ inline void* CreateEmptyGameObject(const char* name = nullptr) {
 inline void SetActive(void* go, bool active) {
     if (IsPlausibleObject(go) && GO_SetActive.valid()) CallI<void>(GO_SetActive, go, active);
 }
+inline void SetActiveUnchecked(void* go, bool active) {
+    if (go && GO_SetActive.valid()) CallI<void>(GO_SetActive, go, active);
+}
+inline bool ActiveSelfUnchecked(void* go) {
+    return (go && GO_get_activeSelf.valid()) ? CallI<bool>(GO_get_activeSelf, go) : false;
+}
 inline bool ActiveSelf(void* go) {
     return (IsPlausibleObject(go) && GO_get_activeSelf.valid()) ? CallI<bool>(GO_get_activeSelf, go) : false;
 }
@@ -407,6 +436,21 @@ inline std::vector<void*> FilterPlausibleObjects(std::vector<void*> v) {
     for (void* o : v)
         if (o && IsPlausibleObject(o) && IsAlive(o)) out.push_back(o);
     return out;
+}
+
+// Scene-only FindObjectsOfType without the per-element /proc/self/maps filter.
+// Used by the generic ESP fallback, which can see thousands of renderers; the
+// scene arrays returned by Unity only contain live objects, and callers still
+// validate anything they keep across frames. Never use this for Resources.
+inline std::vector<void*> FindObjectsOfTypeUnfiltered(const void* cls) {
+    if (!cls) return {};
+    void* typeObj = TypeObj(cls);
+    if (!typeObj) return {};
+    if (Obj_FindObjectsOfType.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsOfType, typeObj));
+    if (Obj_FindObjectsByType3.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsByType3, typeObj, 0, 0));
+    if (Obj_FindObjectsByType.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsByType, typeObj, 0));
+    if (Obj_FindObjectsOfType2.valid()) return ArrayToVector(CallS<void*>(Obj_FindObjectsOfType2, typeObj, false));
+    return {};
 }
 
 inline std::vector<void*> FindObjectsOfType(const void* cls) {
@@ -601,6 +645,15 @@ inline void SetMatColor(void* mat, Color c) {
     SetMatColorProp(mat, PickColorProp(mat), c);
 }
 
+inline void SetMatColorPropUnchecked(void* mat, void* prop, Color c) {
+    if (prop && Mat_SetColor_Str.valid()) CallI<void>(Mat_SetColor_Str, mat, prop, c);
+    else if (Mat_set_color.valid()) CallI<void>(Mat_set_color, mat, c);
+}
+inline void SetMatColorUnchecked(void* mat, void* prop, Color c) {
+    if (prop) SetMatColorPropUnchecked(mat, prop, c);
+    else if (Mat_set_color.valid()) CallI<void>(Mat_set_color, mat, c);
+}
+
 inline void SetRendererColor(void* rend, Color c) {
     if (!IsPlausibleObject(rend)) return;
     void* mat = RendGetMaterial(rend);
@@ -734,6 +787,9 @@ inline void CCSetDetectCollisions(void* cc, bool v) {
 }
 inline void CCSetOverlapRecovery(void* cc, bool v) {
     if (IsPlausibleObject(cc) && CC_set_enableOverlapRecovery.valid()) CallI<void>(CC_set_enableOverlapRecovery, cc, v);
+}
+inline bool CCGetOverlapRecovery(void* cc) {
+    return (IsPlausibleObject(cc) && CC_get_enableOverlapRecovery.valid()) ? CallI<bool>(CC_get_enableOverlapRecovery, cc) : true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1120,14 +1176,17 @@ inline void* GetOverlayShader() {
 inline void* GetLineShader() { return GetOverlayShader(); }
 
 // Creates a fresh per-object overlay material so markers/lines can each carry their own color.
-inline void* CreateLineMaterial() {
+// Raw = no implicit GC pin; callers that keep the material must pin it once.
+inline void* CreateLineMaterialRaw() {
     void* shader = GetOverlayShader();
     if (!shader) return nullptr;
     void* mat = NewMaterialWithShader(shader);
-    if (mat) {
-        if (api.gchandle_new) api.gchandle_new(mat, true);
-        SetMatColor(mat, Color(1, 1, 1, 1));
-    }
+    if (mat) SetMatColor(mat, Color(1, 1, 1, 1));
+    return mat;
+}
+inline void* CreateLineMaterial() {
+    void* mat = CreateLineMaterialRaw();
+    if (mat && api.gchandle_new) api.gchandle_new(mat, true);
     return mat;
 }
 
@@ -1376,22 +1435,32 @@ inline void LogChamMaterialProbe(void* mat, const char* tag) {
         MatHasProp(mat, "_BaseMap") ? 1 : 0, MatHasProp(mat, "_MainTex") ? 1 : 0,
         Mat_get_renderQueue.valid() ? CallI<int>(Mat_get_renderQueue, mat) : -1);
 }
-inline void* CreateChamMaterial() {
+// Raw = no implicit GC pin; callers that keep the material must pin it once.
+inline void* CreateChamMaterialRaw() {
     void* shader = GetChamShader();
     if (!shader) return nullptr;
     void* mat = NewMaterialWithShader(shader);
     if (!mat) return nullptr;
     ConfigureChamMaterial(mat);
     SetMatColor(mat, Color(1, 1, 1, 1));
-    if (api.gchandle_new) api.gchandle_new(mat, true);
+    return mat;
+}
+inline void* CreateChamMaterial() {
+    void* mat = CreateChamMaterialRaw();
+    if (mat && api.gchandle_new) api.gchandle_new(mat, true);
     return mat;
 }
 // Material for our own LineRenderer tracers/markers. Uses the same through-wall shader
 // as chams when available so tracers and markers stay visible behind geometry.
-inline void* CreateTracerMaterial() {
-    void* mat = CreateChamMaterial();
+inline void* CreateTracerMaterialRaw() {
+    void* mat = CreateChamMaterialRaw();
     if (mat) return mat;
-    return CreateLineMaterial();
+    return CreateLineMaterialRaw();
+}
+inline void* CreateTracerMaterial() {
+    void* mat = CreateTracerMaterialRaw();
+    if (mat && api.gchandle_new) api.gchandle_new(mat, true);
+    return mat;
 }
 // Whether an alpha-blended material configured by ConfigureChamMaterial is used.
 // (Call GetChamShader() first so the flag reflects the current selection.)
@@ -1510,6 +1579,7 @@ inline bool Init() {
     cCollider = FindClass("UnityEngine", "Collider");
     cCharacterController = FindClass("UnityEngine", "CharacterController");
     cSkinnedMeshRenderer = FindClass("UnityEngine", "SkinnedMeshRenderer");
+    cMeshRenderer = FindClass("UnityEngine", "MeshRenderer");
     cMeshCollider = FindClass("UnityEngine", "MeshCollider");
     cRectTransform = FindClass("UnityEngine", "RectTransform");
     cCanvasRenderer = FindClass("UnityEngine", "CanvasRenderer");
@@ -1530,6 +1600,7 @@ inline bool Init() {
     cCanvas = FindClass("UnityEngine", "Canvas");
     cCanvasScaler = FindClass("UnityEngine.UI", "CanvasScaler");
     cGraphicRaycaster = FindClass("UnityEngine.UI", "GraphicRaycaster");
+    cFontUpdateTracker = FindClass("UnityEngine.UI", "FontUpdateTracker");
     cXRInputDevices = FindClass("UnityEngine.XR", "InputDevices");
     cXRInputTracking = FindClass("UnityEngine.XR", "InputTracking");
     cControllerInputPoller = FindClass("", "ControllerInputPoller");
@@ -1600,6 +1671,7 @@ inline bool Init() {
         Comp_get_transform = FindMethod(cComponent, "get_transform", {});
         Comp_get_gameObject = FindMethod(cComponent, "get_gameObject", {});
         Comp_GetComponent = FindMethod(cComponent, "GetComponent", {TypeSpec()});
+        Comp_GetComponents = FindMethod(cComponent, "GetComponents", {TypeSpec()}, false);
         Comp_GetComponentsInChildren = FindMethod(cComponent, "GetComponentsInChildren", {TypeSpec()}, false);
     }
 
@@ -1788,7 +1860,10 @@ inline bool Init() {
     if (cCanvas) {
         Canvas_set_renderMode = FindMethod(cCanvas, "set_renderMode", {TS::Wildcard()});
         Canvas_set_worldCamera = FindMethod(cCanvas, "set_worldCamera", {TS::Wildcard()}, false);
+        Canvas_ForceUpdateCanvases = FindMethod(cCanvas, "ForceUpdateCanvases", {}, false);
     }
+    if (cFontUpdateTracker)
+        FontUpdate_RebuildForFont = FindMethod(cFontUpdateTracker, "RebuildForFont", {TS::Class(cFont)}, false);
     if (cCanvasScaler) CS_set_dynamicPixelsPerUnit = FindMethod(cCanvasScaler, "set_dynamicPixelsPerUnit", {TS::Float()}, false);
     if (cRectTransform) {
         RT_set_sizeDelta = FindMethod(cRectTransform, "set_sizeDelta", {V2()});
@@ -1846,6 +1921,14 @@ inline bool Init() {
         Text_set_horizontalOverflow = FindMethod(cUIText, "set_horizontalOverflow", {TS::Wildcard()}, false);
         Text_set_verticalOverflow = FindMethod(cUIText, "set_verticalOverflow", {TS::Wildcard()}, false);
         Text_set_raycastTarget = FindMethod(cUIText, "set_raycastTarget", {TS::Bool()}, false);
+        // Inherited from UnityEngine.UI.Graphic (works for both Text and Image).
+        Graphic_SetAllDirty = FindMethod(cUIText, "SetAllDirty", {}, false);
+        Graphic_SetVerticesDirty = FindMethod(cUIText, "SetVerticesDirty", {}, false);
+        Graphic_SetMaterialDirty = FindMethod(cUIText, "SetMaterialDirty", {}, false);
+        Log("UI refresh bindings: forceCanvas=%d rebuildFont=%d allDirty=%d vertDirty=%d matDirty=%d",
+            Canvas_ForceUpdateCanvases.valid() ? 1 : 0, FontUpdate_RebuildForFont.valid() ? 1 : 0,
+            Graphic_SetAllDirty.valid() ? 1 : 0, Graphic_SetVerticesDirty.valid() ? 1 : 0,
+            Graphic_SetMaterialDirty.valid() ? 1 : 0);
     }
     if (cTextMesh) {
         TM_set_text = FindMethod(cTextMesh, "set_text", {TS::String()});

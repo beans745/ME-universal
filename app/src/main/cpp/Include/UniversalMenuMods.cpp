@@ -555,7 +555,7 @@ void Menu::BuildExtraMods() {
     AddMod(0, "about", "About ME universal", ModType::Action, nullptr, [this]() {
         int n = 0;
         for (auto& c : cats) n += (int) c.mods.size();
-        Notify("ME universal v5.1.1  |  " + std::to_string(n) + " mods  |  Synced cosmetics + try-on room sync + ESP tags + profiles + net presets  |  Y (left) toggle + search", 5.f);
+        Notify("ME universal v5.1.2  |  " + std::to_string(n) + " mods  |  Synced cosmetics + try-on room sync + ESP tags + profiles + net presets  |  Y (left) toggle + search", 5.f);
     });
 
     // ======================= MOVEMENT (1) =======================
@@ -3618,6 +3618,7 @@ void Menu::ToggleNoclip(bool on) {
         noclipEngaged = false;
         noclipScanLogged = false;
         noclipNextScan = 0.f;
+        noclipNextReapply = 0.f;
         Notify("Noclip ON - hold right trigger to pass through walls", 2.8f);
         Log("noclip: mod enabled (hold right trigger to engage)");
     } else {
@@ -3631,23 +3632,385 @@ void Menu::ToggleNoclip(bool on) {
 }
 
 void Menu::NoclipRestore() {
-    if (!disabledColliders.empty() || !noclipCCPrev.empty() || !noclipRbPrev.empty())
+    if (!noclipCols.empty() || !noclipCCs.empty() || !noclipRbs.empty())
         Log("noclip: restoring %zu colliders, %zu cc, %zu rbs",
-            disabledColliders.size(), noclipCCPrev.size(), noclipRbPrev.size());
-    for (void* c : disabledColliders)
-        if (c && IsPlausibleObject(c) && IsAlive(c)) ColSetEnabled(c, true);
-    disabledColliders.clear();
-    for (auto& s : noclipCCPrev)
-        if (s.first && IsPlausibleObject(s.first) && IsAlive(s.first)) {
-            CCSetDetectCollisions(s.first, s.second);
-            CCSetOverlapRecovery(s.first, true);
+            noclipCols.size(), noclipCCs.size(), noclipRbs.size());
+    auto entryAlive = [](const NoclipEntry& e) -> bool {
+        if (!e.ptr) return false;
+        return e.handle ? IsAlivePinned(e.ptr) : IsAlive(e.ptr);
+    };
+    for (auto& e : noclipCols) {
+        if (entryAlive(e)) ColSetEnabled(e.ptr, e.prev);
+        if (e.handle) SafeGcHandleFree(e.handle);
+    }
+    noclipCols.clear();
+    for (auto& e : noclipCCs) {
+        if (entryAlive(e)) {
+            CCSetDetectCollisions(e.ptr, e.prev);
+            CCSetOverlapRecovery(e.ptr, e.prev2);
         }
-    noclipCCPrev.clear();
+        if (e.handle) SafeGcHandleFree(e.handle);
+    }
     noclipCCs.clear();
-    for (auto& s : noclipRbPrev)
-        if (s.first && IsPlausibleObject(s.first) && IsAlive(s.first)) RBSetDetectCollisions(s.first, s.second);
-    noclipRbPrev.clear();
+    for (auto& e : noclipRbs) {
+        if (entryAlive(e)) RBSetDetectCollisions(e.ptr, e.prev);
+        if (e.handle) SafeGcHandleFree(e.handle);
+    }
+    noclipRbs.clear();
     noclipEngaged = false;
+    noclipNextScan = 0.f;
+    noclipNextReapply = 0.f;
+    noclipScanLogged = false;
+    noclipRootCount = 0;
+    noclipVisitedTransforms = 0;
+}
+
+// v5.1.2 Noclip rebuild: instead of FindObjectsOfType on Collider/CharacterController/
+// Rigidbody every 0.25s plus O(roots * sceneColliders * hierarchyDepth) parent walks,
+// walk only the bounded local-player / local-rig transform subtrees and query their
+// components directly. Every collected wrapper is pinned with a GC handle while
+// engaged, reapply runs at 10 Hz, and restore is a single pass over the small lists.
+void Menu::NoclipScan() {
+    noclipNextScan = realNow + 0.5f;
+    auto alreadyTracked = [&](void* c) -> bool {
+        for (auto& e : noclipCols) if (e.ptr == c) return true;
+        for (auto& e : noclipCCs) if (e.ptr == c) return true;
+        for (auto& e : noclipRbs) if (e.ptr == c) return true;
+        return false;
+    };
+    auto addCol = [&](void* col) {
+        if (!col || alreadyTracked(col) || !IsAlive(col)) return;
+        NoclipEntry e;
+        e.ptr = col;
+        e.handle = api.gchandle_new ? api.gchandle_new(col, true) : 0;
+        e.prev = ColGetEnabled(col);
+        if (e.prev) ColSetEnabled(col, false);
+        noclipCols.push_back(e);
+    };
+    auto addCc = [&](void* cc) {
+        if (!cc || alreadyTracked(cc) || !IsAlive(cc)) return;
+        NoclipEntry e;
+        e.ptr = cc;
+        e.handle = api.gchandle_new ? api.gchandle_new(cc, true) : 0;
+        e.prev = CCGetDetectCollisions(cc);
+        e.prev2 = CCGetOverlapRecovery(cc);
+        CCSetDetectCollisions(cc, false);
+        CCSetOverlapRecovery(cc, false);
+        noclipCCs.push_back(e);
+    };
+    auto addRb = [&](void* rb) {
+        if (!rb || alreadyTracked(rb) || !IsAlive(rb)) return;
+        NoclipEntry e;
+        e.ptr = rb;
+        e.handle = api.gchandle_new ? api.gchandle_new(rb, true) : 0;
+        e.prev = RBGetDetectCollisions(rb);
+        if (e.prev) RBSetDetectCollisions(rb, false);
+        noclipRbs.push_back(e);
+    };
+    // Classify a freshly discovered collider and add it once. Existing entries are pinned,
+    // so the raw pointer compare in alreadyTracked is safe and skips repeated IsAlive calls.
+    auto addAnyCollider = [&](void* col) {
+        if (!col || alreadyTracked(col) || !IsAlive(col)) return;
+        void* klass = nullptr;
+        memcpy(&klass, col, sizeof(klass));
+        bool isCc = cCharacterController && klass &&
+                    (klass == cCharacterController ||
+                     (api.class_is_assignable_from &&
+                      api.class_is_assignable_from(cCharacterController, klass)));
+        if (isCc) addCc(col);
+        else addCol(col);
+    };
+    size_t colsBefore = noclipCols.size(), ccsBefore = noclipCCs.size(), rbsBefore = noclipRbs.size();
+
+    std::vector<void*> roots;
+    roots.reserve(24);
+    auto addGo = [&](void* go) {
+        if (!go || roots.size() >= 32) return;
+        if (!IsPlausibleObject(go) || !IsAlive(go)) return;
+        for (void* e : roots) if (e == go) return;
+        roots.push_back(go);
+    };
+    auto addCompRoot = [&](void* comp) {
+        if (!comp || !IsPlausibleObject(comp) || !IsAlive(comp)) return;
+        addGo(CompGameObject(comp));
+    };
+    auto addTrRoot = [&](void* tr) {
+        if (!tr || !IsPlausibleObject(tr) || !IsAlive(tr)) return;
+        addGo(CompGameObject(tr));
+    };
+    auto addObjFieldRoot = [&](void* inst, void* cls, const char* field) {
+        if (!inst || !cls || !IsPlausibleObject(inst) || !IsAlive(inst)) return;
+        void* obj = GetInstObject(inst, cls, field);
+        if (!obj || !IsPlausibleObject(obj) || !IsAlive(obj)) return;
+        addGo(CompGameObject(obj));
+    };
+    auto addRawPtrRoot = [&](void* inst, int off) {
+        if (!inst || off < 0 || !IsPlausibleObject(inst) || !IsAlive(inst)) return;
+        if (!IsReadableAddress(reinterpret_cast<char*>(inst) + off, sizeof(void*))) return;
+        void* obj = *reinterpret_cast<void**>(reinterpret_cast<char*>(inst) + off);
+        if (!obj || !IsPlausibleObject(obj) || !IsAlive(obj)) return;
+        addGo(CompGameObject(obj));
+    };
+    // Bounded parent fallback for games whose local player sits under a small wrapper.
+    // Never climb into scene/world/manager nodes or wide containers (>16 children).
+    auto addParentRoots = [&](void* tr, int maxUp) {
+        void* cur = tr;
+        for (int i = 0; cur && i < maxUp; i++) {
+            if (!IsPlausibleObject(cur) || !IsAlive(cur)) break;
+            void* parent = Tr_get_parent.valid() ? CallI<void*>(Tr_get_parent, cur) : nullptr;
+            if (!parent || !IsPlausibleObject(parent) || !IsAlive(parent)) break;
+            int pc = ChildCount(parent);
+            if (pc > 16) break;
+            void* pgo = CompGameObject(parent);
+            if (!pgo || !IsPlausibleObject(pgo) || !IsAlive(pgo)) break;
+            std::string low = NameOf(pgo);
+            for (char& ch : low) if (ch >= 'A' && ch <= 'Z') ch = (char) (ch - 'A' + 'a');
+            if (low.find("scene") != std::string::npos || low.find("world") != std::string::npos ||
+                low.find("environment") != std::string::npos || low.find("level") != std::string::npos ||
+                low.find("room") != std::string::npos || low.find("network") != std::string::npos ||
+                low.find("manager") != std::string::npos)
+                break;
+            addGo(pgo);
+            cur = parent;
+        }
+    };
+
+    if (playerGO && IsAlive(playerGO)) addGo(playerGO);
+    if (camT && IsAlive(camT)) addTrRoot(camT);
+    if (isGt) {
+        if (void* gp = GtPlayer()) {
+            addCompRoot(gp);
+            if (gtPlayerCls) addObjFieldRoot(gp, gtPlayerCls, "<playerRigidBody>k__BackingField");
+        }
+        if (void* gr = GtLocalRig()) addCompRoot(gr);
+        if (void* gt = GtTagger()) {
+            addCompRoot(gt);
+            if (gtTaggerCls) addObjFieldRoot(gt, gtTaggerCls, "offlineVRRig");
+        }
+    } else if (isTdib) {
+        if (void* tp = TdibPlayer()) {
+            addCompRoot(tp);
+            addObjFieldRoot(tp, tdibPlayerCls, "headCollider");
+            addObjFieldRoot(tp, tdibPlayerCls, "bodyCollider");
+            addObjFieldRoot(tp, tdibPlayerCls, "playerRigidBody");
+            addTrRoot(GetInstObject(tp, tdibPlayerCls, "leftHandFollower"));
+            addTrRoot(GetInstObject(tp, tdibPlayerCls, "rightHandFollower"));
+            addTrRoot(GetInstObject(tp, tdibPlayerCls, "leftHandTransform"));
+            addTrRoot(GetInstObject(tp, tdibPlayerCls, "rightHandTransform"));
+        }
+        if (void* rig = TdibLocalRig()) {
+            addCompRoot(rig);
+            addObjFieldRoot(rig, tdibRigCls, "head");
+            addObjFieldRoot(rig, tdibRigCls, "leftInteractor");
+            addObjFieldRoot(rig, tdibRigCls, "rightInteractor");
+            addTrRoot(GetInstObject(rig, tdibRigCls, "leftIKTarget"));
+            addTrRoot(GetInstObject(rig, tdibRigCls, "rightIKTarget"));
+        }
+        if (void* mgr = TdibManager()) {
+            addObjFieldRoot(mgr, tdibMgrCls, "Head");
+            addObjFieldRoot(mgr, tdibMgrCls, "LeftHand");
+            addObjFieldRoot(mgr, tdibMgrCls, "RightHand");
+            addObjFieldRoot(mgr, tdibMgrCls, "LocalPlayer");
+        }
+        if (void* ht = FindHandTransform(true)) addTrRoot(ht);
+        if (void* ht = FindHandTransform(false)) addTrRoot(ht);
+    } else if (isDumb) {
+        if (void* dp = DumbPlayer()) {
+            addCompRoot(dp);
+            // Dumb Fun Sandbox Player raw layout: headCollider +0x20, bodyCollider +0x28,
+            // leftHandFollower +0x30, rightHandFollower +0x38, rightHandTransform +0x40,
+            // leftHandTransform +0x48, Rigidbody +0x78.
+            addRawPtrRoot(dp, 0x20);
+            addRawPtrRoot(dp, 0x28);
+            addRawPtrRoot(dp, 0x30);
+            addRawPtrRoot(dp, 0x38);
+            addRawPtrRoot(dp, 0x40);
+            addRawPtrRoot(dp, 0x48);
+            addRawPtrRoot(dp, 0x78);
+        }
+        if (void* ht = FindHandTransform(true)) addTrRoot(ht);
+        if (void* ht = FindHandTransform(false)) addTrRoot(ht);
+    } else if (isKord) {
+        if (void* kp = KordPlayer()) {
+            addCompRoot(kp);
+            addParentRoots(CompTransform(kp), 2);
+            if (kordPlayerCls) {
+                addObjFieldRoot(kp, kordPlayerCls, "headCollider");
+                addObjFieldRoot(kp, kordPlayerCls, "bodyCollider");
+                addObjFieldRoot(kp, kordPlayerCls, "leftHandFollower");
+                addObjFieldRoot(kp, kordPlayerCls, "rightHandFollower");
+                addObjFieldRoot(kp, kordPlayerCls, "leftHandTransform");
+                addObjFieldRoot(kp, kordPlayerCls, "rightHandTransform");
+            }
+        }
+        if (void* av = KordLocalAvatar()) {
+            addCompRoot(av);
+            addParentRoots(CompTransform(av), 2);
+        }
+        if (void* ht = FindHandTransform(true)) addTrRoot(ht);
+        if (void* ht = FindHandTransform(false)) addTrRoot(ht);
+    } else if (isAc) {
+        if (void* ap = AcLocalPlayer()) {
+            addCompRoot(ap);
+            addParentRoots(CompTransform(ap), 2);
+        }
+        if (void* an = AcLocalNetPlayer()) {
+            addCompRoot(an);
+            addParentRoots(CompTransform(an), 2);
+        }
+        if (void* ht = FindHandTransform(true)) addTrRoot(ht);
+        if (void* ht = FindHandTransform(false)) addTrRoot(ht);
+    } else {
+        // Generic / fallback: static local-player instance only (no scene-wide scan).
+        static void* locoCls = nullptr;
+        static bool locoTried = false;
+        static const void* locoInstField = nullptr;
+        static MethodRef locoGetInst;
+        if (!locoTried) {
+            locoTried = true;
+            void* c = FindClass("GorillaLocomotion", "Player");
+            if (c && (FindField(c, "headCollider") || FindField(c, "bodyCollider"))) {
+                locoCls = c;
+                locoInstField = FindField(c, "_instance");
+                locoGetInst = FindMethod(c, "get_Instance", {}, false);
+            }
+        }
+        if (locoCls) {
+            void* p = nullptr;
+            if (locoInstField) GetStaticFieldRaw(locoInstField, &p, sizeof(p));
+            if ((!p || !IsAlive(p)) && locoGetInst.valid()) p = CallS<void*>(locoGetInst);
+            if (p && IsAlive(p)) {
+                addCompRoot(p);
+                addObjFieldRoot(p, locoCls, "headCollider");
+                addObjFieldRoot(p, locoCls, "bodyCollider");
+                addObjFieldRoot(p, locoCls, "leftHandFollower");
+                addObjFieldRoot(p, locoCls, "rightHandFollower");
+                addObjFieldRoot(p, locoCls, "leftHandTransform");
+                addObjFieldRoot(p, locoCls, "rightHandTransform");
+            }
+        }
+        if (isFg) {
+            if (void* fp = FgPlayer()) {
+                addCompRoot(fp);
+                // Fearing Gorilla Player raw layout: headCollider +0x20, bodyCollider +0x28,
+                // leftHandFollower +0x30, rightHandFollower +0x38, rightHandTransform +0x40,
+                // leftHandTransform +0x48, Rigidbody +0x178 (obfuscated field name).
+                addRawPtrRoot(fp, 0x20);
+                addRawPtrRoot(fp, 0x28);
+                addRawPtrRoot(fp, 0x30);
+                addRawPtrRoot(fp, 0x38);
+                addRawPtrRoot(fp, 0x40);
+                addRawPtrRoot(fp, 0x48);
+                addRawPtrRoot(fp, 0x178);
+            }
+            if (void* fr = FgRig()) {
+                addCompRoot(fr);
+                // Rig raw layout: rightHand +0x28, leftHand +0x30, head +0x20, turnRoot +0x88.
+                addRawPtrRoot(fr, 0x20);
+                addRawPtrRoot(fr, 0x28);
+                addRawPtrRoot(fr, 0x30);
+                addRawPtrRoot(fr, 0x88);
+            }
+        }
+        if (void* ht = FindHandTransform(true)) addTrRoot(ht);
+        if (void* ht = FindHandTransform(false)) addTrRoot(ht);
+    }
+    noclipRootCount = (int) roots.size();
+
+    // Bounded local-hierarchy BFS over active transforms: two component queries per
+    // transform, no FindObjectsOfType, no per-component parent walks.
+    // v5.1.2: skip inactive branches (their whole subtree cannot collide), collect
+    // EVERY Collider on each transform (some player controllers carry two), and size
+    // the caps to cover the full active local player + rig subtrees.
+    const int kMaxTotal = 1500;
+    const int kMaxPerRoot = 1200;
+    std::vector<void*> visited;
+    visited.reserve(1024);
+    int visitedCount = 0;
+    auto colTypeObj = cCollider ? TypeObj(cCollider) : nullptr;
+    auto rbTypeObj = cRigidbody ? TypeObj(cRigidbody) : nullptr;
+    for (void* rootGo : roots) {
+        void* rootTr = GOTransform(rootGo);
+        if (!rootTr || !IsAlive(rootTr)) continue;
+        std::vector<void*> stack;
+        stack.reserve(128);
+        stack.push_back(rootTr);
+        int perRoot = 0;
+        while (!stack.empty() && perRoot < kMaxPerRoot && visitedCount < kMaxTotal) {
+            void* cur = stack.back();
+            stack.pop_back();
+            if (!cur) continue;
+            bool seen = false;
+            for (void* v : visited) if (v == cur) { seen = true; break; }
+            if (seen) continue;
+            visited.push_back(cur);
+            perRoot++;
+            visitedCount++;
+            bool active = true;
+            if (Comp_get_gameObject.valid() && GO_get_activeSelf.valid()) {
+                void* cgo = CallI<void*>(Comp_get_gameObject, cur);
+                if (cgo) active = CallI<bool>(GO_get_activeSelf, cgo);
+            }
+            if (!active) continue; // children are inactive in hierarchy as well
+            if (colTypeObj && Comp_GetComponent.valid()) {
+                void* col = CallI<void*>(Comp_GetComponent, cur, colTypeObj);
+                if (col) {
+                    bool gotAll = false;
+                    if (Comp_GetComponents.valid()) {
+                        void* compsArr = CallI<void*>(Comp_GetComponents, cur, colTypeObj);
+                        if (compsArr) {
+                            uint32_t n = ArrayLength(compsArr);
+                            void** data = ArrayData(compsArr);
+                            if (data && n > 0) {
+                                if (n > 16) n = 16;
+                                void* found[16];
+                                for (uint32_t k = 0; k < n; k++) found[k] = data[k];
+                                for (uint32_t k = 0; k < n; k++) addAnyCollider(found[k]);
+                                gotAll = true;
+                            }
+                        }
+                    }
+                    if (!gotAll) addAnyCollider(col);
+                }
+            }
+            if (rbTypeObj && RB_set_detectCollisions.valid() && Comp_GetComponent.valid()) {
+                void* rb = CallI<void*>(Comp_GetComponent, cur, rbTypeObj);
+                if (rb) addRb(rb);
+            }
+            int cn = Tr_get_childCount.valid() ? CallI<int>(Tr_get_childCount, cur) : 0;
+            if (cn > 64) cn = 64;
+            if (Tr_GetChild.valid()) {
+                for (int i = 0; i < cn && stack.size() < 1024; i++) {
+                    void* ch = CallI<void*>(Tr_GetChild, cur, i);
+                    if (ch && ch != cur) stack.push_back(ch);
+                }
+            }
+        }
+    }
+    noclipVisitedTransforms = visitedCount;
+
+    // Explicit local rigidbodies that may not be reachable from the walked roots.
+    if (playerRb && IsAlive(playerRb)) addRb(playerRb);
+    if (isGt) {
+        void* gp = GtPlayer();
+        if (gp && gtPlayerCls) {
+            void* rb = GetInstObject(gp, gtPlayerCls, "<playerRigidBody>k__BackingField");
+            if (rb && IsAlive(rb)) addRb(rb);
+        }
+    } else if (isFg) {
+        void* fp = FgPlayer();
+        if (fp && fgPlayerCls) {
+            void* rb = GetInstObject(fp, fgPlayerCls, "bodyRigidbody");
+            if (rb && IsAlive(rb)) addRb(rb);
+        }
+    }
+    bool added = noclipCols.size() != colsBefore || noclipCCs.size() != ccsBefore ||
+                 noclipRbs.size() != rbsBefore;
+    if (!noclipScanLogged || added) {
+        noclipScanLogged = true;
+        Log("noclip: scan roots=%d visited=%d cols=%zu cc=%zu rbs=%zu",
+            noclipRootCount, noclipVisitedTransforms, noclipCols.size(), noclipCCs.size(), noclipRbs.size());
+    }
 }
 
 void Menu::NoclipTick() {
@@ -3671,304 +4034,34 @@ void Menu::NoclipTick() {
         noclipEngaged = true;
         noclipScanLogged = false;
         noclipNextScan = 0.f;
+        noclipNextReapply = 0.f;
         Log("noclip: engaged (right trigger held)");
     }
-    if (realNow >= noclipNextScan) {
-        noclipNextScan = realNow + 0.25f;
-        std::vector<void*> roots;
-        auto addRoot = [&](void* go) {
-            if (!go || !IsPlausibleObject(go) || !IsAlive(go)) return;
-            for (void* e : roots) if (e == go) return;
-            roots.push_back(go);
-        };
-        auto addCompRoot = [&](void* comp) {
-            if (!comp || !IsPlausibleObject(comp) || !IsAlive(comp)) return;
-            addRoot(CompGameObject(comp));
-        };
-        auto addTrRoot = [&](void* tr) {
-            if (!tr || !IsPlausibleObject(tr) || !IsAlive(tr)) return;
-            addRoot(CompGameObject(tr));
-        };
-        auto addObjFieldRoot = [&](void* inst, void* cls, const char* field) {
-            if (!inst || !cls || !IsPlausibleObject(inst) || !IsAlive(inst)) return;
-            void* obj = GetInstObject(inst, cls, field);
-            if (!obj || !IsPlausibleObject(obj) || !IsAlive(obj)) return;
-            addRoot(CompGameObject(obj));
-        };
-        auto addRawPtrRoot = [&](void* inst, int off) {
-            if (!inst || off < 0 || !IsPlausibleObject(inst) || !IsAlive(inst)) return;
-            // v5.0 crash hardening: verify the raw field address is mapped before
-            // dereferencing. A stale/mismatched class layout used to hand garbage
-            // pointers to CompGameObject/IsAlive and crash inside libil2cpp.
-            if (!IsReadableAddress(reinterpret_cast<char*>(inst) + off, sizeof(void*))) return;
-            void* obj = *reinterpret_cast<void**>(reinterpret_cast<char*>(inst) + off);
-            if (!obj || !IsPlausibleObject(obj) || !IsAlive(obj)) return;
-            // Could be a Collider/Transform/Rigidbody; CompGameObject returns null for non-components.
-            addRoot(CompGameObject(obj));
-        };
-        // Walk up from the local camera/player transforms so rigs whose root owns the
-        // collider hierarchy (Kord: Main Camera -> Camera Offset -> GorillaPlayer ->
-        // Gorilla Rig) are fully covered without any per-game bindings.
-        auto addAncestorRoots = [&](void* tr, int maxUp) {
-            void* cur = tr;
-            for (int i = 0; cur && i < maxUp; i++) {
-                if (!IsPlausibleObject(cur) || !IsAlive(cur)) break;
-                void* go = CompGameObject(cur);
-                if (!go || !IsPlausibleObject(go) || !IsAlive(go)) break;
-                std::string low = NameOf(go);
-                for (char& ch : low) if (ch >= 'A' && ch <= 'Z') ch = (char) (ch - 'A' + 'a');
-                if (low.find("scene") != std::string::npos || low.find("world") != std::string::npos ||
-                    low.find("environment") != std::string::npos || low.find("level") != std::string::npos ||
-                    low.find("room") != std::string::npos || low.find("network") != std::string::npos ||
-                    low.find("manager") != std::string::npos)
-                    break;
-                addRoot(go);
-                void* parent = GetParent(cur);
-                if (!parent || !IsPlausibleObject(parent) || !IsAlive(parent)) break;
-                if (ChildCount(parent) > 48) break; // never pull in a scene-wide parent
-                cur = parent;
-            }
-        };
-        if (playerGO && IsAlive(playerGO)) addRoot(playerGO);
-        if (playerT && IsAlive(playerT)) addAncestorRoots(playerT, 6);
-        if (camT && IsAlive(camT)) addAncestorRoots(camT, 6);
-        if (isGt) {
-            if (void* gp = GtPlayer()) {
-                addCompRoot(gp);
-                addAncestorRoots(CompTransform(gp), 4);
-            }
-            if (void* gr = GtLocalRig()) {
-                addCompRoot(gr);
-                addAncestorRoots(CompTransform(gr), 4);
-            }
-            if (void* gt = GtTagger()) {
-                addCompRoot(gt);
-                addAncestorRoots(CompTransform(gt), 4);
-                if (gtTaggerCls) addObjFieldRoot(gt, gtTaggerCls, "offlineVRRig");
-            }
-        } else if (isTdib) {
-            if (void* tp = TdibPlayer()) {
-                addCompRoot(tp);
-                addObjFieldRoot(tp, tdibPlayerCls, "headCollider");
-                addObjFieldRoot(tp, tdibPlayerCls, "bodyCollider");
-                addObjFieldRoot(tp, tdibPlayerCls, "playerRigidBody");
-                addTrRoot(GetInstObject(tp, tdibPlayerCls, "leftHandFollower"));
-                addTrRoot(GetInstObject(tp, tdibPlayerCls, "rightHandFollower"));
-                addTrRoot(GetInstObject(tp, tdibPlayerCls, "leftHandTransform"));
-                addTrRoot(GetInstObject(tp, tdibPlayerCls, "rightHandTransform"));
-            }
-            if (void* rig = TdibLocalRig()) {
-                addCompRoot(rig);
-                addObjFieldRoot(rig, tdibRigCls, "head");
-                addObjFieldRoot(rig, tdibRigCls, "leftInteractor");
-                addObjFieldRoot(rig, tdibRigCls, "rightInteractor");
-                addTrRoot(GetInstObject(rig, tdibRigCls, "leftIKTarget"));
-                addTrRoot(GetInstObject(rig, tdibRigCls, "rightIKTarget"));
-            }
-            if (void* mgr = TdibManager()) {
-                addObjFieldRoot(mgr, tdibMgrCls, "Head");
-                addObjFieldRoot(mgr, tdibMgrCls, "LeftHand");
-                addObjFieldRoot(mgr, tdibMgrCls, "RightHand");
-                addObjFieldRoot(mgr, tdibMgrCls, "LocalPlayer");
-            }
-            if (void* ht = FindHandTransform(true)) addTrRoot(ht);
-            if (void* ht = FindHandTransform(false)) addTrRoot(ht);
-            if (camT && IsAlive(camT)) addTrRoot(camT);
-        } else if (isDumb) {
-            if (void* dp = DumbPlayer()) {
-                addCompRoot(dp);
-                // Dumb Fun Sandbox Player raw layout: headCollider +0x20, bodyCollider +0x28,
-                // leftHandFollower +0x30, rightHandFollower +0x38, rightHandTransform +0x40,
-                // leftHandTransform +0x48, Rigidbody +0x78.
-                addRawPtrRoot(dp, 0x20);
-                addRawPtrRoot(dp, 0x28);
-                addRawPtrRoot(dp, 0x30);
-                addRawPtrRoot(dp, 0x38);
-                addRawPtrRoot(dp, 0x40);
-                addRawPtrRoot(dp, 0x48);
-                addRawPtrRoot(dp, 0x78);
-            }
-            if (void* ht = FindHandTransform(true)) addTrRoot(ht);
-            if (void* ht = FindHandTransform(false)) addTrRoot(ht);
-            if (camT && IsAlive(camT)) addTrRoot(camT);
-        } else if (isKord) {
-            if (void* kp = KordPlayer()) {
-                addCompRoot(kp);
-                addAncestorRoots(CompTransform(kp), 6);
-                if (kordPlayerCls) {
-                    addObjFieldRoot(kp, kordPlayerCls, "headCollider");
-                    addObjFieldRoot(kp, kordPlayerCls, "bodyCollider");
-                    addObjFieldRoot(kp, kordPlayerCls, "leftHandFollower");
-                    addObjFieldRoot(kp, kordPlayerCls, "rightHandFollower");
-                    addObjFieldRoot(kp, kordPlayerCls, "leftHandTransform");
-                    addObjFieldRoot(kp, kordPlayerCls, "rightHandTransform");
-                }
-            }
-            if (void* av = KordLocalAvatar()) {
-                addCompRoot(av);
-                addAncestorRoots(CompTransform(av), 4);
-            }
-            if (void* ht = FindHandTransform(true)) addTrRoot(ht);
-            if (void* ht = FindHandTransform(false)) addTrRoot(ht);
-            if (camT && IsAlive(camT)) addTrRoot(camT);
-        } else if (isAc) {
-            if (void* ap = AcLocalPlayer()) {
-                addCompRoot(ap);
-                addAncestorRoots(CompTransform(ap), 6);
-            }
-            if (void* an = AcLocalNetPlayer()) {
-                addCompRoot(an);
-                addAncestorRoots(CompTransform(an), 6);
-            }
-            if (void* ht = FindHandTransform(true)) addTrRoot(ht);
-            if (void* ht = FindHandTransform(false)) addTrRoot(ht);
-        } else {
-            // Kord / generic fallback: classic GorillaLocomotion.Player when resolvable
-            // (obfuscated builds like Kord ship decoy classes, so validate the fields).
-            static void* locoCls = nullptr;
-            static bool locoTried = false;
-            if (!locoTried) {
-                locoTried = true;
-                void* c = FindClass("GorillaLocomotion", "Player");
-                if (c && (FindField(c, "headCollider") || FindField(c, "bodyCollider"))) locoCls = c;
-            }
-            if (locoCls) {
-                for (void* p : FindObjectsOfType(locoCls)) {
-                    if (!p || !IsAlive(p)) continue;
-                    addCompRoot(p);
-                    addAncestorRoots(CompTransform(p), 6);
-                    addObjFieldRoot(p, locoCls, "headCollider");
-                    addObjFieldRoot(p, locoCls, "bodyCollider");
-                    addObjFieldRoot(p, locoCls, "leftHandFollower");
-                    addObjFieldRoot(p, locoCls, "rightHandFollower");
-                    addObjFieldRoot(p, locoCls, "leftHandTransform");
-                    addObjFieldRoot(p, locoCls, "rightHandTransform");
-                }
-            }
-            if (void* fp = FgPlayer()) {
-                addCompRoot(fp);
-                // Fearing Gorilla Player raw layout: headCollider +0x20, bodyCollider +0x28,
-                // leftHandFollower +0x30, rightHandFollower +0x38, rightHandTransform +0x40,
-                // leftHandTransform +0x48, Rigidbody +0x178 (obfuscated field name).
-                addRawPtrRoot(fp, 0x20);
-                addRawPtrRoot(fp, 0x28);
-                addRawPtrRoot(fp, 0x30);
-                addRawPtrRoot(fp, 0x38);
-                addRawPtrRoot(fp, 0x40);
-                addRawPtrRoot(fp, 0x48);
-                addRawPtrRoot(fp, 0x178);
-            }
-            if (void* fr = FgRig()) {
-                addCompRoot(fr);
-                // Rig raw layout: rightHand +0x28, leftHand +0x30, head +0x20, turnRoot +0x88.
-                addRawPtrRoot(fr, 0x20);
-                addRawPtrRoot(fr, 0x28);
-                addRawPtrRoot(fr, 0x30);
-                addRawPtrRoot(fr, 0x88);
-            }
-            if (void* ht = FindHandTransform(true)) { addTrRoot(ht); addAncestorRoots(ht, 3); }
-            if (void* ht = FindHandTransform(false)) { addTrRoot(ht); addAncestorRoots(ht, 3); }
+    if (realNow >= noclipNextScan) NoclipScan();
+    // Re-disable anything the game re-enabled. 10 Hz is plenty and keeps the
+    // per-frame cost near zero; all entries are pinned so the liveness check is cheap.
+    if (realNow >= noclipNextReapply) {
+        noclipNextReapply = realNow + 0.1f;
+        for (auto& e : noclipCols) {
+            if (!e.ptr) continue;
+            if (!(e.handle ? IsAlivePinned(e.ptr) : IsAlive(e.ptr))) continue;
+            if (Col_get_enabled.valid() && Col_set_enabled.valid() && CallI<bool>(Col_get_enabled, e.ptr))
+                CallI<void>(Col_set_enabled, e.ptr, false);
         }
-        // Also include the player's direct children GOs (hand colliders parented under the rig).
-        for (size_t ri = 0; ri < roots.size() && ri < 24; ri++) {
-            void* rtr = GOTransform(roots[ri]);
-            if (!rtr) continue;
-            int cc = ChildCount(rtr);
-            for (int ci = 0; ci < cc && ci < 32; ci++) {
-                void* child = GetChild(rtr, ci);
-                if (!child || !IsPlausibleObject(child)) continue;
-                void* cgo = CompGameObject(child);
-                if (cgo && IsPlausibleObject(cgo) && IsAlive(cgo)) {
-                    bool dup = false;
-                    for (void* e : roots) if (e == cgo) { dup = true; break; }
-                    if (!dup && roots.size() < 96) roots.push_back(cgo);
-                }
-            }
+        for (auto& e : noclipCCs) {
+            if (!e.ptr) continue;
+            if (!(e.handle ? IsAlivePinned(e.ptr) : IsAlive(e.ptr))) continue;
+            if (CC_set_detectCollisions.valid()) CallI<void>(CC_set_detectCollisions, e.ptr, false);
+            if (CC_set_enableOverlapRecovery.valid()) CallI<void>(CC_set_enableOverlapRecovery, e.ptr, false);
         }
-
-        // Gather scene components ONCE per scan instead of calling FindObjectsOfType per root.
-        std::vector<void*> allCCs = cCharacterController ? FindObjectsOfType(cCharacterController) : std::vector<void*>{};
-        std::vector<void*> allCols = cCollider ? FindObjectsOfType(cCollider) : std::vector<void*>{};
-        std::vector<void*> allRbs = cRigidbody ? FindObjectsOfType(cRigidbody) : std::vector<void*>{};
-        auto inRoot = [&](void* comp, void* rootGo, void* rootTr) -> bool {
-            if (!IsPlausibleObject(comp) || !IsAlive(comp)) return false;
-            void* cgo = CompGameObject(comp);
-            if (!cgo || !IsPlausibleObject(cgo) || !IsAlive(cgo)) return false;
-            if (cgo == rootGo) return true;
-            void* tr = GOTransform(cgo);
-            for (int depth = 0; tr && depth < 128; depth++) {
-                void* parent = GetParent(tr);
-                if (!parent) break;
-                if (parent == rootTr) return true;
-                tr = parent;
-            }
-            return false;
-        };
-        for (void* go : roots) {
-            void* rootTr = GOTransform(go);
-            if (!rootTr) continue;
-            for (void* cc : allCCs) {
-                if (!cc || !IsAlive(cc) || !inRoot(cc, go, rootTr)) continue;
-                bool dup = false;
-                for (void* e : noclipCCs) if (e == cc) { dup = true; break; }
-                if (dup) continue;
-                bool prev = CCGetDetectCollisions(cc);
-                noclipCCPrev.push_back({cc, prev});
-                noclipCCs.push_back(cc);
-                CCSetDetectCollisions(cc, false);
-                CCSetOverlapRecovery(cc, false);
-            }
-            for (void* c : allCols) {
-                if (!c || !IsAlive(c) || !inRoot(c, go, rootTr)) continue;
-                bool isCc = false;
-                for (void* cc : noclipCCs) if (cc == c) { isCc = true; break; }
-                if (isCc) continue;
-                bool dup = false;
-                for (void* e : disabledColliders) if (e == c) { dup = true; break; }
-                if (dup) continue;
-                if (ColGetEnabled(c)) {
-                    ColSetEnabled(c, false);
-                    disabledColliders.push_back(c);
-                }
-            }
-            for (void* rb : allRbs) {
-                if (!rb || !IsAlive(rb) || !inRoot(rb, go, rootTr)) continue;
-                bool dup = false;
-                for (auto& e : noclipRbPrev) if (e.first == rb) { dup = true; break; }
-                if (dup) continue;
-                bool prev = RBGetDetectCollisions(rb);
-                noclipRbPrev.push_back({rb, prev});
-                RBSetDetectCollisions(rb, false);
-            }
-        }
-        void* rbs[] = {playerRb, nullptr};
-        if (isGt) { void* gp = GtPlayer(); if (gp && gtPlayerCls) rbs[1] = GetInstObject(gp, gtPlayerCls, "<playerRigidBody>k__BackingField"); }
-        else { void* fp = FgPlayer(); if (fp && fgPlayerCls) rbs[1] = GetInstObject(fp, fgPlayerCls, "bodyRigidbody"); }
-        for (void* rb : rbs) {
-            if (!rb || !IsAlive(rb)) continue;
-            bool dup = false;
-            for (auto& e : noclipRbPrev) if (e.first == rb) { dup = true; break; }
-            if (dup) continue;
-            bool prev = RBGetDetectCollisions(rb);
-            noclipRbPrev.push_back({rb, prev});
-            RBSetDetectCollisions(rb, false);
-        }
-        if (!noclipScanLogged) {
-            noclipScanLogged = true;
-            Log("noclip: roots=%zu colliders=%zu cc=%zu rbs=%zu", roots.size(), disabledColliders.size(),
-                noclipCCs.size(), noclipRbPrev.size());
+        for (auto& e : noclipRbs) {
+            if (!e.ptr) continue;
+            if (!(e.handle ? IsAlivePinned(e.ptr) : IsAlive(e.ptr))) continue;
+            if (RB_set_detectCollisions.valid() &&
+                (!RB_get_detectCollisions.valid() || CallI<bool>(RB_get_detectCollisions, e.ptr)))
+                CallI<void>(RB_set_detectCollisions, e.ptr, false);
         }
     }
-    // Re-disable anything the game re-enabled (this is what made the old noclip fail).
-    for (void* c : disabledColliders)
-        if (c && IsAlive(c) && ColGetEnabled(c)) ColSetEnabled(c, false);
-    for (void* cc : noclipCCs)
-        if (cc && IsAlive(cc)) {
-            CCSetDetectCollisions(cc, false);
-            CCSetOverlapRecovery(cc, false);
-        }
-    for (auto& e : noclipRbPrev)
-        if (e.first && IsAlive(e.first)) RBSetDetectCollisions(e.first, false);
 
     // Optional direct stick movement: guarantees you can travel through geometry even if
     // the game's own locomotion refuses to move without colliders.
@@ -4298,10 +4391,10 @@ void Menu::UpdateUiAnchor() {
         if (lx < minX) lx = minX; else if (lx > maxX) lx = maxX;
         if (lz < 0.30f) lz = 0.30f;
 
-        // v4.9.3: is the free fingertip near/pressing the panel? (Uses last frame's
-        // fingertip sample; HandTouchLocal runs right after this in Tick.) While it is,
+        // v4.9.3: is the free hand near/pressing the panel? (Uses last frame's
+        // hand point sample; HandTouchLocal runs right after this in Tick.) While it is,
         // the panel pose is frozen in world space so holding-hand tremble cannot slide
-        // controls out from under the fingertip mid-tap.
+        // controls out from under the free hand mid-tap.
         bool fingerNear = false;
         if (uiTouchPointValid && uiRootTr && IsAlive(uiRootTr)) {
             float scNow = uiRootScaleApplied > 1e-7f ? uiRootScaleApplied
@@ -4313,7 +4406,7 @@ void Menu::UpdateUiAnchor() {
                          tz < 0.12f && tz > -0.34f;
         }
         if (hhLocked) {
-            // Stay locked while the fingertip is near and the holding hand has not been
+            // Stay locked while the free hand is near and the holding hand has not been
             // moved deliberately (> 14 cm) to reposition the panel.
             if (fingerNear && realNow >= hhRelockAt && Distance(hp, hhLockHandPos) <= 0.14f) {
                 SetPosition(uiRootTr, hhLockPos);
@@ -4345,7 +4438,7 @@ void Menu::UpdateUiAnchor() {
         SetRotation(uiRootTr, camRot);
         if (fingerNear && realNow >= hhRelockAt) {
             // Lock the exact pose we just placed the panel at; it stays frozen until the
-            // fingertip leaves or the holding hand is moved deliberately.
+            // free hand leaves or the holding hand is moved deliberately.
             hhLocked = true;
             hhLockPos = pos;
             hhLockRot = camRot;
