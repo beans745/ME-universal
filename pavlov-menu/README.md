@@ -10,6 +10,57 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## What's new in v0.2.8
+
+Injector path fix for testing on other headsets and profiles. No mod, menu or
+native library changes: the stripped arm64-v8a library is byte-identical to
+v0.2.7 (1,006,880 bytes, MD5 `6eb6b4854f243dbb14012cf71cd86642`, SHA-256
+`526ba58200315de1de1b3e830f0735c2ffe44ad89d261c10d2a7a590f1330af1`), and the
+registry is unchanged at **13 categories / 142 mods**.
+
+- **Reported failure:** on a tester's headset the injector stopped at
+  `open /data/user/10/com.vankrupt.pavlov/files/libIIPavlovMenu.so failed fd=-1 errno=2`,
+  `lib written 1006880 bytes ok=false`, `lib-ready ok=False`, and exited with
+  code 2.
+- **Root causes (injector only):**
+  1. `frida/pavlov_test.py` resolved the app data dir with
+     `adb shell readlink -f /data/data/com.vankrupt.pavlov/files`. The `adb
+     shell` user cannot traverse app-private data directories (mode 0700), so
+     the command returns nothing and the harness always fell back to the
+     hardcoded `/data/user/10/com.vankrupt.pavlov/files`. On a headset where
+     Pavlov runs under the main user (`/data/user/0`) or another profile that
+     path does not exist, so `open(..., O_CREAT)` returns `ENOENT` (`errno=2`).
+  2. `ensureDir()` in `frida/pavlov_spawn.js` was defined but never called.
+     Even on a user-10 headset, a fresh install or cleared app data has no
+     `files/` subdirectory until the game creates it, so the spawn-time write
+     would fail with `ENOENT` there too.
+- **Fix:**
+  - `pavlov_spawn.js` now resolves the real per-user data path inside
+    Pavlov's own process from `/proc/self/status` (`Uid` ->
+    `/data/user/<user>/<pkg>/files/...`), so user 0, user 10 and other
+    profiles all work. Candidates are tried in order: the UID-derived
+    `/data/user/<user>/...` path, `/data/data/<pkg>/files/...`, then the path
+    supplied by the harness. Before writing, it calls `ensureDir()` so a
+    missing `files/` directory is created by the app process itself. The
+    library is dlopen'd only after a successful write; the selected path is
+    logged as `lib path ...` and returned as `rpc.exports.state().libPath`.
+  - `pavlov_test.py` now logs its path as a fallback
+    (`app lib fallback: ...`) because the real per-user path is resolved
+    in-process from the app UID.
+- **Validation:** `node --check frida/pavlov_spawn.js` and `py_compile` pass;
+  the static v0.2.8 audit verifies UID-based path resolution, `ensureDir()`
+  before the write, candidate ordering, log lines and README notes. Live
+  startup on the user-10 test headset was re-verified with the new loader:
+  `lib path /data/user/10/com.vankrupt.pavlov/files/libIIPavlovMenu.so`, no
+  mkdir error, `lib written 1006880 bytes ok=true`, `dlopen ok`,
+  `fire hook attached in libUnreal.so @ +0x4667e68`, `libReady=true`,
+  `bound=true`, `fireHooked=true`, UE `mapped=23/23`, `tracked=121`. Creating
+  and removing a directory from Pavlov's UID through the Frida session also
+  succeeded. The user-0 / missing-`files/` scenario reported by the tester
+  could not be reproduced on this user-10 headset, so it was validated from
+  the UID-derived path logic and the in-process `mkdir` check rather than a
+  live user-0 run.
+
 ## What's new in v0.2.7
 
 Aimbot / Silent Aim fix at the authoritative bullet-spawn call plus a full
@@ -491,6 +542,7 @@ load, Quest 3S / Android 14):
 | Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2) | Verified live (v0.2.2 registry); v0.2.3 (100 mods), v0.2.4 (104 mods), v0.2.5 (123 mods, 13 categories), v0.2.6 (142 mods, 13 categories) and v0.2.7 (142 mods, fire hook + ESP rework) statically checked only |
 | v0.2.7 startup: spawn-time load, `libUnreal.so+0x4667e68` fire hook attach (`fireHooked: true`, log `fire hook attached ...`, no signature mismatch), harness-opened menu rendering (`visible=1`, layers advancing, no logged errors), Main-tab Aimbot quick card toggled via `/click` with live status `fire=0/0/0 fh=1` | Verified live (startup / lobby) |
 | v0.2.7 fire-time aim override (`fire=` counters in a match) and reworked ESP visuals | Implemented; in-match firing and ESP visuals pending a real private/offline match (harness cannot enter a match or pull the trigger) |
+| v0.2.8 injector path fix: in-process UID path resolution, `lib path /data/user/10/...`, `lib written ... ok=true`, `dlopen ok`, `fireHooked=true`, UE `mapped=23/23`, `tracked=121` | Verified live (v0.2.8 on user-10 headset); user-0 / missing `files/` scenario covered by UID-derived path and in-process mkdir check, not reproduced live here |
 | Gameplay cost with Aimbot active in lobby (menu closed): ~71.5 FPS vs ~73.7 FPS idle | Verified live |
 | ESP markers/skeletons, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields and live-linked bullet/skeleton paths; pending a real private match because the tested lobby only had ghost pawns (no `AvatarComp`, no held guns, no live bullets, only a ~999 m ghost outside the FOV/distance clamp) |
 
@@ -599,7 +651,8 @@ python frida\pavlov_inject.py --serial 192.168.137.108:5555
 ## Running the live test harness
 
 Requirements: a rooted Quest/Android headset with ADB access, Pavlov Shack
-(`com.vankrupt.pavlov`) installed for the headset user (default user 10),
+(`com.vankrupt.pavlov`) installed for any headset user (the app data path is
+resolved in-process from the app UID),
 Python 3 with the `frida` module, and `adb` in `PATH`. The default ADB serial
 is `10.0.0.49:5555`; pass `--serial` for another device.
 
@@ -755,14 +808,22 @@ written.
   and status `fire=`/`fh=`), `fireHooked` in RPC state, ESP rework constants
   (1.2px outline, 2.3px halo, 1.9px brackets, 1.1px skeleton, 3px health bar,
   1.0px tracer, 17px/14px text) and the v0.2.7 README section.
+- Static v0.2.8 audit (`check_v028_static.py`): verifies UID-based runtime
+  path resolution (`/proc/self/status` with explicit `readText(4096)`),
+  `ensureDir()` before `writeBytes`, candidate order (`/data/user/<uid>`,
+  `/data/data`, harness fallback), the `lib path` log and `libPath` state,
+  unchanged library hash and the v0.2.8 README section.
 - v0.2.3 through v0.2.6 were not tested on a live device (compile, static
   checks and offline simulation only). For v0.2.7, startup/hook attach, menu
   rendering and the combat status line (`fire=0/0/0 fh=1`) were verified live
-  on device in the lobby; in-match firing and ESP visuals were not.
+  on device in the lobby; in-match firing and ESP visuals were not. For
+  v0.2.8, the new injector path resolution and load were verified live on the
+  user-10 headset; the user-0 / missing-`files/` scenario was not reproduced
+  live here.
 
 ## Release artifacts
 
-For the `pavlov-v0.2.7` pre-release:
+For the `pavlov-v0.2.8` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)

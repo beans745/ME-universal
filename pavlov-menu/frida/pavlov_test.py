@@ -118,11 +118,14 @@ class Runner:
             self.add_log("adb", f"force-stop rc={r.returncode} {r.stderr.strip()}")
             time.sleep(0.6)
 
+        # `adb shell` cannot traverse app-private data dirs (0700), so
+        # readlink usually fails. The Frida script resolves the real per-user
+        # path in-process from its UID and falls back to this path.
         data_dir = adb("shell", "readlink -f /data/data/%s/files" % PKG).stdout.strip()
         if not data_dir or not data_dir.startswith("/data/"):
             data_dir = "/data/user/10/%s/files" % PKG
         app_lib = f"{data_dir}/libIIPavlovMenu.so"
-        self.add_log("info", f"app lib path: {app_lib}")
+        self.add_log("info", f"app lib fallback: {app_lib} (per-user path resolved in-process)")
 
         self.dev = frida.get_device_manager().add_remote_device(f"127.0.0.1:{args.port}")
         launched_via_am = False

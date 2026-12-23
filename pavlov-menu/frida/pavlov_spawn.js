@@ -6,8 +6,8 @@
 function log(s) { send({ t: 'log', m: String(s) }); }
 function dbg(s) { send({ t: 'dbg', m: String(s) }); }
 
-const LIB_PATH = '__LIB_PATH__';
-const LIB_DIR = LIB_PATH.substring(0, LIB_PATH.lastIndexOf('/'));
+const DEFAULT_LIB_PATH = '__LIB_PATH__';
+let LIB_PATH = DEFAULT_LIB_PATH;
 
 let pvBind = null, pvXrWrapper = null, pvVkWrap = null, pvDebug = null;
 let pvStop = null, pvShow = null, pvToggle = null, pvVisible = null, pvClick = null;
@@ -32,12 +32,46 @@ function errno() {
   } catch (e) { return -998; }
 }
 
+// pavlov_test.py can only pass a best-effort path because `adb shell` cannot
+// traverse app-private data dirs (0700). Resolve the real profile path inside
+// Pavlov's own process from its UID (Android multiuser: uid = user * 100000 +
+// appId) so user 0, user 10 and other profiles all work.
+function runtimeUserId() {
+  try {
+    const f = new File('/proc/self/status', 'r');
+    const s = f.readText(4096);
+    f.close();
+    const m = /^Uid:\s*(\d+)/m.exec(s);
+    if (!m) return -1;
+    const uid = parseInt(m[1], 10);
+    if (uid >= 100000) return Math.floor(uid / 100000);
+    if (uid >= 10000) return 0;
+  } catch (e) { log('uid probe failed: ' + e); }
+  return -1;
+}
+
+function libCandidates() {
+  const out = [];
+  const m = /^\/data\/(?:data|user\/\d+)\/([^\/]+)\/files\/([^\/]+)$/.exec(DEFAULT_LIB_PATH);
+  if (m) {
+    const uid = runtimeUserId();
+    if (uid >= 0) out.push('/data/user/' + uid + '/' + m[1] + '/files/' + m[2]);
+    out.push('/data/data/' + m[1] + '/files/' + m[2]);
+  }
+  out.push(DEFAULT_LIB_PATH);
+  return out.filter(function (p, i) { return out.indexOf(p) === i; });
+}
+
 function ensureDir(path) {
   try {
     const mkdir = new NativeFunction(libc().getExportByName('mkdir'), 'int', ['pointer', 'int']);
     const r = mkdir(Memory.allocUtf8String(path), 0x1ff);
-    log('mkdir ' + path + ' -> ' + r + ' errno=' + (r === 0 ? 0 : errno()));
-  } catch (e) { log('mkdir ' + path + ' err ' + e); }
+    if (r === 0) { log('mkdir ' + path + ' ok'); return true; }
+    const e = errno();
+    if (e === 17) return true; // EEXIST
+    log('mkdir ' + path + ' failed errno=' + e);
+    return false;
+  } catch (e) { log('mkdir ' + path + ' err ' + e); return false; }
 }
 
 function writeBytes(path, bytes) {
@@ -117,9 +151,20 @@ recv('lib', function (msg, data) {
   try {
     if (!data) { log('lib recv: no data'); send({ t: 'lib-ready', ok: false }); return; }
     const bytes = data instanceof ArrayBuffer ? data : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
-    const ok = writeBytes(LIB_PATH, bytes);
+    const cands = libCandidates();
+    let ok = false;
+    for (let i = 0; i < cands.length && !ok; i++) {
+      const path = cands[i];
+      const dir = path.substring(0, path.lastIndexOf('/'));
+      if (!ensureDir(dir)) continue;
+      ok = writeBytes(path, bytes);
+      if (ok) LIB_PATH = path;
+    }
     log('lib written ' + bytes.byteLength + ' bytes ok=' + ok);
-    if (ok) initLib();
+    if (ok) {
+      log('lib path ' + LIB_PATH);
+      initLib();
+    }
     send({ t: 'lib-ready', ok: ok && libReady });
   } catch (e) {
     log('lib recv error: ' + e.stack);
