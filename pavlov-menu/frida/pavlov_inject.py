@@ -285,7 +285,7 @@ def main() -> int:
 
     print("Injecting ME (Pavlov) at spawn ...")
     print("Keep this window open while playing. Close it or press Ctrl+C to detach.")
-    print("In the headset: A opens the menu, right trigger clicks, right thumbstick scrolls.")
+    print("In the headset: Y (left controller) opens the menu, right trigger clicks, right thumbstick scrolls.")
     print()
     try:
         rc = subprocess.call(cmd, cwd=str(PAVLOV_DIR))

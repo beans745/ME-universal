@@ -50,7 +50,7 @@ namespace {
 
 std::recursive_mutex g_queueMutex, g_stateMutex;
 std::atomic<bool> g_enabled{true};
-std::atomic<bool> g_visible{false};   // menu starts closed; press right A to open
+std::atomic<bool> g_visible{false};   // menu starts closed; press left Y to open
 std::atomic<unsigned> g_rendered{0}, g_queueSubmits{0}, g_layersInjected{0};
 std::string g_error = "Waiting for OpenXR session";
 
@@ -95,7 +95,7 @@ bool g_ownSuggestLogged = false;
 std::vector<std::pair<XrAction, XrPath>> g_ownBindings;
 XrPath g_touchProfilePath = XR_NULL_PATH, g_touchPlusProfilePath = XR_NULL_PATH;
 bool g_ownBindingsMerged = false;
-bool g_dbgOwnA = false, g_dbgGameA = false;
+bool g_dbgOwnY = false, g_dbgGameY = false;
 float g_dbgOwnRt = 0.f, g_dbgGameRt = 0.f;
 
 bool g_focused = false, g_backend = false, g_failed = false;
@@ -111,7 +111,7 @@ struct InputSample {
     float lt = 0, rt = 0, lg = 0, rg = 0;
     unsigned buttons = 0;
 } g_input;
-bool g_aOwned = false;  // A press was consumed by the menu; keep suppressing until release
+bool g_yOwned = false;  // Y press was consumed by the menu; keep suppressing until release
 
 std::unordered_map<XrAction, std::vector<XrPath>> g_actionPaths;
 
@@ -155,6 +155,7 @@ std::atomic<unsigned> g_espRendered{0}, g_espLayersInjected{0};
 XrTime g_espViewsTime = 0;
 int g_espEyeCount = 0;
 bool g_espFailed = false;
+bool g_espFrameReady = false;  // swapchains hold a complete ESP pass for this displayTime
 float g_espRenderMs = 0;
 XrPosef g_panelPose{{0, 0, 0, 1}, {0, 0, 0}};
 XrPosef g_panelAnchorPose{{0, 0, 0, 1}, {0, 0, 0}};
@@ -299,6 +300,7 @@ void cleanup() {
     g_espLayersInjected = 0;
     g_espRenderMs = 0;
     g_espFailed = false;
+    g_espFrameReady = false;
     // Only the overlay owns its own action spaces; game spaces belong to the
     // game/session and are merely forgotten here so we never double-destroy.
     for (XrSpace* space : {&g_ownLeftGripSpace, &g_ownLeftAimSpace, &g_ownRightGripSpace, &g_ownRightAimSpace,
@@ -313,7 +315,7 @@ void cleanup() {
     g_panelAnchorValid = false;
     g_pointerHit = false;
     g_clickArmed = false;
-    g_aOwned = false;
+    g_yOwned = false;
     g_rendered = 0;
 }
 
@@ -935,38 +937,91 @@ double g_espCamT[3] = {0, 0, 0};
 XrVector3f g_espCamFwd{1, 0, 0}, g_espCamRight{0, 1, 0}, g_espCamUp{0, 0, 1};
 bool g_espMapValid = false;
 
-XrQuaternionf q_normalize(XrQuaternionf q) {
-    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-    if (!(n > 1e-6f)) return {0, 0, 0, 1};
-    return {q.x / n, q.y / n, q.z / n, q.w / n};
+// Render budgets and palette. The SDK caps its target list at 48; the overlay
+// renders at most that many nearest-first markers per eye and guards the draw
+// list with a soft vertex budget (decorations shed) and a hard budget (far
+// markers stop) so dense lobbies never build a huge ImGui draw list in one go.
+constexpr int kEspMaxTargets = 48;
+constexpr int kEspSoftVtxBudget = 20000;
+constexpr int kEspHardVtxBudget = 42000;
+constexpr int kEspAbortVtxBudget = 60000;  // absolute safety stop, well below the 16-bit index limit
+constexpr float kEspMinBoxHeight = 12.f;
+constexpr ImU32 kEspEnemyRgb = IM_COL32(255, 86, 92, 255);
+constexpr ImU32 kEspTeamRgb = IM_COL32(92, 232, 152, 255);
+constexpr ImU32 kEspDeadRgb = IM_COL32(158, 164, 180, 255);
+constexpr ImU32 kEspHpHighRgb = IM_COL32(92, 236, 122, 255);
+constexpr ImU32 kEspHpMidRgb = IM_COL32(255, 200, 70, 255);
+constexpr ImU32 kEspHpLowRgb = IM_COL32(255, 80, 80, 255);
+constexpr ImU32 kEspInkRgb = IM_COL32(0, 0, 0, 255);
+constexpr ImU32 kEspPillRgb = IM_COL32(4, 6, 10, 255);
+constexpr ImU32 kEspDistanceRgb = IM_COL32(232, 238, 250, 255);
+
+ImU32 esp_col(ImU32 rgb, int alpha) {
+    const int a = std::clamp(alpha, 0, 255);
+    return (rgb & 0x00FFFFFFu) | (ImU32(a) << 24);
 }
 
-void configure_esp_eye(int e, const XrPosef& pose, const XrFovf& fov) {
-    EspEyeFrame& E = g_espEyes[e];
-    E.pose = pose;
-    E.fov = fov;
-    E.F = v_rot(pose.orientation, {0, 0, -1});
-    E.R = v_rot(pose.orientation, {1, 0, 0});
-    E.U = v_rot(pose.orientation, {0, 1, 0});
+bool esp_vec3_finite(const float p[3]) {
+    return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+}
+
+// Full strength up close, easing to 40% by 260 m so distant markers remain
+// legible without competing with nearby threats.
+float esp_distance_fade(float distanceM) {
+    if (!(distanceM > 45.f)) return 1.f;
+    const float t = std::clamp((distanceM - 45.f) / 215.f, 0.f, 1.f);
+    const float eased = t * t * (3.f - 2.f * t);
+    return 1.f - 0.60f * eased;
+}
+
+bool q_normalize(XrQuaternionf& q) {
+    const float n2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    if (!(n2 > 1e-8f) || !std::isfinite(n2)) return false;
+    const float inv = 1.f / std::sqrt(n2);
+    q.x *= inv;
+    q.y *= inv;
+    q.z *= inv;
+    q.w *= inv;
+    return true;
+}
+
+bool configure_esp_eye(int e, const XrPosef& pose, const XrFovf& fov) {
+    if (e < 0 || e >= 2) return false;
+    const XrVector3f& p = pose.position;
+    XrQuaternionf q = pose.orientation;
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) return false;
+    if (!std::isfinite(fov.angleLeft) || !std::isfinite(fov.angleRight) || !std::isfinite(fov.angleUp) ||
+        !std::isfinite(fov.angleDown))
+        return false;
+    if (!q_normalize(q)) return false;
     const float lim = 1.52f;
     auto tt = [&](float a) { return std::tan(std::clamp(a, -lim, lim)); };
     float tanL = tt(fov.angleLeft), tanR = tt(fov.angleRight);
     float tanU = tt(fov.angleUp), tanD = tt(fov.angleDown);
     if (tanL > tanR) std::swap(tanL, tanR);
     if (tanD > tanU) std::swap(tanD, tanU);
-    if (tanR - tanL < 0.2f) {
+    if (!(tanR - tanL >= 0.2f)) {
         tanL = -1.f;
         tanR = 1.f;
     }
-    if (tanU - tanD < 0.2f) {
+    if (!(tanU - tanD >= 0.2f)) {
         tanD = -1.f;
         tanU = 1.f;
     }
+    if (!std::isfinite(tanL) || !std::isfinite(tanR) || !std::isfinite(tanU) || !std::isfinite(tanD)) return false;
+    EspEyeFrame& E = g_espEyes[e];
+    E.pose = pose;
+    E.pose.orientation = q;
+    E.fov = fov;
+    E.F = v_rot(q, {0, 0, -1});
+    E.R = v_rot(q, {1, 0, 0});
+    E.U = v_rot(q, {0, 1, 0});
     E.tanL = tanL;
     E.tanR = tanR;
     E.tanU = tanU;
     E.tanD = tanD;
     E.valid = true;
+    return true;
 }
 
 bool locate_esp_views(XrTime time) {
@@ -974,8 +1029,25 @@ bool locate_esp_views(XrTime time) {
     g_espEyeCount = 0;
     g_espMapValid = false;
     g_espViewsTime = 0;
+
     double camT[3] = {0, 0, 0}, camQ[4] = {0, 0, 0, 1};
-    const bool haveCam = pvsdk::esp_camera(camT, camQ);
+    bool haveCam = pvsdk::esp_camera(camT, camQ);
+    if (haveCam) {
+        for (int i = 0; i < 3; ++i) haveCam = haveCam && std::isfinite(camT[i]);
+        for (int i = 0; i < 4; ++i) haveCam = haveCam && std::isfinite(camQ[i]);
+        const double qn = camQ[0] * camQ[0] + camQ[1] * camQ[1] + camQ[2] * camQ[2] + camQ[3] * camQ[3];
+        if (!(qn > 1e-8) || !std::isfinite(qn)) {
+            haveCam = false;
+        } else if (haveCam) {
+            const double inv = 1.0 / std::sqrt(qn);
+            for (int i = 0; i < 4; ++i) camQ[i] *= inv;
+        }
+    }
+    // Unreal world-space targets can only be placed when the local camera
+    // transform is known. Without it, skip the HUD pass for this frame instead
+    // of drawing markers at stale or bogus positions.
+    if (!haveCam) return false;
+
     XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
     bool got = false;
     if (xrLocateViews && g_session && g_localSpace) {
@@ -988,9 +1060,8 @@ bool locate_esp_views(XrTime time) {
         const XrResult r = xrLocateViews(g_session, &vi, &vs, 2, &count, views);
         const XrViewStateFlags need = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
         if (XR_SUCCEEDED(r) && count >= 2 && (vs.viewStateFlags & need) == need) {
-            configure_esp_eye(0, views[0].pose, views[0].fov);
-            configure_esp_eye(1, views[1].pose, views[1].fov);
-            got = true;
+            got = configure_esp_eye(0, views[0].pose, views[0].fov) &&
+                  configure_esp_eye(1, views[1].pose, views[1].fov);
         }
     }
     if (!got) {
@@ -1002,10 +1073,8 @@ bool locate_esp_views(XrTime time) {
         fov.angleRight = 1.05f;
         fov.angleUp = 0.95f;
         fov.angleDown = -0.95f;
-        configure_esp_eye(0, head, fov);
-        configure_esp_eye(1, head, fov);
+        if (!configure_esp_eye(0, head, fov) || !configure_esp_eye(1, head, fov)) return false;
     }
-    g_espEyeCount = 2;
     const XrPosef& p0 = g_espEyes[0].pose;
     const XrPosef& p1 = g_espEyes[1].pose;
     g_espCenterPos = {(p0.position.x + p1.position.x) * 0.5f, (p0.position.y + p1.position.y) * 0.5f,
@@ -1018,36 +1087,46 @@ bool locate_esp_views(XrTime time) {
         q1.z = -q1.z;
         q1.w = -q1.w;
     }
-    const XrQuaternionf cq = q_normalize({q0.x + q1.x, q0.y + q1.y, q0.z + q1.z, q0.w + q1.w});
+    XrQuaternionf cq{q0.x + q1.x, q0.y + q1.y, q0.z + q1.z, q0.w + q1.w};
+    if (!q_normalize(cq)) return false;
     g_espCenterF = v_rot(cq, {0, 0, -1});
     g_espCenterR = v_rot(cq, {1, 0, 0});
     g_espCenterU = v_rot(cq, {0, 1, 0});
-    if (haveCam) {
-        for (int i = 0; i < 3; ++i) g_espCamT[i] = camT[i];
-        const auto rot_axis = [&](const double v[3], XrVector3f& out) {
-            const double qx = camQ[0], qy = camQ[1], qz = camQ[2], qw = camQ[3];
-            const double tx = 2.0 * (qy * v[2] - qz * v[1]);
-            const double ty = 2.0 * (qz * v[0] - qx * v[2]);
-            const double tz = 2.0 * (qx * v[1] - qy * v[0]);
-            out.x = float(v[0] + qw * tx + (qy * tz - qz * ty));
-            out.y = float(v[1] + qw * ty + (qz * tx - qx * tz));
-            out.z = float(v[2] + qw * tz + (qx * ty - qy * tx));
-        };
-        const double ax[3] = {1, 0, 0}, ay[3] = {0, 1, 0}, az[3] = {0, 0, 1};
-        rot_axis(ax, g_espCamFwd);
-        rot_axis(ay, g_espCamRight);
-        rot_axis(az, g_espCamUp);
-        g_espMapValid = true;
+
+    for (int i = 0; i < 3; ++i) g_espCamT[i] = camT[i];
+    const auto rot_axis = [&](const double v[3], XrVector3f& out) {
+        const double qx = camQ[0], qy = camQ[1], qz = camQ[2], qw = camQ[3];
+        const double tx = 2.0 * (qy * v[2] - qz * v[1]);
+        const double ty = 2.0 * (qz * v[0] - qx * v[2]);
+        const double tz = 2.0 * (qx * v[1] - qy * v[0]);
+        out.x = float(v[0] + qw * tx + (qy * tz - qz * ty));
+        out.y = float(v[1] + qw * ty + (qz * tx - qx * tz));
+        out.z = float(v[2] + qw * tz + (qx * ty - qy * tx));
+    };
+    const double ax[3] = {1, 0, 0}, ay[3] = {0, 1, 0}, az[3] = {0, 0, 1};
+    rot_axis(ax, g_espCamFwd);
+    rot_axis(ay, g_espCamRight);
+    rot_axis(az, g_espCamUp);
+    if (!std::isfinite(g_espCamFwd.x) || !std::isfinite(g_espCamFwd.y) || !std::isfinite(g_espCamFwd.z) ||
+        !std::isfinite(g_espCamRight.x) || !std::isfinite(g_espCamRight.y) || !std::isfinite(g_espCamRight.z) ||
+        !std::isfinite(g_espCamUp.x) || !std::isfinite(g_espCamUp.y) || !std::isfinite(g_espCamUp.z)) {
+        g_espMapValid = false;
+        return false;
     }
+    g_espEyeCount = 2;
+    g_espMapValid = true;
     g_espViewsTime = time;
     return true;
 }
 
 template <typename T>
 bool project_esp_point(const T* p, int eye, float& px, float& py, float& depth) {
+    if (!p || eye < 0 || eye >= 2 || eye >= g_espEyeCount) return false;
     const EspEyeFrame& E = g_espEyes[eye];
     if (!E.valid || !g_espMapValid) return false;
-    const double vx = p[0] - g_espCamT[0], vy = p[1] - g_espCamT[1], vz = p[2] - g_espCamT[2];
+    const double p0 = double(p[0]), p1 = double(p[1]), p2 = double(p[2]);
+    if (!std::isfinite(p0) || !std::isfinite(p1) || !std::isfinite(p2)) return false;
+    const double vx = p0 - g_espCamT[0], vy = p1 - g_espCamT[1], vz = p2 - g_espCamT[2];
     // Camera-relative components in metres (Unreal camera axes: +X fwd, +Y right, +Z up).
     const double f = (vx * g_espCamFwd.x + vy * g_espCamFwd.y + vz * g_espCamFwd.z) * 0.01;
     const double r = (vx * g_espCamRight.x + vy * g_espCamRight.y + vz * g_espCamRight.z) * 0.01;
@@ -1061,9 +1140,10 @@ bool project_esp_point(const T* p, int eye, float& px, float& py, float& depth) 
     const float x = rel.x * E.R.x + rel.y * E.R.y + rel.z * E.R.z;
     const float y = rel.x * E.U.x + rel.y * E.U.y + rel.z * E.U.z;
     const float z = rel.x * E.F.x + rel.y * E.F.y + rel.z * E.F.z;
-    if (!(z > 0.05f) || !std::isfinite(z)) return false;
-    const float uu = (x / z - E.tanL) / (E.tanR - E.tanL);
-    const float vv = (E.tanU - y / z) / (E.tanU - E.tanD);
+    const float spanX = E.tanR - E.tanL, spanY = E.tanU - E.tanD;
+    if (!(z > 0.05f) || !std::isfinite(z) || !(spanX > 1e-4f) || !(spanY > 1e-4f)) return false;
+    const float uu = (x / z - E.tanL) / spanX;
+    const float vv = (E.tanU - y / z) / spanY;
     if (!std::isfinite(uu) || !std::isfinite(vv)) return false;
     px = uu * float(kEspSize);
     py = vv * float(kEspSize);
@@ -1071,141 +1151,408 @@ bool project_esp_point(const T* p, int eye, float& px, float& py, float& depth) 
     return true;
 }
 
-void draw_esp_eye(int eye) {
+// Compact, sanitised copy of one SDK target for the current HUD frame.
+struct EspTargetView {
+    float head[3] = {};
+    float feet[3] = {};
+    float distance = 0.f;
+    float healthFrac = 0.f;
+    float maxHealth = 0.f;
+    bool enemy = true;
+    bool dead = false;
+    int boneCount = 0;
+    pvsdk::EspBone bones[pvsdk::kEspMaxBones];
+    char name[32] = {};
+};
+
+struct EspFrameSnapshot {
+    pvsdk::EspStyle style{};
+    int count = 0;
+    bool anyVisible = false;
+    EspTargetView items[kEspMaxTargets];
+};
+
+struct EspScreenBox {
+    float top = 0.f, bottom = 0.f, cx = 0.f, bw = 0.f, h = 0.f;
+    bool haveBoth = false;
+    bool onScreen = false;
+};
+
+EspFrameSnapshot g_espFrame;
+pvsdk::EspTarget g_espRawTargets[kEspMaxTargets];
+
+void esp_copy_display_name(char* dst, size_t dstCap, const char* src) {
+    if (!dst || dstCap == 0) return;
+    size_t out = 0;
+    const size_t limit = std::min<size_t>(dstCap - 1, 24);
+    if (src) {
+        for (size_t i = 0; i < 32 && src[i] != '\0'; ++i) {
+            const unsigned char c = static_cast<unsigned char>(src[i]);
+            if (c < 0x20 || c == 0x7f) continue;  // strip control / newline characters
+            if (out >= limit) break;
+            dst[out++] = src[i];
+        }
+    }
+    // Drop a partially copied UTF-8 sequence at the truncation point.
+    while (out > 0) {
+        size_t lead = out - 1;
+        while (lead > 0 && (static_cast<unsigned char>(dst[lead]) & 0xC0u) == 0x80u) --lead;
+        const unsigned char c = static_cast<unsigned char>(dst[lead]);
+        size_t need = 1;
+        if ((c & 0xE0u) == 0xC0u) need = 2;
+        else if ((c & 0xF0u) == 0xE0u) need = 3;
+        else if ((c & 0xF8u) == 0xF0u) need = 4;
+        if (out - lead >= need) break;
+        out = lead;
+    }
+    dst[out] = '\0';
+}
+
+// Shared head/feet -> 2D box geometry, used both for frame-level culling and
+// for drawing so the two can never disagree about what is visible.
+EspScreenBox esp_build_box(bool okH, float hx, float hy, bool okF, float fx, float fy, float distanceM) {
+    const float W = float(kEspSize), H = float(kEspSize);
+    const float ps = W / 1024.f;
+    const float minH = kEspMinBoxHeight * ps;
+    EspScreenBox b;
+    b.haveBoth = okH && okF;
+    if (b.haveBoth) {
+        float top = std::min(hy, fy);
+        float bottom = std::max(hy, fy);
+        if (bottom - top < minH) {
+            const float mid = 0.5f * (top + bottom);
+            top = mid - minH * 0.5f;
+            bottom = mid + minH * 0.5f;
+        }
+        b.top = top;
+        b.bottom = bottom;
+        b.cx = 0.5f * (hx + fx);
+    } else {
+        const float anchorX = okH ? hx : fx;
+        const float anchorY = okH ? hy : fy;
+        const float est = std::clamp(880.f / std::max(distanceM, 1.f), 44.f, 260.f) * ps;
+        const float h = std::max(est, minH);
+        b.cx = anchorX;
+        if (okH) {
+            b.top = anchorY;
+            b.bottom = anchorY + h;
+        } else {
+            b.bottom = anchorY;
+            b.top = anchorY - h;
+        }
+    }
+    b.h = b.bottom - b.top;
+    b.bw = std::max(b.h * 0.46f, 12.f * ps);
+    const float bx0 = b.cx - b.bw * 0.5f;
+    const float bx1 = b.cx + b.bw * 0.5f;
+    if (b.haveBoth) {
+        // Reject degenerate projections (e.g. a near-plane clipped target) and
+        // boxes that do not intersect the eye view at all.
+        b.onScreen = std::isfinite(b.h) && b.h <= H * 24.f && bx1 >= 0.f && bx0 <= W && b.bottom >= 0.f &&
+                     b.top <= H;
+    } else {
+        const float ax = okH ? hx : fx;
+        const float ay = okH ? hy : fy;
+        b.onScreen = std::isfinite(b.h) && ax >= 0.f && ax <= W && ay >= 0.f && ay <= H;
+    }
+    return b;
+}
+
+// One SDK snapshot per HUD frame, shared by both eyes.
+void capture_esp_snapshot() {
+    EspFrameSnapshot& s = g_espFrame;
+    s.style = pvsdk::esp_style();
+    s.count = 0;
+    s.anyVisible = false;
+    const int n = std::clamp(pvsdk::esp_targets(g_espRawTargets, kEspMaxTargets), 0, kEspMaxTargets);
+    for (int i = 0; i < n; ++i) {
+        const pvsdk::EspTarget& src = g_espRawTargets[i];
+        const bool headOk = esp_vec3_finite(src.head);
+        const bool feetOk = esp_vec3_finite(src.feet);
+        if (!headOk && !feetOk) continue;
+        EspTargetView& d = s.items[s.count];
+        for (int k = 0; k < 3; ++k) {
+            d.head[k] = src.head[k];
+            d.feet[k] = src.feet[k];
+        }
+        float dist = src.distance;
+        if (!std::isfinite(dist) || dist <= 0.f || dist > 1e5f) {
+            const float* ref = headOk ? src.head : src.feet;
+            const double dx = (double(ref[0]) - g_espCamT[0]) * 0.01;
+            const double dy = (double(ref[1]) - g_espCamT[1]) * 0.01;
+            const double dz = (double(ref[2]) - g_espCamT[2]) * 0.01;
+            dist = float(std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+        d.distance = (std::isfinite(dist) && dist > 0.f) ? std::min(dist, 1e5f) : 0.f;
+        d.maxHealth = (std::isfinite(src.maxHealth) && src.maxHealth > 0.01f && src.maxHealth < 1e7f)
+                              ? src.maxHealth
+                              : 0.f;
+        const float hp = std::isfinite(src.health) ? src.health : 0.f;
+        d.healthFrac = d.maxHealth > 0.f ? std::clamp(hp / d.maxHealth, 0.f, 1.f) : 0.f;
+        d.enemy = src.enemy;
+        d.dead = src.dead;
+        d.boneCount = std::clamp(int(src.boneCount), 0, int(pvsdk::kEspMaxBones));
+        for (int k = 0; k < d.boneCount; ++k) d.bones[k] = src.bones[k];
+        esp_copy_display_name(d.name, sizeof(d.name), src.name);
+        ++s.count;
+    }
+    // Nearest first: the eye passes keep the nearest targets when the vertex
+    // budget runs tight and paint nearer markers over farther ones.
+    std::sort(s.items, s.items + s.count, [](const EspTargetView& a, const EspTargetView& b) {
+        return a.distance < b.distance;
+    });
+    for (int i = 0; i < s.count && !s.anyVisible; ++i) {
+        const EspTargetView& t = s.items[i];
+        for (int eye = 0; eye < 2 && !s.anyVisible; ++eye) {
+            float hx = 0, hy = 0, hz = 0, fx = 0, fy = 0, fz = 0;
+            const bool okH = project_esp_point(t.head, eye, hx, hy, hz);
+            const bool okF = project_esp_point(t.feet, eye, fx, fy, fz);
+            if (!okH && !okF) continue;
+            if (esp_build_box(okH, hx, hy, okF, fx, fy, t.distance).onScreen) s.anyVisible = true;
+        }
+    }
+}
+
+// Conservative per-target vertex estimate used to spend the detail and hard
+// budgets nearest-first before anything is drawn.
+int esp_estimate_cost(const EspTargetView& t, const EspScreenBox& box, const pvsdk::EspStyle& st, bool rich) {
+    int cost = 24;  // marker dot / base overhead
+    if (st.lines) cost += 36;
+    if (st.boxes && box.haveBoth) cost += rich ? 150 : 120;
+    if (st.health && t.maxHealth > 0.01f) cost += rich ? 56 : 28;
+    if (st.skeleton && t.boneCount > 1) {
+        cost += t.boneCount * (rich ? 22 : 12);
+        if (rich) cost += t.boneCount * 6;
+    }
+    if (st.names) cost += 40 + 8 * 24;   // pill + shadowed glyphs (names are capped at 24 bytes)
+    if (st.distance) cost += 24 + 8 * 6; // pill + shadowed glyphs
+    return cost;
+}
+
+void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView& t, const EspScreenBox& box,
+                     float hx, float hy, float fx, float fy, bool okH, bool rich, const pvsdk::EspStyle& st) {
+    const float W = float(kEspSize), H = float(kEspSize);
+    const float ps = W / 1024.f;
+    const float top = box.top, bottom = box.bottom, cx = box.cx, bw = box.bw, h = box.h;
+    const float bx0 = cx - bw * 0.5f, bx1 = cx + bw * 0.5f;
+    const bool isDead = t.dead;
+    const float fade = esp_distance_fade(t.distance);
+    const float strength = fade * (isDead ? 0.74f : 1.f);
+    const float textFade = 0.62f + 0.38f * fade;
+    const ImU32 rgb = isDead ? kEspDeadRgb : ((st.teamColors && !t.enemy) ? kEspTeamRgb : kEspEnemyRgb);
+    auto col = [&](int alpha) {
+        return esp_col(rgb, int(std::lround(std::clamp(float(alpha) * strength, 0.f, 255.f))));
+    };
+    auto ink = [&](int alpha) {
+        return esp_col(kEspInkRgb, int(std::lround(std::clamp(float(alpha) * fade, 0.f, 255.f))));
+    };
+    auto pill = [&](int alpha) {
+        return esp_col(kEspPillRgb, int(std::lround(std::clamp(float(alpha) * fade, 0.f, 255.f))));
+    };
+
+    // Tracer from the bottom-centre of the view to the upper chest, fading in
+    // toward the target so it never dominates the marker.
+    if (st.lines) {
+        const ImVec2 a{W * 0.5f, H - 2.f * ps};
+        const ImVec2 b{cx, top + h * 0.22f};
+        const float dx = b.x - a.x, dy = b.y - a.y;
+        if (dx * dx + dy * dy > (12.f * ps) * (12.f * ps)) {
+            const float thick = 1.15f * ps;
+            const ImVec2 p1{a.x + dx * 0.50f, a.y + dy * 0.50f};
+            const ImVec2 p2{a.x + dx * 0.80f, a.y + dy * 0.80f};
+            dl->AddLine(a, p1, col(26), thick);
+            dl->AddLine(p1, p2, col(58), thick);
+            dl->AddLine(p2, b, col(110), thick);
+        }
+    }
+
+    if (st.boxes && box.haveBoth) {
+        // Soft gradient fill for contrast against bright or busy backgrounds;
+        // skipped for tiny boxes and when the vertex budget is tight.
+        if (rich && h >= 26.f * ps && bw >= 14.f * ps) {
+            const ImVec2 fmin{std::max(bx0, 0.f), std::max(top, 0.f)};
+            const ImVec2 fmax{std::min(bx1, W), std::min(bottom, H)};
+            if (fmax.x - fmin.x >= 2.f * ps && fmax.y - fmin.y >= 2.f * ps) {
+                const float span = std::max(bottom - top, 1.f);
+                const float t0 = std::clamp((fmin.y - top) / span, 0.f, 1.f);
+                const float t1 = std::clamp((fmax.y - top) / span, 0.f, 1.f);
+                const int aTop = int(std::lround((40.f * (1.f - t0) + 10.f * t0) * strength));
+                const int aBot = int(std::lround((40.f * (1.f - t1) + 10.f * t1) * strength));
+                dl->AddRectFilledMultiColor(fmin, fmax, esp_col(rgb, aTop), esp_col(rgb, aTop), esp_col(rgb, aBot),
+                                            esp_col(rgb, aBot));
+            }
+        }
+        if (h < 34.f * ps) {
+            // Tiny boxes read better as a compact outline than as brackets.
+            dl->AddRect({bx0, top}, {bx1, bottom}, ink(132), 0.f, 0, 2.4f * ps);
+            dl->AddRect({bx0, top}, {bx1, bottom}, col(226), 0.f, 0, 1.15f * ps);
+        } else {
+            // Bright corner brackets over a dark halo, tied together by a
+            // hairline outline.
+            const float bl = std::clamp(bw * 0.26f, 9.f * ps, 20.f * ps);
+            const ImVec2 corners[4][3] = {
+                {{bx0, top + bl}, {bx0, top}, {bx0 + bl, top}},
+                {{bx1 - bl, top}, {bx1, top}, {bx1, top + bl}},
+                {{bx1, bottom - bl}, {bx1, bottom}, {bx1 - bl, bottom}},
+                {{bx0 + bl, bottom}, {bx0, bottom}, {bx0, bottom - bl}},
+            };
+            for (int k = 0; k < 4; ++k) dl->AddPolyline(corners[k], 3, ink(138), 0, 3.4f * ps);
+            for (int k = 0; k < 4; ++k) dl->AddPolyline(corners[k], 3, col(240), 0, 1.9f * ps);
+            dl->AddRect({bx0, top}, {bx1, bottom}, col(96), 0.f, 0, 1.0f * ps);
+        }
+    }
+
+    if (st.health && t.maxHealth > 0.01f) {
+        const float frac = std::clamp(t.healthFrac, 0.f, 1.f);
+        const float barW = 3.4f * ps;
+        const float gap = 5.f * ps;
+        float barX = bx0 - gap - barW;
+        if (barX < 2.f * ps) barX = bx1 + gap;  // keep the bar visible at the left edge
+        if (barX + barW + 2.f * ps <= W) {
+            const float pad = 1.2f * ps;
+            if (rich) dl->AddRectFilled({barX - pad, top - pad}, {barX + barW + pad, bottom + pad}, ink(196), 1.8f * ps);
+            const float fillH = h * frac;
+            if (fillH >= 0.5f * ps) {
+                const ImU32 hpRgb = isDead ? kEspDeadRgb
+                                   : frac > 0.5f ? kEspHpHighRgb
+                                   : frac > 0.25f ? kEspHpMidRgb
+                                                 : kEspHpLowRgb;
+                dl->AddRectFilled({barX, bottom - fillH}, {barX + barW, bottom},
+                                  esp_col(hpRgb, int(std::lround(244.f * fade))), 1.2f * ps);
+            }
+        }
+    }
+
+    bool drewSkeleton = false;
+    if (st.skeleton && t.boneCount > 1) {
+        float bxs[pvsdk::kEspMaxBones], bys[pvsdk::kEspMaxBones];
+        bool ok[pvsdk::kEspMaxBones] = {};
+        const int nb = std::min(t.boneCount, int(pvsdk::kEspMaxBones));
+        for (int k = 0; k < nb; ++k) {
+            float px = 0.f, py = 0.f, pz = 0.f;
+            if (project_esp_point(t.bones[k].pos, eye, px, py, pz) && px >= -W * 0.35f && px <= W * 1.35f &&
+                py >= -H * 0.35f && py <= H * 1.35f) {
+                bxs[k] = px;
+                bys[k] = py;
+                ok[k] = true;
+            }
+        }
+        const ImU32 boneHalo = ink(104);
+        const ImU32 boneCol = col(214);
+        for (int k = 0; k < nb; ++k) {
+            const int par = int(t.bones[k].parent);
+            if (!ok[k] || par < 0 || par >= nb || par == k || !ok[par]) continue;
+            const ImVec2 a{bxs[par], bys[par]};
+            const ImVec2 b{bxs[k], bys[k]};
+            if (rich) dl->AddLine(a, b, boneHalo, 2.5f * ps);
+            dl->AddLine(a, b, boneCol, 1.15f * ps);
+            drewSkeleton = true;
+        }
+        if (drewSkeleton && rich && h >= 24.f * ps) {
+            const ImU32 jointCol = col(234);
+            for (int k = 0; k < nb; ++k) {
+                if (!ok[k]) continue;
+                dl->AddCircleFilled({bxs[k], bys[k]}, 1.45f * ps, jointCol, 6);
+            }
+        }
+    }
+
+    if (!font) return;
+    const float padX = 5.f * ps;
+    const float padY = 2.f * ps;
+    if (st.names) {
+        const char* txt = t.name[0] ? t.name : "Player";
+        const float fs = 17.f * ps;
+        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
+        const float maxX = std::max(2.f * ps, W - ts.x - 2.f * ps);
+        const float tx = std::min(std::max(cx - ts.x * 0.5f, 2.f * ps), maxX);
+        float ty = top - ts.y - 5.f * ps;
+        if (top > 0.f && ty < 2.f * ps) ty = 2.f * ps;
+        if (ty + ts.y > 0.f && ty < H) {
+            dl->AddRectFilled({tx - padX, ty - padY + ps}, {tx + ts.x + padX, ty + ts.y + padY - ps}, pill(176),
+                              4.f * ps);
+            dl->AddText(font, fs, {tx + 1.f, ty + 1.f}, ink(205), txt);
+            dl->AddText(font, fs, {tx, ty},
+                        esp_col(rgb, int(std::lround(246.f * textFade * (isDead ? 0.90f : 1.f)))), txt);
+        }
+    }
+    if (st.distance) {
+        char txt[24];
+        if (t.distance < 10.f) std::snprintf(txt, sizeof(txt), "%.1fm", t.distance);
+        else std::snprintf(txt, sizeof(txt), "%.0fm", t.distance);
+        const float fs = 13.5f * ps;
+        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
+        const float maxX = std::max(2.f * ps, W - ts.x - 2.f * ps);
+        const float tx = std::min(std::max(cx - ts.x * 0.5f, 2.f * ps), maxX);
+        float ty = bottom + 5.f * ps;
+        if (bottom < H && ty + ts.y > H - 2.f * ps) ty = std::max(2.f * ps, H - ts.y - 2.f * ps);
+        if (ty + ts.y > 2.f * ps && ty < H - 2.f * ps) {
+            dl->AddRectFilled({tx - padX, ty - padY + ps}, {tx + ts.x + padX, ty + ts.y + padY - ps}, pill(164),
+                              4.f * ps);
+            dl->AddText(font, fs, {tx + 1.f, ty + 1.f}, ink(196), txt);
+            dl->AddText(font, fs, {tx, ty}, esp_col(kEspDistanceRgb, int(std::lround(236.f * textFade))), txt);
+        }
+    }
+}
+
+void draw_esp_eye(int eye, const EspFrameSnapshot& snap) {
+    if (eye < 0 || eye >= 2 || snap.count <= 0) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     if (!dl) return;
-    pvsdk::EspTarget targets[48];
-    const int n = pvsdk::esp_targets(targets, 48);
-    if (n <= 0) return;
-    const pvsdk::EspStyle st = pvsdk::esp_style();
     ImFont* font = nullptr;
     if (!ImGui::GetIO().Fonts->Fonts.empty()) font = ImGui::GetIO().Fonts->Fonts[0];
-    const float W = float(kEspSize), H = float(kEspSize);
-    const ImU32 enemyCol = IM_COL32(255, 86, 92, 255);
-    const ImU32 teamCol = IM_COL32(92, 232, 152, 255);
-    const ImU32 deadCol = IM_COL32(158, 164, 180, 205);
-    const ImU32 shadow = IM_COL32(0, 0, 0, 180);
-    const float ps = W / 1024.f;
-    for (int i = 0; i < n; ++i) {
-        const auto& t = targets[i];
-        float hx = 0, hy = 0, hz = 0, fx = 0, fy = 0, fz = 0;
+
+    struct Candidate {
+        const EspTargetView* t = nullptr;
+        EspScreenBox box;
+        float hx = 0.f, hy = 0.f, fx = 0.f, fy = 0.f;
+        bool okH = false;
+        bool rich = false;
+        bool draw = false;
+    };
+    Candidate candidates[kEspMaxTargets];
+    int count = 0;
+    for (int i = 0; i < snap.count; ++i) {
+        const EspTargetView& t = snap.items[i];
+        float hx = 0.f, hy = 0.f, hz = 0.f, fx = 0.f, fy = 0.f, fz = 0.f;
         const bool okH = project_esp_point(t.head, eye, hx, hy, hz);
         const bool okF = project_esp_point(t.feet, eye, fx, fy, fz);
         if (!okH && !okF) continue;
-        auto offscreen = [&](float x, float y) {
-            return x < -W * 0.25f || x > W * 1.25f || y < -H * 0.25f || y > H * 1.25f;
-        };
-        if ((!okH || offscreen(hx, hy)) && (!okF || offscreen(fx, fy))) continue;
-        const ImU32 col = t.dead ? deadCol : ((st.teamColors && !t.enemy) ? teamCol : enemyCol);
-        const bool haveBox = okH && okF;
-        float top = 0.f, bottom = 0.f, cx = 0.f;
-        if (haveBox) {
-            top = std::min(hy, fy);
-            bottom = std::max(hy, fy);
-            cx = 0.5f * (hx + fx);
-        } else {
-            top = okH ? hy : fy;
-            bottom = top + std::clamp(1400.f / std::max(t.distance, 1.f), 48.f, 280.f) * ps;
-            cx = okH ? hx : fx;
-        }
-        float h = bottom - top;
-        if (h < 10.f * ps) {
-            h = 10.f * ps;
-            bottom = top + h;
-        }
-        const float bw = std::max(h * 0.50f, 10.f * ps);
-        const float bx0 = cx - bw * 0.5f;
-        const float bx1 = cx + bw * 0.5f;
+        EspScreenBox box = esp_build_box(okH, hx, hy, okF, fx, fy, t.distance);
+        if (!box.onScreen) continue;
+        Candidate& c = candidates[count++];
+        c.t = &t;
+        c.box = box;
+        c.hx = hx;
+        c.hy = hy;
+        c.fx = fx;
+        c.fy = fy;
+        c.okH = okH;
+    }
+    if (count <= 0) return;
 
-        // Faint tracer from the bottom of the view to the target's upper chest.
-        if (st.lines) {
-            const ImU32 lineCol = (col & 0x00FFFFFFu) | (78u << 24);
-            dl->AddLine(ImVec2(W * 0.5f, H - 2.f * ps), ImVec2(cx, top + h * 0.18f), lineCol, 1.0f * ps);
-        }
+    // Allocate the vertex budget nearest-first so close targets keep full detail
+    // and never get dropped because farther markers consumed the budget.
+    int planned = 0;
+    for (int i = 0; i < count; ++i) {
+        Candidate& c = candidates[i];
+        const bool wantRich = planned < kEspSoftVtxBudget;
+        const int cost = esp_estimate_cost(*c.t, c.box, snap.style, wantRich);
+        if (planned + cost > kEspHardVtxBudget) continue;
+        planned += cost;
+        c.rich = wantRich;
+        c.draw = true;
+    }
 
-        if (st.boxes && haveBox) {
-            // Thin 1.2px outline over a soft 1.4px dark halo, plus short bright
-            // corner brackets so the box stays readable on any background.
-            const ImU32 halo = IM_COL32(0, 0, 0, 140);
-            dl->AddRect(ImVec2(bx0 - 0.9f * ps, top - 0.9f * ps), ImVec2(bx1 + 0.9f * ps, bottom + 0.9f * ps),
-                        halo, 0.f, 0, 2.3f * ps);
-            dl->AddRect(ImVec2(bx0, top), ImVec2(bx1, bottom), (col & 0x00FFFFFFu) | (235u << 24), 0.f, 0,
-                        1.2f * ps);
-            const float cl = std::clamp(bw * 0.24f, 6.f * ps, 14.f * ps);
-            const float ct = 1.9f * ps;
-            dl->AddLine(ImVec2(bx0, top), ImVec2(bx0 + cl, top), col, ct);
-            dl->AddLine(ImVec2(bx0, top), ImVec2(bx0, top + cl), col, ct);
-            dl->AddLine(ImVec2(bx1, top), ImVec2(bx1 - cl, top), col, ct);
-            dl->AddLine(ImVec2(bx1, top), ImVec2(bx1, top + cl), col, ct);
-            dl->AddLine(ImVec2(bx0, bottom), ImVec2(bx0 + cl, bottom), col, ct);
-            dl->AddLine(ImVec2(bx0, bottom), ImVec2(bx0, bottom - cl), col, ct);
-            dl->AddLine(ImVec2(bx1, bottom), ImVec2(bx1 - cl, bottom), col, ct);
-            dl->AddLine(ImVec2(bx1, bottom), ImVec2(bx1, bottom - cl), col, ct);
-        } else if (!st.skeleton) {
-            const ImVec2 dot(cx, top + h * 0.14f);
-            dl->AddCircleFilled(dot, 4.0f * ps, IM_COL32(0, 0, 0, 165), 16);
-            dl->AddCircleFilled(dot, 2.6f * ps, col, 16);
-        }
-        if (st.skeleton && t.boneCount > 1) {
-            float bx[pvsdk::kEspMaxBones], by[pvsdk::kEspMaxBones];
-            bool bok[pvsdk::kEspMaxBones] = {};
-            const int nb = std::min(t.boneCount, int(pvsdk::kEspMaxBones));
-            for (int k = 0; k < nb; ++k) {
-                const double p[3] = {t.bones[k].pos[0], t.bones[k].pos[1], t.bones[k].pos[2]};
-                float dz = 0.f;
-                bok[k] = project_esp_point(p, eye, bx[k], by[k], dz);
-            }
-            const ImU32 skelDark = IM_COL32(0, 0, 0, 85);
-            const ImU32 skelCol = (col & 0x00FFFFFFu) | (178u << 24);
-            for (int k = 0; k < nb; ++k) {
-                const int par = t.bones[k].parent;
-                if (!bok[k] || par < 0 || par >= nb || !bok[par]) continue;
-                dl->AddLine(ImVec2(bx[par], by[par]), ImVec2(bx[k], by[k]), skelDark, 2.2f * ps);
-            }
-            for (int k = 0; k < nb; ++k) {
-                const int par = t.bones[k].parent;
-                if (!bok[k] || par < 0 || par >= nb || !bok[par]) continue;
-                dl->AddLine(ImVec2(bx[par], by[par]), ImVec2(bx[k], by[k]), skelCol, 1.1f * ps);
-            }
-            const ImU32 jointCol = (col & 0x00FFFFFFu) | (215u << 24);
-            for (int k = 0; k < nb; ++k) {
-                if (!bok[k]) continue;
-                dl->AddCircleFilled(ImVec2(bx[k], by[k]), 1.35f * ps, jointCol, 8);
-            }
-        }
-        if (st.health && t.maxHealth > 0.01f) {
-            const float frac = std::clamp(t.health / t.maxHealth, 0.f, 1.f);
-            const float barW = 3.0f * ps;
-            const float barX = bx0 - 6.0f * ps - barW;
-            const ImU32 shell = IM_COL32(0, 0, 0, 165);
-            dl->AddRectFilled(ImVec2(barX - 1.0f * ps, top - 1.0f * ps),
-                              ImVec2(barX + barW + 1.0f * ps, bottom + 1.0f * ps), shell, 1.5f * ps);
-            const float fillH = std::max(h * frac, frac > 0.f ? 1.5f * ps : 0.f);
-            const ImU32 hc = frac > 0.5f ? IM_COL32(92, 236, 122, 255)
-                              : frac > 0.25f ? IM_COL32(255, 200, 70, 255)
-                                             : IM_COL32(255, 80, 80, 255);
-            if (fillH > 0.f)
-                dl->AddRectFilled(ImVec2(barX, bottom - fillH), ImVec2(barX + barW, bottom), hc, 1.0f * ps);
-        }
-        if (font && st.names) {
-            char txt[40];
-            std::snprintf(txt, sizeof(txt), "%s", t.name[0] ? t.name : "Player");
-            const float fs = 17.f * ps;
-            const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
-            const float tx = std::clamp(cx - ts.x * 0.5f, 2.f, std::max(2.f, W - ts.x - 2.f));
-            const float ty = top - ts.y - 4.f * ps;
-            dl->AddText(font, fs, ImVec2(tx + 1.f, ty + 1.f), shadow, txt);
-            dl->AddText(font, fs, ImVec2(tx, ty), (col & 0x00FFFFFFu) | (242u << 24), txt);
-        }
-        if (font && st.distance) {
-            char txt[32];
-            std::snprintf(txt, sizeof(txt), "%.0fm", t.distance);
-            const float fs = 14.f * ps;
-            const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
-            const float tx = std::clamp(cx - ts.x * 0.5f, 2.f, std::max(2.f, W - ts.x - 2.f));
-            const float ty = bottom + 4.f * ps;
-            dl->AddText(font, fs, ImVec2(tx + 1.f, ty + 1.f), shadow, txt);
-            dl->AddText(font, fs, ImVec2(tx, ty), IM_COL32(232, 238, 250, 228), txt);
+    // Dead markers first and far markers before near ones, so nearby living
+    // targets and their labels always sit on top.
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool wantDead = pass == 0;
+        for (int idx = count - 1; idx >= 0; --idx) {
+            const Candidate& c = candidates[idx];
+            if (!c.draw || c.t->dead != wantDead) continue;
+            if (dl->VtxBuffer.Size >= kEspAbortVtxBudget) return;
+            draw_esp_target(dl, font, eye, *c.t, c.box, c.hx, c.hy, c.fx, c.fy, c.okH, c.rich, snap.style);
         }
     }
 }
@@ -1428,7 +1775,7 @@ bool render_esp_gl(XrTime time) {
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_NewFrame();
         ImGui::NewFrame();
-        draw_esp_eye(eye);
+        draw_esp_eye(eye, g_espFrame);
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glFlush();
@@ -1499,7 +1846,7 @@ bool render_esp_vk(XrTime time) {
         }
         ImGui_ImplVulkan_NewFrame();
         ImGui::NewFrame();
-        draw_esp_eye(eye);
+        draw_esp_eye(eye, g_espFrame);
         ImGui::Render();
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1555,10 +1902,17 @@ bool render_esp_vk(XrTime time) {
 }
 
 bool render_esp_hud(XrTime time) {
+    g_espFrameReady = false;
     if (!locate_esp_views(time)) return false;
-    if (g_graphicsMode == GraphicsMode::Vulkan) return render_esp_vk(time);
-    if (g_graphicsMode == GraphicsMode::OpenGLES) return render_esp_gl(time);
-    return false;
+    capture_esp_snapshot();
+    // Nothing projects into either eye: skip swapchain acquisition and let the
+    // caller drop the ESP layers instead of compositing an empty/stale pass.
+    if (!g_espFrame.anyVisible || g_espFrame.count <= 0) return false;
+    bool ok = false;
+    if (g_graphicsMode == GraphicsMode::Vulkan) ok = render_esp_vk(time);
+    else if (g_graphicsMode == GraphicsMode::OpenGLES) ok = render_esp_gl(time);
+    g_espFrameReady = ok && g_espEyeCount == 2;
+    return ok;
 }
 
 void input_frame(XrTime time) {
@@ -1579,8 +1933,8 @@ void input_frame(XrTime time) {
         // input alongside the overlay's merged actions.
         g_dbgOwnRt = g_ownRightTrigger.action ? action_value(g_ownRightTrigger, false) : 0.f;
         g_dbgGameRt = g_rightTrigger.action ? action_value(g_rightTrigger, false) : 0.f;
-        g_dbgOwnA = g_ownRightA.action && action_value(g_ownRightA, true) > .5f;
-        g_dbgGameA = g_rightA.action && action_value(g_rightA, true) > .5f;
+        g_dbgOwnY = g_ownLeftY.action && action_value(g_ownLeftY, true) > .5f;
+        g_dbgGameY = g_leftY.action && action_value(g_leftY, true) > .5f;
         unsigned bits = 0;
         auto bit = [&](Binding& own, Binding& game, unsigned n) {
             if (preferred_value(own, game, true) > .5f) bits |= 1u << n;
@@ -1598,7 +1952,7 @@ void input_frame(XrTime time) {
         g_input.buttons = bits;
     }
 
-    // The right-A rising edge is handled in wrappedSyncActions so the press is
+    // The left-Y rising edge is handled in wrappedSyncActions so the press is
     // consumed before the game reads its own actions for the same frame.
     if (pvui::take_close_request()) {
         g_visible = false;
@@ -1707,10 +2061,10 @@ bool suppress_game_action(const XrActionStateGetInfo* gi) {
         (gi->subactionPath == g_rightTrigger.hand || gi->subactionPath == XR_NULL_PATH)) {
         return true;
     }
-    // Right A is owned by the menu while it is open or held down from opening.
-    if (g_rightA.action && gi->action == g_rightA.action &&
-        (gi->subactionPath == g_rightA.hand || gi->subactionPath == XR_NULL_PATH)) {
-        return g_aOwned || (g_input.buttons & (1u << 2)) != 0;
+    // Left Y is owned by the menu while it is open or held down from opening.
+    if (g_leftY.action && gi->action == g_leftY.action &&
+        (gi->subactionPath == g_leftY.hand || gi->subactionPath == XR_NULL_PATH)) {
+        return g_yOwned || (g_input.buttons & (1u << 1)) != 0;
     }
     // Right stick scrolls the list when the pointer is on the panel.
     if (g_pointerHit && g_rightStick.action && gi->action == g_rightStick.action &&
@@ -1988,19 +2342,19 @@ XrResult XRAPI_CALL wrappedAttachSessionActionSets(XrSession s, const XrSessionA
     return r;
 }
 
-void process_a_edge_locked(bool aDown) {
+void process_y_edge_locked(bool aDown) {
     if (aDown) {
-        if (!g_aOwned) {
-            g_aOwned = true;
+        if (!g_yOwned) {
+            g_yOwned = true;
             const bool next = !g_visible.load();
             g_visible = next;
             g_clickArmed = false;
             ++g_toggleCount;
             if (next) g_error.clear();
-            PV_LOG("menu %s (A pressed, toggles=%u)", next ? "OPEN" : "CLOSED", g_toggleCount);
+            PV_LOG("menu %s (Y pressed, toggles=%u)", next ? "OPEN" : "CLOSED", g_toggleCount);
         }
     } else {
-        g_aOwned = false;
+        g_yOwned = false;
     }
 }
 
@@ -2030,12 +2384,12 @@ XrResult XRAPI_CALL wrappedSyncActions(XrSession s, const XrActionsSyncInfo* inf
     XrResult r = xrSyncActions(s, use);
     if (XR_SUCCEEDED(r) && s == g_session) {
         std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
-        // Prefer the overlay's own right-A action; fall back to the game's
+        // Prefer the overlay's own left-Y action; fall back to the game's
         // mirrored action when the own action set is inactive/unavailable.
-        const bool aDown = preferred_value(g_ownRightA, g_rightA, true) > .5f;
-        if (aDown) g_input.buttons |= 1u << 2;
-        else g_input.buttons &= ~(1u << 2);
-        process_a_edge_locked(aDown);
+        const bool yDown = preferred_value(g_ownLeftY, g_leftY, true) > .5f;
+        if (yDown) g_input.buttons |= 1u << 1;
+        else g_input.buttons &= ~(1u << 1);
+        process_y_edge_locked(yDown);
     }
     return r;
 }
@@ -2092,6 +2446,9 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
         g_espFailed = false;
         g_espViewsTime = 0;
         g_espEyeCount = 0;
+        g_espFrameReady = false;
+        g_espFrame.count = 0;
+        g_espFrame.anyVisible = false;
     }
 
     const size_t layerCap = std::min<size_t>(size_t(g_maxLayers), 66);
@@ -2125,6 +2482,7 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
     if (espActive && !g_espFailed) {
         if (!ensure_esp_renderer()) {
             g_espFailed = true;
+            g_espFrameReady = false;
             PV_ERR("ESP HUD init failed: %s", g_error.c_str());
         } else if (locate_esp_views(info->displayTime)) {
             const bool espDue = g_lastEspRenderedTime != info->displayTime || g_espRendered.load() == 0;
@@ -2136,7 +2494,10 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
                 g_espRenderMs = g_espRenderMs == 0 ? elapsed : g_espRenderMs * .95f + elapsed * .05f;
                 if (okay) g_lastEspRenderedTime = info->displayTime;
             }
-            espLayerReady = g_espRendered.load() >= 2 && g_espEyeCount == 2;
+            // Only composite the eye quads when this display frame actually
+            // produced a complete HUD pass; empty or failed passes drop the ESP
+            // layers instead of flashing stale marker positions.
+            espLayerReady = g_espFrameReady;
         }
     }
 
@@ -2168,10 +2529,13 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
     if (espLayerReady && count + 2 <= maxLayers && g_espEyeCount == 2) {
         for (int e = 0; e < 2; ++e) {
             const EspEyeFrame& E = g_espEyes[e];
-            if (!E.valid) continue;
+            const float spanX = E.tanR - E.tanL;
+            const float spanY = E.tanU - E.tanD;
+            if (!E.valid || !(spanX > 0.01f) || !(spanY > 0.01f) || !std::isfinite(spanX) || !std::isfinite(spanY))
+                continue;
             const float d = kEspQuadDistance;
-            const float w = d * (E.tanR - E.tanL);
-            const float h = d * (E.tanU - E.tanD);
+            const float w = d * spanX;
+            const float h = d * spanY;
             const float cx = d * (E.tanL + E.tanR) * 0.5f;
             const float cy = d * (E.tanD + E.tanU) * 0.5f;
             XrCompositionLayerQuad& q = espQuads[e];
@@ -2358,7 +2722,7 @@ PV_API void pv_show(int value) {
     std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
     g_visible = value != 0;
     g_clickArmed = false;
-    if (!value) g_aOwned = true;  // ignore A hold until released
+    if (!value) g_yOwned = true;  // ignore Y hold until released
 }
 
 PV_API void pv_toggle() {
@@ -2387,13 +2751,13 @@ PV_API const char* pv_debug() {
     std::snprintf(text, sizeof(text),
                   "mode=%s session=%d focus=%d backend=%d visible=%d pose=%d hit=%d rendered=%u clicks=%u "
                   "toggles=%u frames=%u queueSubmits=%u cpu_ms=%.2f layers=%u maxLayers=%u panel=%.2f "
-                  "input=%.2f,%.2f,%.2f,%.2f rt=%.2f buttons=0x%x aOwned=%d gameA=%d ownA=%d gameRt=%.2f ownRt=%.2f "
+                  "input=%.2f,%.2f,%.2f,%.2f rt=%.2f buttons=0x%x yOwned=%d gameY=%d ownY=%d gameRt=%.2f ownRt=%.2f "
                   "glctx=%d esp=%d espN=%d espEyes=%d espRendered=%u espLayers=%u espMs=%.2f error=%s sdk=%s",
                   g_graphicsMode == GraphicsMode::Vulkan ? "vk" : g_graphicsMode == GraphicsMode::OpenGLES ? "gles" : "pending",
                   g_session != XR_NULL_HANDLE, g_focused, g_backend, g_visible.load(), g_poseValid, g_pointerHit,
                   g_rendered.load(), g_inputClicks, g_toggleCount, g_frames, g_queueSubmits.load(), g_renderMs,
                   g_layersInjected.load(), g_maxLayers, g_panelWidth, g_input.lx, g_input.ly, g_input.rx, g_input.ry, g_input.rt, g_input.buttons,
-                  g_aOwned, g_dbgGameA ? 1 : 0, g_dbgOwnA ? 1 : 0, g_dbgGameRt, g_dbgOwnRt,
+                  g_yOwned, g_dbgGameY ? 1 : 0, g_dbgOwnY ? 1 : 0, g_dbgGameRt, g_dbgOwnRt,
                   (int) (eglGetCurrentContext() == g_eglContext), pvsdk::esp_active() ? 1 : 0, pvsdk::esp_count(),
                   g_espEyeCount, g_espRendered.load(), g_espLayersInjected.load(), g_espRenderMs, g_error.c_str(),
                   pvsdk::status());

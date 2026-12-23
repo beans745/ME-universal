@@ -78,5 +78,8 @@ bool esp_camera(double t[3], double q[4]);
 // frida/pavlov_spawn.js on the authoritative bullet-spawn path.
 bool fire_aim_override(uintptr_t pc, uintptr_t params);
 void set_fire_hook_ready(bool ready);
+// Loader confirms it verified the ProcessEvent prologue before installing the
+// game-thread pump hook (Frida rewrites the prologue bytes in place).
+void set_pump_hook_ready(bool ready);
 
 }  // namespace pvsdk

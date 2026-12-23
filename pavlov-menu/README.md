@@ -10,6 +10,154 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## What's new in v0.2.9
+
+Feature, reliability and live-checked overlay update. The curated registry is
+now **9 categories / 125 mods** (was 13 / 142): Main, Player (14), Movement
+(18), Combat (20), Weapons (34), Visuals (13), Enemies (4), Engine (3) and
+Settings (19). New in this build: weapon and vehicle spawners, a name
+spoofer/hider, ground-start joystick Fly Mode, an Infinite Ammo rewrite for
+the live `VRGunState` layout, ESP cleanup, combat/aimbot lag hardening and the
+menu button moved to left Y.
+
+- **Registry consolidated (9 categories / 125 mods).** Overlapping toggles
+  were merged into single controls: ammo toggles -> Weapons > Infinite Ammo;
+  old Rapid Fire -> Fire Rate; old No Recoil / Low Recoil -> Recoil
+  Multiplier; old No Spread / Laser Accuracy -> Spread Multiplier; gravity ->
+  Gravity slider (0-5x); friction -> Friction slider; Slow Walk / Speed Demon
+  -> Move Speed; old Silent Aim / OP 360 Aim -> Aimbot (FOV 1-360 degrees;
+  180 or higher is full 360-degree targeting). The old Interaction/Fun/OP
+  rows were folded into Player, Combat, Weapons, Visuals and Enemies. Main
+  keeps 8 quick cards (Aimbot, Rage Mode, Player ESP, ESP Boxes, God Mode, One
+  Shot Kill, Infinite Ammo, Fly Mode) wired to the new IDs; menu style cycles
+  0-6 with font and missing-state guards.
+- **Weapon Spawner + Spawn Weapon (Weapons).** The cycle chooses from 27
+  weapons by case-insensitively matching names in the live
+  `PavlovGameState.SpawnableEquipment` array. Spawn Weapon queues the request
+  and calls the game's own `PavlovPawn.Give` (with `PavlovPawn.ServerGive`,
+  then `PavlovPlayerController.Buy` / `ServerBuy` fallbacks) to give the
+  weapon to your local pawn. Success is confirmed by counting local `VRGun`
+  objects before/after each attempt, and concise status lines are logged.
+- **Vehicle Spawner + Spawn Vehicle (Weapons).** Maps 10 vehicles (Panzer IV,
+  Sherman, T-34, Tiger, ATV, Truck, Kubelwagen, Willys Jeep, Willys (Soviet),
+  Motorcycle) to raw FNames copied from the live
+  `PavlovGameState.VehicleInfoMap`. Spawn Vehicle tries
+  `PavlovGameMode.SpawnVehicleForPawn` first, then
+  `PavlovGameMode.SpawnVehicle` with a transform in front of the local pawn,
+  then `Pavlov_GameLogic.SpawnVehicle` on the `Default__Pavlov_GameLogic` CDO.
+  Missing vehicle lists, `bAllowVehicles=0` and not-in-a-round conditions are
+  logged clearly.
+- **Game-thread spawn pump.** Overlay-thread actions cannot safely call
+  Unreal UFunctions, so action rows only queue work. `frida/pavlov_spawn.js`
+  resolves the new `pv_game_pump` export and attaches a signature-checked
+  Frida hook to the `ProcessEvent` wrapper in `libUnreal.so` at `+0x645d044`
+  (16-byte live prologue `fd 7b bd a9 f6 57 01 a9 fd 03 00 91 f4 4f 02 a9`).
+  On each wrapper call the hook invokes `pv_game_pump()`, which drains queued
+  spawn requests on the game thread using an atomic fast path, try-lock and
+  re-entrancy guard. After the loader verifies the 16-byte prologue and
+  attaches the hook it calls `pv_pump_hook_ready(1)`; because Frida rewrites
+  the wrapper entry bytes in place, the SDK accepts the known wrapper RVA as
+  `ProcessEvent` only while that verified hook is active (it still requires
+  the original prologue when the hook is not installed). If the hook is
+  unavailable, `tick()` drains after a short grace period; stale requests
+  expire and the queue is cleared on reset. `rpc.exports.state()` reports
+  `pumpHooked`. UFunction validation also accepts the `0xFFFF` ReturnValueOffset
+  sentinel used by void functions such as `SetMovementMode`, `Give`, `Buy` and
+  `ServerGive` (the first live Fly test exposed that these were being rejected).
+- **Fly Mode starts on the ground and uses the thumbsticks.** Enabling Fly
+  Mode calls `CharacterMovementComponent.SetMovementMode(MOVE_Flying, 0)`
+  with the live parameter names `NewMovementMode`/`NewCustomMode` through
+  `ProcessEvent` (raw MovementMode byte as fallback, throttled retry if the
+  game changes mode), so it no longer needs a jump or falling off an object.
+  Left thumbstick moves horizontally relative to HMD look; right
+  thumbstick Y ascends/descends; releasing the sticks hovers; flight input
+  pauses while the menu is open and both triggers stay free for shooting.
+  Disabling restores the captured movement mode, custom mode, velocity,
+  `MaxFlySpeed`, `BrakingDecelerationFlying` and acceleration baselines.
+- **Infinite Ammo rewritten for the live VRGunState layout.**
+  `VRGunState.Bullets` is the UInt16 loaded-round count (the previous code
+  treated it as a chamber bitmask) and `Chambers` is a TArray of per-chamber
+  bytes. Refill now tops `Bullets` up to magazine capacity without shrinking
+  larger values, marks chamber bytes loaded (`1`), clamps
+  `ActiveChamber`/`ChamberNum`/`Chambers.Num`, sets
+  `bBulletInChamber=1`/`bHammerReady=1`, clears
+  `bBoltLocked`/`bChargingLocked` and zeroes transient burst/slide/bolt
+  timers. Magazine lookup falls back to controller-held `VRMagazine` objects
+  whose `Gun` links back, remembers last capacity, and held-gun detection is
+  sticky through transient pickup/reload pointer flicker using the persistent
+  class cache. This addresses Infinite Ammo sometimes not applying when the
+  magazine link or chamber state was mid-reload.
+- **Name Spoofer / Hider (Player).** Cycle: Off / Hide Name (three U+200B
+  zero-width spaces) / Spoof: Guest / Spoof: Player / Spoof: Bot. It rewrites
+  the local `PavlovPlayerState.PlayerNamePrivate` FString in place using the
+  build's 2-byte UTF-16 TCHAR layout when the existing capacity fits, and
+  restores the captured original name on Off, player-state change, respawn or
+  reset.
+- **ESP cleanup.** Removed the automatic dot-marker fallback and the fake
+  5-point spine fallback. ESP draws only real tracked data: boxes when
+  head/feet projection succeeds, and the avatar reference skeleton only when
+  a pose was actually sampled (`havePose`). Skeleton sampling runs after a
+  coarse component/root distance cull; existing style toggles are preserved.
+- **Combat/aimbot lag and crash hardening.** Bullet GObjects scanning is
+  gated to active bullet settings, or to trigger pulls / observed fire calls
+  when only Aimbot is active; tail windows are smaller, rolling sweeps are
+  bounded, the round cache is capped at 512 and each round's local-ownership
+  check is memoized once per tick. Target scans run every 4 ticks once
+  populated with smaller tail/budget and a 64-target cap; local TeamId offsets
+  are cached per pawn/player-state pair; class/offset caches are capped at
+  4096 entries; UFunction/reflection caches are cleared on rediscovery and
+  reset. These target frame spikes and the previously reported friend crash,
+  whose exact root cause could not be confirmed without a log.
+- **Menu button moved from right A to left Y.** The menu now opens/closes on
+  the **Y button of the left controller** (`/user/hand/left/input/y/click`,
+  with the game's mirrored Y action as fallback). The press is consumed from
+  the game until release; diagnostics report `yOwned`, `gameY` and `ownY`.
+- **Live validation (final 1,104,320-byte build, boot/ghost-menu state).**
+  Build: 1,104,320 bytes, MD5 `e54bcce15e3db7031e9e4ce49e333085`, SHA-256
+  `5760601b777705031c46da78a4db9108ffccbc5c971679e4164612662b796de7`.
+  Spawned through `frida/pavlov_test.py`: `lib written 1104320 bytes ok=true`,
+  `dlopen ok`, `sym ... pumpReady=...` resolved, `fire hook attached in
+  libUnreal.so @ +0x4667e68`, `game pump hook attached in libUnreal.so @
+  +0x645d044`, and `/state` reported `fireHooked=true`, `pumpHooked=true`,
+  `bound=true`, `xrHooked=true`, `vkHooked=true`. UE discovery reported
+  `81235 objs, 35 name blocks | mapped=23/23`; the local summary transitioned
+  from `PC=PlayerController Pawn=Boot_Pawn_C Move=()` to
+  `PC=PavlovPlayerController Pawn=BP_PavlovGhost_C
+  Move=CharMoveComp(PavlovMovementComponent) health=no armor=no ps=yes` - the
+  headset was idling at the boot/ghost menu, not in a round. `/show?on=1`
+  opened the menu (`visible=1`, `rendered`/`layers` advancing, `error=` empty)
+  and synthetic `/click` input worked across the 9-category sidebar, Weapons
+  pages, cycle rows and action rows:
+  - **Fly Mode:** toggled on and logged `fly: start comp=0x... mode=5 custom=0
+    hasMode=1 hasCustom=1 setMode=1` - the game-thread ProcessEvent call to
+    `SetMovementMode` succeeded on the live `PavlovMovementComponent`; toggled
+    off cleanly (`active 0`, no errors).
+  - **Aimbot quick card:** toggled on/off (`active 0->1->0`, status
+    `fire=0/0/0 fh=1` while active).
+  - **Player ESP:** enabled/disabled cleanly (`ESP Vulkan per-eye HUD ready (2
+    swapchains, format 43)`, `esp=1 espN=0 espEyes=2`, then `esp=0 espN=0
+    espEyes=0` with no other players in the menu).
+  - **Weapon Spawner + Spawn Weapon:** cycled to option 1, logged `action
+    weapons/weapons_gungive`, `queued spawn kind=1 option=1` and ~10 ms later
+    on the game-thread pump `gungive: SpawnableEquipment unavailable (num=0)`.
+  - **Vehicle Spawner + Spawn Vehicle:** cycled to option 1, logged `queued
+    spawn kind=2 option=1` and ~9 ms later `vehicle: VehicleInfoMap
+    unavailable (not in a vehicle-capable round)`.
+  - **Name Spoofer / Hider:** cycled through all five options
+    (`cycle=1..4,0`), no errors.
+  Live testing also caught an initial wrong 12-byte pump signature (corrected
+  to the live 16-byte prologue above and re-verified), the rejected `0xFFFF`
+  void-function return offset, the Frida-patched `ProcessEvent` prologue
+  (`pv_pump_hook_ready` fix above) and the leftover "A" footer hint (now "Y").
+  **Not live-verified:** actual weapon/vehicle spawn completion (the menu has
+  empty `SpawnableEquipment`/`VehicleInfoMap` lists), actual in-round stick
+  flight/restore, Infinite Ammo on a held gun, Name Spoofer rewriting an
+  active player name, ESP boxes/skeleton/names on other players, in-match
+  aimbot fire override, and a physical left-Y press. Those need a
+  private/offline round and were validated statically/offline only; the
+  boot/ghost menu has no held gun, no other active players and no round
+  GameState lists.
+
 ## What's new in v0.2.8
 
 Injector path fix for testing on other headsets and profiles. No mod, menu or
@@ -527,8 +675,9 @@ baseline restore.
 
 ## Live validation status
 
-Validated live in a headset against `com.vankrupt.pavlov` (lobby, spawn-time
-load, Quest 3S / Android 14):
+Validated live in a headset against `com.vankrupt.pavlov` (spawn-time load,
+Quest 3S / Android 14). The v0.2.9 live session ran in the boot/main menu, not
+a round, so in-round gameplay remains offline/static validated.
 
 | Area | Status |
 |---|---|
@@ -539,10 +688,14 @@ load, Quest 3S / Android 14):
 | Movement: legacy gravity-based Fly Mode (GravityScale 0, restores 1), Move/Sprint/Crouch speeds, Full Air Control, Zero Friction, Ice Skating, High Step Height, Instant Stop | Verified live at v0.2.0; v0.2.4 `MOVE_Flying` / thumbstick Fly Mode redesign is offline-validated only |
 | Visuals: Field of View slider (DefaultFOV baseline 90) | Verified live |
 | Visuals: per-eye ESP layer pipeline (`esp=1`, `espEyes=2`, `espRendered`/`espLayers` advancing 2 per frame at ~0.2-0.3 ms/frame, clean stop when disabled, no logged errors) | Verified live |
-| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2) | Verified live (v0.2.2 registry); v0.2.3 (100 mods), v0.2.4 (104 mods), v0.2.5 (123 mods, 13 categories), v0.2.6 (142 mods, 13 categories) and v0.2.7 (142 mods, fire hook + ESP rework) statically checked only |
+| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2) | Verified live (v0.2.2 registry); v0.2.3 (100 mods), v0.2.4 (104 mods), v0.2.5 (123 mods, 13 categories), v0.2.6 (142 mods, 13 categories) and v0.2.7 (142 mods, fire hook + ESP rework) statically checked only; v0.2.9 9-category sidebar, Weapons pagination, cycle rows and action rows verified live in the boot menu |
 | v0.2.7 startup: spawn-time load, `libUnreal.so+0x4667e68` fire hook attach (`fireHooked: true`, log `fire hook attached ...`, no signature mismatch), harness-opened menu rendering (`visible=1`, layers advancing, no logged errors), Main-tab Aimbot quick card toggled via `/click` with live status `fire=0/0/0 fh=1` | Verified live (startup / lobby) |
 | v0.2.7 fire-time aim override (`fire=` counters in a match) and reworked ESP visuals | Implemented; in-match firing and ESP visuals pending a real private/offline match (harness cannot enter a match or pull the trigger) |
 | v0.2.8 injector path fix: in-process UID path resolution, `lib path /data/user/10/...`, `lib written ... ok=true`, `dlopen ok`, `fireHooked=true`, UE `mapped=23/23`, `tracked=121` | Verified live (v0.2.8 on user-10 headset); user-0 / missing `files/` scenario covered by UID-derived path and in-process mkdir check, not reproduced live here |
+| v0.2.9 startup + hooks: spawn-time load (`lib written 1104320 bytes ok=true`, `dlopen ok`), `fireHooked: true`, `pumpHooked: true`, log `game pump hook attached in libUnreal.so @ +0x645d044`, `pv_pump_hook_ready` resolved, UE `mapped=23/23`; harness-opened menu (`visible=1`, `rendered`/`layers` advancing, no errors); Aimbot quick card `active 0->1->0` (`fire=0/0/0 fh=1`); Player ESP clean enable/disable (`esp=1 espEyes=2` -> `esp=0`, no players in boot menu) | Verified live (final v0.2.9 build, boot/ghost menu) |
+| v0.2.9 Fly Mode start: `ProcessEvent` call logged `fly: start comp=0x... mode=5 custom=0 hasMode=1 hasCustom=1 setMode=1` on `PavlovMovementComponent`; disable logged no errors and active returned to 0 | Verified live (start/stop call in boot/ghost menu); actual in-round stick flight and movement restore still need a private/offline round |
+| v0.2.9 spawner queue -> game-thread pump: Weapon Spawner cycle option 1 + Spawn Weapon `queued spawn kind=1 option=1` -> `gungive: SpawnableEquipment unavailable (num=0)`; Vehicle Spawner option 1 + Spawn Vehicle `queued spawn kind=2 option=1` -> `vehicle: VehicleInfoMap unavailable (not in a vehicle-capable round)`; Name Spoofer / Hider cycle `1..4,0` | Verified live to the queue/pump/handler stage in the boot/ghost menu (actual spawn needs a round) |
+| v0.2.9 in-round features: weapon/vehicle spawn confirmation, in-round stick flight/restore, Infinite Ammo on a held gun, Name Spoofer UTF-16 rewrite on an active name, ESP boxes/skeleton on players, in-match aimbot fire override, physical left-Y press | Offline/static validated only; the boot/ghost menu has `BP_PavlovGhost_C`, no held gun, empty GameState lists and no other active player names, so a private/offline round is still needed |
 | Gameplay cost with Aimbot active in lobby (menu closed): ~71.5 FPS vs ~73.7 FPS idle | Verified live |
 | ESP markers/skeletons, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields and live-linked bullet/skeleton paths; pending a real private match because the tested lobby only had ghost pawns (no `AvatarComp`, no held guns, no live bullets, only a ~999 m ghost outside the FOV/distance clamp) |
 
@@ -579,11 +732,11 @@ load, Quest 3S / Android 14):
 pavlov-menu/
   native/
     xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + dual per-eye ESP renderers
-    menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 13 categories, themes, paged lists)
-    menu_mods.cpp    Curated mod/category registry (13 categories, 142 mods)
-    ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, fire-time aim override, diagnostics
+    menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 9 categories, themes, paged lists)
+    menu_mods.cpp    Curated mod/category registry (9 categories, 125 mods)
+    ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, spawners, name spoofer, diagnostics
   frida/
-    pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan hooks + authoritative fire hook (+0x4667e68)
+    pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan hooks + fire hook (+0x4667e68) + game-thread pump hook (+0x645d044)
     pavlov_test.py   Live test/control harness (ADB + Frida + optional local HTTP API)
     pavlov_inject.py One-shot injector: ADB device lookup + frida-server setup + harness launch
   vendor/            Dear ImGui (MIT) and Khronos OpenXR headers (Apache-2.0)
@@ -612,7 +765,7 @@ and prints its size and MD5. Required exported symbols (`llvm-nm -D`):
 ```
 pv_bind  pv_xr_wrapper  pv_vk_wrapper  pv_debug  pv_show
 pv_toggle  pv_visible  pv_click_point  pv_stop
-pv_fire_params  pv_fire_hook_ready
+pv_fire_params  pv_fire_hook_ready  pv_pump_hook_ready  pv_game_pump
 ```
 
 ## Quick inject (one-click .bat)
@@ -637,8 +790,8 @@ Ctrl+C detaches and stops the menu.
   `--seconds N`, `--port N`, `--control-port N`.
 - Requires Python 3 with the `frida` module. If missing:
   `py -3 -m pip install frida==17.32.1`.
-- In the headset: **A** opens/closes the menu, right trigger clicks, right
-  thumbstick scrolls. Private/offline lobbies only.
+- In the headset: **Y (left controller)** opens/closes the menu, right trigger
+  clicks, right thumbstick scrolls. Private/offline lobbies only.
 
 Manual alternative (the .bat runs this for you):
 
@@ -680,8 +833,9 @@ Useful options: `--lib` (default `build/libIIPavlovMenu.stripped.so`),
 
 In the headset:
 
-- **A (right controller)** opens/closes the menu. The press is consumed by
-  the menu and suppressed from the game until released.
+- **Y (left controller)** opens/closes the menu. The press is consumed by
+  the menu and suppressed from the game until released (diagnostics report
+  `yOwned`, `gameY`, `ownY`).
 - Point with the **right controller aim ray**; pull the **right trigger** to
   select, toggle, adjust or run the row under the ray. Trigger input is only
   suppressed from the game while the ray is over the panel.
@@ -707,14 +861,16 @@ Diagnostics:
   fire-hook calls, local-pawn calls, overridden shots), `fh=0|1` (fire hook
   attached) and `sh=<shooter class>` (local shooter class seen on owned
   bullets, or the first shooter class otherwise).
-- `/state` also reports `fireHooked` from the Frida loader; the log shows
-  `fire hook attached in libUnreal.so @ +0x4667e68` (or a signature-mismatch
-  line if the game build differs).
+- `/state` also reports `fireHooked` and `pumpHooked` from the Frida loader;
+  the log shows `fire hook attached in libUnreal.so @ +0x4667e68` and
+  `game pump hook attached in libUnreal.so @ +0x645d044` (or a
+  signature-mismatch line if the game build differs).
 - Logcat tag: `IIPavlovMenu`.
 
 First live-test checklist:
 
-1. Overlay renders in the headset; menu starts closed; **A** toggles it.
+1. Overlay renders in the headset; menu starts closed; **Y (left controller)**
+   toggles it.
 2. Right-hand aim hover and trigger click work; trigger does not fire while
    the ray is over the panel and works normally after closing.
 3. Verify movement in-game with controllers while the overlay is loaded.
@@ -788,9 +944,9 @@ written.
 
 ## Offline validation
 
-- Clean arm64-v8a build succeeds with only the two pre-existing unused-symbol
-  warnings; required exports verified with `llvm-nm`.
-- `python tools/check_mods.py`: 13 categories, 142 mods, no duplicate/bad ids,
+- Clean arm64-v8a build succeeds with zero warnings; required exports verified
+  with `llvm-nm` (`pv_game_pump`, `pv_pump_hook_ready` included).
+- `python tools/check_mods.py`: 9 categories, 125 mods, no duplicate/bad ids,
   no short descriptions.
 - `node --check frida/pavlov_spawn.js` passes.
 - Offline synthetic UE scanner/reflection simulation (`ue_sim.py`) passes.
@@ -813,17 +969,30 @@ written.
   `ensureDir()` before `writeBytes`, candidate order (`/data/user/<uid>`,
   `/data/data`, harness fallback), the `lib path` log and `libPath` state,
   unchanged library hash and the v0.2.8 README section.
+- Static v0.2.9 audit (`check_v029_static.py`): verifies the 9-category /
+  125-mod registry and new IDs, the 27 weapon / 10 vehicle option tables,
+  `pv_game_pump` and `pv_pump_hook_ready` exports, the 16-byte
+  `+0x645d044` pump hook signature and `pv_pump_hook_ready(1)` call in
+  `pavlov_spawn.js`, ProcessEvent prologue/verified-hook handling and the
+  `0xFFFF` return-offset sentinel, `SetMovementMode` live parameter names,
+  `VRGunState` ammo rewrite/magazine fallback, `PlayerNamePrivate` UTF-16
+  spoof/restore wiring, ESP real-data-only cleanup, left-Y binding/footer,
+  final library size/hashes and the v0.2.9 README section.
 - v0.2.3 through v0.2.6 were not tested on a live device (compile, static
   checks and offline simulation only). For v0.2.7, startup/hook attach, menu
   rendering and the combat status line (`fire=0/0/0 fh=1`) were verified live
   on device in the lobby; in-match firing and ESP visuals were not. For
   v0.2.8, the new injector path resolution and load were verified live on the
   user-10 headset; the user-0 / missing-`files/` scenario was not reproduced
-  live here.
+  live here. For v0.2.9, the final build's startup, both hooks, menu UI,
+  Fly Mode `SetMovementMode` start/stop call, cycle/action routing, spawn
+  queue -> game-thread pump dispatch and the boot/ghost-menu ESP/Aimbot
+  status toggles were verified live; in-round gameplay features listed as not
+  live-verified above still need a private/offline round.
 
 ## Release artifacts
 
-For the `pavlov-v0.2.8` pre-release:
+For the `pavlov-v0.2.9` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)

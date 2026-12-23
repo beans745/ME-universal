@@ -11,8 +11,9 @@ let LIB_PATH = DEFAULT_LIB_PATH;
 
 let pvBind = null, pvXrWrapper = null, pvVkWrap = null, pvDebug = null;
 let pvStop = null, pvShow = null, pvToggle = null, pvVisible = null, pvClick = null;
-let pvFireParams = null, pvFireReady = null;
+let pvFireParams = null, pvFireReady = null, pvPump = null, pvPumpReady = null;
 let fireHookTried = false, fireHookOk = false;
+let pumpHookTried = false, pumpHookOk = false;
 let bound = false, busy = false, libReady = false, xrHooked = false, vkHooked = false;
 let boundInst = null;
 let xrLoaderName = '';
@@ -123,9 +124,11 @@ function initLib() {
     const pClick = sym('pv_click_point');
     const pFire = sym('pv_fire_params');
     const pFireReady = sym('pv_fire_hook_ready');
+    const pPump = sym('pv_game_pump');
+    const pPumpReady = sym('pv_pump_hook_ready');
     log('syms bind=' + pBind + ' xr=' + pXr + ' vk=' + pVk + ' dbg=' + pDbg +
         ' toggle=' + pToggle + ' show=' + pShow + ' visible=' + pVisible + ' click=' + pClick +
-        ' fire=' + pFire + ' fireReady=' + pFireReady);
+        ' fire=' + pFire + ' fireReady=' + pFireReady + ' pump=' + pPump + ' pumpReady=' + pPumpReady);
     if (!pBind || !pXr || !pVk || !pDbg) { log('missing required exports'); return false; }
     pvBind = new NativeFunction(pBind, 'int', ['pointer', 'pointer']);
     pvXrWrapper = new NativeFunction(pXr, 'pointer', ['pointer']);
@@ -139,6 +142,9 @@ function initLib() {
     if (pFire) pvFireParams = new NativeFunction(pFire, 'int', ['pointer', 'pointer']);
     else fireHookTried = true;
     if (pFireReady) pvFireReady = new NativeFunction(pFireReady, 'void', ['int']);
+    if (pPump) pvPump = new NativeFunction(pPump, 'void', []);
+    else pumpHookTried = true;
+    if (pPumpReady) pvPumpReady = new NativeFunction(pPumpReady, 'void', ['int']);
     libReady = true;
     return true;
   } catch (e) {
@@ -381,6 +387,50 @@ function hookFire(mod) {
   }
 }
 
+// Game-thread pump hook. The ProcessEvent wrapper (UObject::ProcessEvent,
+// validated AArch64 prologue) runs constantly on the game thread; its entry
+// calls pv_game_pump(), which executes queued weapon/vehicle spawner calls on
+// this thread instead of the OpenXR overlay thread. The hook is only attached
+// when the library exported pv_game_pump and the prologue bytes match.
+const PUMP_HOOK_OFF = 0x645d044;
+// stp x29,x30,[sp,#-0x30]!; stp x22,x21,[sp,#0x10]; mov x29,sp;
+// stp x20,x19,[sp,#0x20]  (verified against the live libUnreal.so)
+const PUMP_HOOK_HEAD = [0xfd, 0x7b, 0xbd, 0xa9, 0xf6, 0x57, 0x01, 0xa9,
+                        0xfd, 0x03, 0x00, 0x91, 0xf4, 0x4f, 0x02, 0xa9];
+let pumpInCall = false;
+
+function hookPump(mod) {
+  pumpHookTried = true;
+  try {
+    const addr = mod.base.add(PUMP_HOOK_OFF);
+    const raw = addr.readByteArray(PUMP_HOOK_HEAD.length);
+    const head = raw ? Array.from(new Uint8Array(raw)) : [];
+    let match = head.length === PUMP_HOOK_HEAD.length;
+    if (match) {
+      for (let i = 0; i < PUMP_HOOK_HEAD.length; i++) {
+        if (head[i] !== PUMP_HOOK_HEAD[i]) { match = false; break; }
+      }
+    }
+    if (!match) {
+      log('pump hook signature mismatch in ' + mod.name + ' @ +0x' + PUMP_HOOK_OFF.toString(16) +
+          ': ' + head.map(function (b) { return b.toString(16).padStart(2, '0'); }).join(' '));
+      return;
+    }
+    Interceptor.attach(addr, {
+      onEnter(args) {
+        if (pumpInCall) return;
+        pumpInCall = true;
+        try { pvPump(); } catch (e) { } finally { pumpInCall = false; }
+      }
+    });
+    pumpHookOk = true;
+    if (pvPumpReady) pvPumpReady(1);
+    log('game pump hook attached in ' + mod.name + ' @ +0x' + PUMP_HOOK_OFF.toString(16));
+  } catch (e) {
+    log('game pump hook failed: ' + e.stack);
+  }
+}
+
 const poll = setInterval(function () {
   if (!xrHooked) {
     let m = null;
@@ -394,12 +444,15 @@ const poll = setInterval(function () {
     let m = null; try { m = Process.findModuleByName('libvulkan.so'); } catch (e) { }
     if (m) hookVk(m);
   }
-  if (!fireHookTried && pvFireParams) {
+  if ((!fireHookTried || !pumpHookTried) && (pvFireParams || pvPump)) {
     let m = null;
     try { m = Process.findModuleByName('libUnreal.so'); } catch (e) { }
-    if (m) hookFire(m);
+    if (m) {
+      if (!fireHookTried && pvFireParams) hookFire(m);
+      if (!pumpHookTried && pvPump) hookPump(m);
+    }
   }
-  if (xrHooked && vkHooked && fireHookTried) clearInterval(poll);
+  if (xrHooked && vkHooked && fireHookTried && pumpHookTried) clearInterval(poll);
 }, 4);
 
 let lastDbg = '';
@@ -421,7 +474,7 @@ rpc.exports = {
     return {
       libReady: libReady, bound: bound, xrHooked: xrHooked, vkHooked: vkHooked,
       xrLoaderName: xrLoaderName, libPath: LIB_PATH, debug: readDebug(),
-      fireHooked: fireHookOk,
+      fireHooked: fireHookOk, pumpHooked: pumpHookOk,
       visible: pvVisible ? pvVisible() : -1
     };
   },

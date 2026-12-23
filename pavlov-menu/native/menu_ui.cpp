@@ -112,6 +112,7 @@ void wrapped(ImDrawList* dl, ImFont* font, ImVec2 pos, ImU32 color, const std::s
 }
 
 void badge_pill(ImDrawList* dl, float x, float y, const std::string& label, ImVec4 accent) {
+    if (!g_small) return;
     const float size = 16.f;
     const float w = g_small->CalcTextSizeA(size, FLT_MAX, 0.f, label.c_str()).x + 14.f;
     dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + 22.f), col_a(accent, .20f), 7.f);
@@ -189,10 +190,49 @@ bool find_mod(const char* id, int& ci, int& mi) {
     return false;
 }
 
+void rebuild_index(bool resetValues) {
+    if (!g_cats) g_cats = &categories();
+    size_t totalMods = 0;
+    for (const auto& cat : *g_cats) totalMods += cat.mods.size();
+    if (resetValues || values().size() != totalMods) reset_values_to_defaults(values());
+    const size_t catCount = g_cats->size();
+    g_offsets.assign(catCount, 0);
+    g_pages.assign(catCount, 0);
+    g_modIndex.clear();
+    g_settingsCat = -1;
+    int off = 0;
+    for (size_t ci = 0; ci < catCount; ++ci) {
+        g_offsets[ci] = off;
+        const auto& cat = (*g_cats)[ci];
+        if (cat.id == "settings") g_settingsCat = int(ci);
+        for (size_t mi = 0; mi < cat.mods.size(); ++mi) {
+            g_modIndex[cat.mods[mi].id] = off + int(mi);
+        }
+        off += int(cat.mods.size());
+    }
+}
+
+// Keeps the value/offset tables consistent with the registry even if draw()
+// is reached without a fresh init() (for example after a partial teardown).
+void ensure_ready() {
+    if (!g_cats) g_cats = &categories();
+    size_t totalMods = 0;
+    for (const auto& cat : *g_cats) totalMods += cat.mods.size();
+    if (g_offsets.size() != g_cats->size() || g_pages.size() != g_cats->size() ||
+        values().size() != totalMods) {
+        rebuild_index(values().size() != totalMods);
+    }
+    if (g_cats->empty()) {
+        g_category = 0;
+        return;
+    }
+    if (g_category < 0 || g_category >= int(g_cats->size())) g_category = 0;
+}
+
 void sync_settings() {
     Settings s;
     s.theme = std::clamp(flag_cycle("ui_theme", 0), 0, 12);
-    s.style = std::clamp(flag_cycle("ui_style", 0), 0, 7);
+    s.style = std::clamp(flag_cycle("ui_style", 0), 0, 6);
     s.opacity = std::clamp(flag_value("ui_opacity", 0.94f), 0.55f, 1.0f);
     s.animate = flag_on("ui_animate", true);
     s.handDock = flag_on("ui_handdock", false);
@@ -312,7 +352,7 @@ bool button(ImDrawList* dl, const char* id, float x, float y, float w, float h, 
     return pressed;
 }
 
-// Compact headline-cheat card used by the Main dashboard. It edits the same
+// Headline quick-toggle card used by the Main dashboard. It edits the same
 // ModValue as the full row in its owning category, so both views stay in sync.
 void feature_card(ImDrawList* dl, const char* id, const char* label, const char* hint,
                   float x, float y, float w, float h) {
@@ -387,15 +427,18 @@ void draw_sidebar(ImDrawList* dl) {
     dl->AddLine(ImVec2(kSideX + 18.f, kSideY + 88.f), ImVec2(kSideX + kSideW - 18.f, kSideY + 88.f),
                 col_a(T.a, .30f), 1.2f);
 
-    // Category list. With 13 categories the rows use a slightly tighter
-    // height/stride so the last row still clears the status card; the 12-row
-    // baseline keeps its original geometry.
-    const bool denseCats = g_cats->size() > 12;
+    // Category list. Row geometry is derived from the space between the header
+    // divider and the status card so the 9 registry rows stay comfortable and
+    // the last row always clears the status card.
     const float catX = kSideX + 14.f, catW = kSideW - 28.f;
-    const float catH = denseCats ? 40.f : 43.f;
-    const float catStride = denseCats ? 42.f : 46.f;
-    float y = kSideY + 98.f;
-    for (int i = 0; i < int(g_cats->size()); ++i) {
+    const float listTop = kSideY + 98.f;
+    const float scX = kSideX + 12.f, scY = kSideY + 674.f, scW = kSideW - 24.f, scH = 132.f;
+    const int catCount = int(g_cats->size());
+    const float availH = scY - listTop - 20.f;
+    const float catStride = catCount > 0 ? std::clamp(availH / float(catCount), 34.f, 60.f) : 60.f;
+    const float catH = catStride - 6.f;
+    float y = listTop;
+    for (int i = 0; i < catCount; ++i) {
         const auto& cat = (*g_cats)[i];
         ImGui::PushID(1000 + i);
         ImGui::SetCursorPos(ImVec2(catX, y));
@@ -405,20 +448,22 @@ void draw_sidebar(ImDrawList* dl) {
         const bool selected = i == g_category;
         if (selected) {
             dl->AddRectFilled(ImVec2(catX, y), ImVec2(catX + catW, y + catH), col(with_alpha(mix(T.a, ImVec4(0.05f, 0.07f, 0.16f, 1.f), 0.48f), .95f)), 10.f);
-            dl->AddRectFilled(ImVec2(catX + 3.f, y + 8.f), ImVec2(catX + 7.f, y + catH - 8.f), col(with_alpha(T.b, .95f)), 2.f);
+            dl->AddRectFilled(ImVec2(catX + 3.f, y + 10.f), ImVec2(catX + 7.f, y + catH - 10.f), col(with_alpha(T.b, .95f)), 2.f);
         } else if (hovered) {
             dl->AddRectFilled(ImVec2(catX, y), ImVec2(catX + catW, y + catH), col(ImVec4(1, 1, 1, 0.055f)), 10.f);
         }
         const std::string name = fit_text(g_body, cat.name, catW - 86.f);
-        text(dl, g_body, ImVec2(catX + 18.f, y + 7.f), col(selected ? textMain : textDim), name);
+        const float nameY = y + (catH - g_body->FontSize) * 0.5f;
+        const float countY = y + (catH - g_small->FontSize) * 0.5f;
+        text(dl, g_body, ImVec2(catX + 18.f, nameY), col(selected ? textMain : textDim), name);
         if (i != 0) {
             char count[32];
             const int en = enabled_in_cat(i);
             if (en > 0) std::snprintf(count, sizeof(count), "%d/%d", en, int(cat.mods.size()));
             else std::snprintf(count, sizeof(count), "%d", int(cat.mods.size()));
-            text_right(dl, g_small, catX + catW - 12.f, y + 11.f, col_a(en > 0 ? T.b : textDim, en > 0 ? .95f : .58f), count);
+            text_right(dl, g_small, catX + catW - 12.f, countY, col_a(en > 0 ? T.b : textDim, en > 0 ? .95f : .58f), count);
         } else {
-            text_right(dl, g_small, catX + catW - 12.f, y + 11.f, col_a(T.b, .85f), ">");
+            text_right(dl, g_small, catX + catW - 12.f, countY, col_a(T.b, .85f), ">");
         }
         if (pressed) {
             g_category = i;
@@ -436,7 +481,6 @@ void draw_sidebar(ImDrawList* dl) {
     }
 
     // Status card
-    const float scX = kSideX + 12.f, scY = kSideY + 674.f, scW = kSideW - 24.f, scH = 132.f;
     dl->AddRectFilled(ImVec2(scX, scY), ImVec2(scX + scW, scY + scH), col(with_alpha(ImVec4(0.026f, 0.034f, 0.072f, 1.f), op * 0.95f)), 14.f);
     dl->AddRect(ImVec2(scX, scY), ImVec2(scX + scW, scY + scH), col_a(T.a, .30f), 14.f, 0, 1.f);
     dl->AddText(g_small, 18.f, ImVec2(scX + 14.f, scY + 10.f), col(with_alpha(T.b, .95f)), "LIVE STATUS");
@@ -448,7 +492,7 @@ void draw_sidebar(ImDrawList* dl) {
     const float hy = kSideY + 826.f;
     const float hx = kSideX + 24.f;
     dl->AddLine(ImVec2(hx, hy - 14.f), ImVec2(kSideX + kSideW - 24.f, hy - 14.f), col_a(T.a, .25f), 1.f);
-    dl->AddText(g_small, 18.f, ImVec2(hx, hy), col(with_alpha(T.b, .92f)), "A");
+    dl->AddText(g_small, 18.f, ImVec2(hx, hy), col(with_alpha(T.b, .92f)), "Y");
     dl->AddText(g_small, 18.f, ImVec2(hx + 26.f, hy), col(textDim), "Open / close menu");
     dl->AddText(g_small, 18.f, ImVec2(hx, hy + 25.f), col(with_alpha(T.b, .92f)), "TRIGGER");
     dl->AddText(g_small, 18.f, ImVec2(hx + 74.f, hy + 25.f), col(textDim), "Select / toggle");
@@ -491,8 +535,12 @@ void draw_controls_cycle(ImDrawList* dl, const ModDef& m, const ModValue& v, flo
     dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh),
                       col(hovered ? ImVec4(0.13f, 0.17f, 0.30f, 0.96f) : ImVec4(0.075f, 0.095f, 0.175f, 0.92f)), 9.f);
     dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), col_a(hovered ? T.b : T.a, hovered ? .90f : .40f), 9.f, 0, 1.2f);
-    const int idx = std::clamp(v.cycle, 0, int(m.options.size()) - 1);
-    std::string label = idx < int(m.options.size()) ? m.options[idx] : "-";
+    const int optCount = int(m.options.size());
+    std::string label = "-";
+    if (optCount > 0) {
+        const int idx = std::clamp(v.cycle, 0, optCount - 1);
+        if (idx < optCount) label = m.options[idx];
+    }
     label = fit_text(g_body, label, bw - 40.f);
     text(dl, g_body, ImVec2(bx + 12.f, by + (bh - g_body->FontSize) * 0.5f - 1.f), col(ImVec4(0.94f, 0.96f, 1.f, 1.f)), label);
     text_right(dl, g_small, bx + bw - 10.f, by + (bh - g_small->FontSize) * 0.5f, col(with_alpha(T.b, .95f)), ">");
@@ -517,8 +565,8 @@ void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
     const float op = g_settings.opacity;
     const ImVec4 textMain = g_settings.highContrast ? ImVec4(1, 1, 1, 1) : ImVec4(0.94f, 0.96f, 1.f, 1.f);
     const ImVec4 textDim = g_settings.highContrast ? ImVec4(0.86f, 0.90f, 1.f, 1.f) : ImVec4(0.64f, 0.71f, 0.88f, 1.f);
-    const int style = std::clamp(g_settings.style, 0, 7);
-    float rowH = (g_settings.compact || style == 7) ? 64.f : (style == 4 ? 70.f : 76.f);
+    const int style = std::clamp(g_settings.style, 0, 6);
+    const float rowH = g_settings.compact ? 64.f : (style == 4 ? 70.f : 76.f);
     const float stride = rowH + 6.f;
     const float rowX = kMainX, rowW = kMainW;
     const float yStart = 130.f;
@@ -530,7 +578,6 @@ void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
     const int show = std::min(pageSize, count - start);
     const float rowRound = style == 2 ? 20.f : (style == 0 ? 12.f : (style == 3 ? 14.f : (style == 4 ? 4.f : 9.f)));
     const bool minimal = style == 4;
-    const float dpi = ImGui::GetIO().MousePos.x;
 
     for (int n = 0; n < show; ++n) {
         const int mi = start + n;
@@ -681,10 +728,7 @@ void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
             ImGui::PopID();
         }
 
-        if (rowHovered && !isSlider) {
-            hoveredOut.cat = g_category;
-            hoveredOut.mod = mi;
-        } else if (rowHovered && isSlider) {
+        if (rowHovered) {
             hoveredOut.cat = g_category;
             hoveredOut.mod = mi;
         }
@@ -721,10 +765,6 @@ void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
                 g_activeMod = mi;
             }
         }
-
-        // Keep the cursor hover sample separate from ImGui's active widget to
-        // avoid stale hover when the pointer leaves the list during a drag.
-        (void) dpi;
     }
 }
 
@@ -844,13 +884,13 @@ void draw_home(ImDrawList* dl) {
     struct QuickCard { const char* id; const char* label; const char* hint; };
     const QuickCard cards[8] = {
         {"combat_aimbot",     "Aimbot",        "Curve shots to nearest enemy"},
-        {"combat_silentaim",  "Silent Aim",    "Hidden projectile redirect"},
+        {"op_rage",           "Rage Mode",     "Tank, refill, max fire, lethal"},
         {"visuals_esp",       "Player ESP",    "See players through walls"},
         {"visuals_espboxes",  "ESP Boxes",     "Box overlay for targets"},
         {"player_godmode",    "God Mode",      "Pin health and invulnerability"},
         {"combat_oneshot",    "One Shot Kill", "Lethal bullet damage"},
-        {"combat_infiniteammo", "Infinite Ammo", "Magazine never drops"},
-        {"movement_fly",      "Fly Mode",      "Gravity off, triggers lift"},
+        {"weapons_infammo",   "Infinite Ammo", "Refills held gun every frame"},
+        {"movement_fly",      "Fly Mode",      "Stick flight, release to hover"},
     };
     for (int i = 0; i < 8; ++i) {
         const float cx = x + (i % 4) * (cw + gap);
@@ -894,7 +934,7 @@ void draw_home(ImDrawList* dl) {
     dl->AddRect(ImVec2(x, 710.f), ImVec2(x + w, 790.f), col_a(T.a, .28f), 16.f, 0, 1.1f);
     dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 718.f), col(with_alpha(T.b, .95f)), "CONTROLS");
     dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 744.f), col(textDim),
-                "A opens or closes the menu. Point with the right controller and pull the trigger to select, toggle or run a mod.");
+                "Y (left controller) opens or closes the menu. Point with the right controller and pull the trigger to select, toggle or run a mod.");
     dl->AddText(g_small, 18.f, ImVec2(x + 22.f, 766.f), col(with_alpha(textDim, .88f)),
                 "Right thumbstick adjusts sliders and scrolls. Use Disable All Mods or Panic & Close before leaving a test session.");
 }
@@ -953,7 +993,7 @@ void init() {
         g_header = io.Fonts->AddFontFromFileTTF("/system/fonts/Roboto-Regular.ttf", 34.f);
         g_title = io.Fonts->AddFontFromFileTTF("/system/fonts/Roboto-Regular.ttf", 46.f);
     }
-    if (!g_body) {
+    if (!g_body || !g_small || !g_header || !g_title) {
         ImFontConfig cfg;
         cfg.SizePixels = 26.f;
         g_body = io.Fonts->AddFontDefault(&cfg);
@@ -967,24 +1007,15 @@ void init() {
     st.WindowBorderSize = 0.f;
     st.WindowRounding = 0.f;
 
-    reset_values_to_defaults(values());
-    g_offsets.assign(g_cats->size(), 0);
-    g_pages.assign(g_cats->size(), 0);
-    g_modIndex.clear();
-    int off = 0;
-    for (size_t ci = 0; ci < g_cats->size(); ++ci) {
-        g_offsets[ci] = off;
-        const auto& cat = (*g_cats)[ci];
-        if (cat.id == "settings") g_settingsCat = int(ci);
-        for (size_t mi = 0; mi < cat.mods.size(); ++mi) {
-            g_modIndex[cat.mods[mi].id] = off + int(mi);
-        }
-        off += int(cat.mods.size());
-    }
+    rebuild_index(true);
     sync_settings();
     g_category = 0;
     g_activeCat = -1;
     g_activeMod = -1;
+    g_closeRequest = false;
+    g_pendingRisk.clear();
+    g_probeText.clear();
+    g_probeRan = false;
     notify_all_to_sdk();
     (void) g_settingsCat;
 }
@@ -992,6 +1023,14 @@ void init() {
 void shutdown() {
     g_title = g_header = g_body = g_small = nullptr;
     g_inited = false;
+    g_cats = nullptr;
+    g_offsets.clear();
+    g_pages.clear();
+    g_modIndex.clear();
+    g_category = 0;
+    g_activeCat = -1;
+    g_activeMod = -1;
+    g_closeRequest = false;
     g_pendingRisk.clear();
     g_probeText.clear();
     g_probeRan = false;
@@ -1006,9 +1045,10 @@ bool take_close_request() {
 }
 
 void draw() {
+    if (!g_body || !g_small || !g_header || !g_title) return;
     auto& io = ImGui::GetIO();
     g_time += double(io.DeltaTime);
-    if (!g_cats) g_cats = &categories();
+    ensure_ready();
 
     ImGui::NewFrame();
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -1023,17 +1063,19 @@ void draw() {
     ImGui::Begin("##ii_pavlov_root", nullptr, flags);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     draw_background(dl);
-    draw_sidebar(dl);
-    draw_header(dl);
-    HoveredMod hovered;
-    if (g_category == 0) {
-        draw_home(dl);
-    } else {
-        draw_mod_list(dl, hovered);
+    if (!g_cats->empty()) {
+        draw_sidebar(dl);
+        draw_header(dl);
+        HoveredMod hovered;
+        if (g_category == 0) {
+            draw_home(dl);
+        } else {
+            draw_mod_list(dl, hovered);
+        }
+        draw_footer(dl, hovered);
     }
-    draw_footer(dl, hovered);
 
-    // Pointer cursor is drawn in the foreground list after all panels.
+    // Pointer cursor is drawn in the foreground draw list after all panels.
     const Theme& T = theme();
     if (g_settings.cursor && io.MousePos.x > -1000.f && io.MousePos.x < kCanvasW && io.MousePos.y > -1000.f && io.MousePos.y < kCanvasH) {
         ImDrawList* fg = ImGui::GetForegroundDrawList();
