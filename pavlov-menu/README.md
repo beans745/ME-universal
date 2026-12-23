@@ -10,6 +10,83 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## What's new in v0.2.6
+
+Offline-only feature update (no live headset testing was performed for this
+version). The curated registry is now **13 categories / 142 mods** (was 13 /
+123), with 19 new mods wired to validated reflected UE fields and captured
+baselines. The 13-category sidebar geometry is unchanged.
+
+- **New Player mods (3):**
+  - **No Motion Vignette** toggle: zeroes `MovementVignetteComponent`
+    `IntensityMultiplier`, `Intensity` and `TargetIntensity` on the local pawn
+    (resolved from `PavlovPawnBase.MovementVignette`, with an outer/class-name
+    fallback scan), restoring all three captured baselines when disabled.
+  - **Spawn Protection** slider (0-60 s, default 5 s): overrides
+    `PavlovPawn.SpawnProtectionDuration`; 0 disables spawn protection, 60
+    holds a long window, and the 5 s default leaves the game value untouched
+    and restores the captured baseline.
+  - **Silent Footsteps** toggle: raises `PavlovPawn.FootStepInterval` and
+    `MinFootStepInterval` to at least 30 s so local footsteps stop triggering
+    sounds and haptics; restores both captured baselines when disabled.
+- **New Movement mods (2):**
+  - **Crouch Height** slider (0.5-2x): scales
+    `CharacterMovementComponent.CrouchedHalfHeight`; 1x restores the baseline.
+  - **Air Control Boost** slider (1-5x): scales
+    `AirControlBoostMultiplier`; 1x restores the baseline.
+- **New Combat mods (2):**
+  - **Slowing Rounds** toggle: sets `VRBullet.bShouldSlow=true` on every local
+    projectile you fire, capturing and restoring each round's bool baseline.
+  - **Impact Effect Scale** slider (0.25-5x): scales `VRBullet.EffectScale` on
+    each local projectile you fire, capturing and restoring each round's
+    baseline.
+- **New Weapons mods (8):**
+  - **Recoil Per Bullet** slider (0-5x): multiplies `VRGun.RecoilPerBullet`
+    (0 removes per-bullet recoil); 1x restores the baseline.
+  - **Recoil Normalization** slider (0.25-5x): multiplies
+    `RecoilNormalizationRate`; 1x restores the baseline.
+  - **Pivot Recoil Recovery** slider (0.25-4x): divides
+    `CounterPivotRecoilDuration` so pivoted recoil returns faster; 1x restores
+    the baseline.
+  - **Recoil Pullback** slider (0-1x): scales `CounterRecoilPullback` (0
+    removes pullback); 1x restores the baseline.
+  - **Limited Spray Spread** slider (0-5x): multiplies
+    `LimitedBulletSpraySpreadMul`; 1x restores the baseline.
+  - **Cocking Bypass** cycle (Default / Skip First / No Cocking): drives
+    `VRGun.bSkipFirstCock` / `bDisableCocking`; Default restores both captured
+    baselines.
+  - **Magazine Chambers Round** toggle: sets `bReloadChamberByMagazine` and
+    `bChamberOnMagazine`; restores both captured baselines when disabled.
+  - **Mag Grab Rate** slider (0.25-5x): multiplies `MagGrabRateMax`; 1x
+    restores the baseline.
+- **New Interaction mods (3):**
+  - **Mag Slap Sensitivity** slider (1-10x): divides
+    `VRMagazine.SlapVelocityThreshold` and `SlapForwardThreshold` so lighter
+    mag slaps register; 1x restores both baselines.
+  - **Full Mag Merge** toggle: sets `bForceFullMerge` and `bMergeAmmoCount`;
+    restores both captured baselines when disabled.
+  - **Pocket Heavy Weapons** toggle: forces `VRItem.bCanBePocketed=true` on
+    the held gun and magazine; restores both captured baselines when disabled.
+- **New OP mod (1; private/offline lobbies only):**
+  - **Giant / Tiny Enemies** slider (0.25-3x): scales tracked other players'
+    `RootComponent.RelativeScale3D` (three doubles). Each target's captured
+    scale is restored at 1x, when the target leaves scope, or when the mod is
+    disabled. Client-side only; most reliable in offline or locally hosted
+    private lobbies.
+- **Diagnostics:** the Engine report adds a v0.2.6 binding line (`vignette`,
+  `spawnprot`, `steps`, `crouchH`, `airBoost`, `gun`).
+- **Validation (static only):** clean arm64-v8a build succeeds with only the
+  two pre-existing unused-symbol warnings; required `pv_*` exports verified
+  with `llvm-nm`; `python tools/check_mods.py` reports 13 categories / 142
+  mods / no duplicate or bad IDs / no short descriptions;
+  `node --check frida/pavlov_spawn.js` passes; the offline synthetic UE
+  scanner/reflection simulation (`ue_sim.py`) passes; a static audit confirms
+  all 19 new mods are wired into the registry and SDK, 29 reflected properties
+  exist in the offline class dump, and the new gun/mag/bullet/player/enemy
+  baselines are captured, applied and restored. **v0.2.3 through v0.2.6 were
+  not tested on a live device**; all v0.2.6 features are offline/static
+  validated only.
+
 ## What's new in v0.2.5
 
 Offline-only feature update (no live headset testing was performed for this
@@ -334,7 +411,7 @@ load, Quest 3S / Android 14):
 | Movement: legacy gravity-based Fly Mode (GravityScale 0, restores 1), Move/Sprint/Crouch speeds, Full Air Control, Zero Friction, Ice Skating, High Step Height, Instant Stop | Verified live at v0.2.0; v0.2.4 `MOVE_Flying` / thumbstick Fly Mode redesign is offline-validated only |
 | Visuals: Field of View slider (DefaultFOV baseline 90) | Verified live |
 | Visuals: per-eye ESP layer pipeline (`esp=1`, `espEyes=2`, `espRendered`/`espLayers` advancing 2 per frame at ~0.2-0.3 ms/frame, clean stop when disabled, no logged errors) | Verified live |
-| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2) | Verified live (v0.2.2 registry); v0.2.3 (100 mods), v0.2.4 (104 mods) and v0.2.5 (123 mods, 13 categories) statically checked only |
+| Menu registry: paged Visuals/Weapons/Combat lists, toggles, cycles, sliders, RISK confirm, Disable All Mods (81 mods, 12 categories at v0.2.2) | Verified live (v0.2.2 registry); v0.2.3 (100 mods), v0.2.4 (104 mods), v0.2.5 (123 mods, 13 categories) and v0.2.6 (142 mods, 13 categories) statically checked only |
 | Gameplay cost with Aimbot active in lobby (menu closed): ~71.5 FPS vs ~73.7 FPS idle | Verified live |
 | ESP markers/skeletons, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields and live-linked bullet/skeleton paths; pending a real private match because the tested lobby only had ghost pawns (no `AvatarComp`, no held guns, no live bullets, only a ~999 m ghost outside the FOV/distance clamp) |
 
@@ -372,7 +449,7 @@ pavlov-menu/
   native/
     xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + dual per-eye ESP renderers
     menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 13 categories, themes, paged lists)
-    menu_mods.cpp    Curated mod/category registry (13 categories, 123 mods)
+    menu_mods.cpp    Curated mod/category registry (13 categories, 142 mods)
     ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, diagnostics
   frida/
     pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan function hooks
@@ -574,20 +651,22 @@ written.
 
 - Clean arm64-v8a build succeeds with only the two pre-existing unused-symbol
   warnings; required exports verified with `llvm-nm`.
-- `python tools/check_mods.py`: 13 categories, 123 mods, no duplicate/bad ids,
+- `python tools/check_mods.py`: 13 categories, 142 mods, no duplicate/bad ids,
   no short descriptions.
 - `node --check frida/pavlov_spawn.js` passes.
 - Offline synthetic UE scanner/reflection simulation (`ue_sim.py`) passes.
-- Static v0.2.5 audit: all 19 new mod IDs are present in both the registry and
-  SDK, every gameplay registry ID is referenced by `ue_sdk.cpp`, all 23 new
-  reflected properties exist in the offline class dump, and the new gun/player/
-  enemy baseline flags are captured, applied and restored.
-- v0.2.3, v0.2.4 and v0.2.5 were not tested on a live device (compile, static
+- Static v0.2.6 audit: all 19 new mod IDs are present in both the registry and
+  SDK, every gameplay registry ID is referenced by `ue_sdk.cpp`, 29 reflected
+  properties exist in the offline class dump, and the new gun/mag, bullet,
+  player/movement and enemy-scale baseline flags are captured, applied and
+  restored; the 13-category sidebar still clears the status card (last row
+  bottom 662 < 694).
+- v0.2.3 through v0.2.6 were not tested on a live device (compile, static
   checks and offline simulation only).
 
 ## Release artifacts
 
-For the `pavlov-v0.2.5` pre-release:
+For the `pavlov-v0.2.6` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)

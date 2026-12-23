@@ -84,6 +84,13 @@ std::vector<CategoryDef> build_categories() {
             "Disables VRPawn bOOBEnabled, clears PavlovPawn bUnderPlaySpaceExploit and holds PlaySpaceExploitKillDelay at one hour while active. Restores the captured bool and delay baselines when disabled."));
         c.mods.push_back(toggle("player_virtualstock", "Virtual Stock",
             "Enables PavlovPlayerState bVirtualStock on your local player state so two-handed weapons brace against a virtual shoulder. Restores the captured baseline when disabled."));
+        c.mods.push_back(toggle("player_vignette", "No Motion Vignette",
+            "Zeroes MovementVignetteComponent IntensityMultiplier, Intensity and TargetIntensity on your local pawn so motion vignette darkening never appears. Restores all three captured baselines when disabled."));
+        c.mods.push_back(slider("player_spawnprotect", "Spawn Protection",
+            "Overrides PavlovPawn SpawnProtectionDuration in seconds (0 disables spawn protection, 60 holds a long window). The 5.0 s default leaves the game value untouched and restores the captured baseline.",
+            0.0f, 60.0f, 5.0f));
+        c.mods.push_back(toggle("player_silentsteps", "Silent Footsteps",
+            "Raises PavlovPawn FootStepInterval and MinFootStepInterval to 30 seconds while active so your local footsteps stop triggering sounds and haptics, restoring the captured baselines when disabled."));
         cats.push_back(std::move(c));
     }
 
@@ -108,6 +115,12 @@ std::vector<CategoryDef> build_categories() {
             "Caps your movement speed to a precise slow-walk pace for quiet or steady aiming."));
         c.mods.push_back(toggle("movement_aircontrol", "Full Air Control",
             "Allows full directional acceleration while airborne instead of the restricted default air control."));
+        c.mods.push_back(slider("movement_aircontrolboost", "Air Control Boost",
+            "Multiplies CharacterMovement AirControlBoostMultiplier so air steering ramps up faster. 1x restores the captured baseline.",
+            1.0f, 5.0f, 1.0f));
+        c.mods.push_back(slider("movement_crouchheight", "Crouch Height",
+            "Scales CharacterMovement CrouchedHalfHeight so your crouched capsule is shorter or taller (0.5x-2x). 1x restores the captured baseline.",
+            0.5f, 2.0f, 1.0f));
         c.mods.push_back(toggle("movement_nofriction", "Zero Friction",
             "Removes ground friction and braking from your pawn so momentum persists after you stop pushing the stick."));
         c.mods.push_back(toggle("movement_ice", "Ice Skating",
@@ -194,6 +207,12 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("combat_penmul", "Penetration Power",
             "Multiplies the Penetration field on every local VRBullet you fire, captured once per round and restored when returned to 1x. Combines with Full Penetration, which keeps a minimum of 100.",
             0.0f, 10.0f, 1.0f, "RISK", true));
+        c.mods.push_back(toggle("combat_slowrounds", "Slowing Rounds",
+            "Sets VRBullet bShouldSlow=true on every local projectile you fire so players hit by your rounds are slowed, restoring each round's captured bool baseline when disabled.",
+            "RISK", true));
+        c.mods.push_back(slider("combat_effectsize", "Impact Effect Scale",
+            "Scales VRBullet EffectScale on every local projectile you fire for larger or smaller impact effects (0.25x-5x). Each round's captured baseline is restored when returned to 1x.",
+            0.25f, 5.0f, 1.0f));
         cats.push_back(std::move(c));
     }
 
@@ -259,6 +278,29 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("weapons_muzzleflashdur", "Muzzle Flash Duration",
             "Scales the held gun's MuzzleFlashDuration to make muzzle flashes linger longer or vanish faster. Restores the captured baseline when returned to 1x.",
             0.25f, 5.0f, 1.0f));
+        c.mods.push_back(slider("weapons_recoilperbullet", "Recoil Per Bullet",
+            "Multiplies VRGun RecoilPerBullet so each round in a spray adds more or less recoil (0 removes per-bullet recoil). 1x restores the captured baseline.",
+            0.0f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("weapons_recoilnorm", "Recoil Normalization",
+            "Multiplies VRGun RecoilNormalizationRate so the held gun's recoil settles back to center faster or slower. 1x restores the captured rate.",
+            0.25f, 5.0f, 1.0f));
+        c.mods.push_back(slider("weapons_pivotrecovery", "Pivot Recoil Recovery",
+            "Divides VRGun CounterPivotRecoilDuration by this factor so pivoted recoil returns faster (or slower below 1x). 1x restores the captured duration.",
+            0.25f, 4.0f, 1.0f));
+        c.mods.push_back(slider("weapons_recoilpullback", "Recoil Pullback",
+            "Scales VRGun CounterRecoilPullback so the held gun returns more or less toward its resting position after recoil (0 removes pullback; 1x restores the captured baseline).",
+            0.0f, 1.0f, 1.0f));
+        c.mods.push_back(slider("weapons_limitedspread", "Limited Spray Spread",
+            "Multiplies VRGun LimitedBulletSpraySpreadMul so limited-spray weapons tighten or widen their pellet cone (0 collapses the cone). 1x restores the captured baseline.",
+            0.0f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(cycle("weapons_cocking", "Cocking Bypass",
+            "Overrides VRGun cocking flags on the held weapon: Skip First enables bSkipFirstCock, No Cocking enables bDisableCocking. Default restores both captured baselines; blueprints that ignore these flags are unaffected.",
+            {"Default", "Skip First", "No Cocking"}, 0));
+        c.mods.push_back(toggle("weapons_magchamber", "Magazine Chambers Round",
+            "Sets VRGun bReloadChamberByMagazine and bChamberOnMagazine so installing a magazine also feeds a chambered round on supported weapons. Restores both captured baselines when disabled."));
+        c.mods.push_back(slider("weapons_maggrab", "Mag Grab Rate",
+            "Multiplies VRGun MagGrabRateMax so the held magazine grabs to its slot faster or more gently. 1x restores the captured baseline.",
+            0.25f, 5.0f, 1.0f));
         cats.push_back(std::move(c));
     }
 
@@ -320,6 +362,13 @@ std::vector<CategoryDef> build_categories() {
             "Enables the held magazine's bEasyMagSlide flag so magazine insertion and removal are easier in VR, then restores the captured value when disabled."));
         c.mods.push_back(toggle("interaction_magslap", "Mag Slap",
             "Enables VRMagazine bAllowMagSlap on the held magazine and shortens SlapReinsertTime so mag slaps work on weapons that normally disallow them. Restores both captured baselines when disabled."));
+        c.mods.push_back(slider("interaction_magslapsens", "Mag Slap Sensitivity",
+            "Divides VRMagazine SlapVelocityThreshold and SlapForwardThreshold by this factor so slower, lighter mag slaps register (up to 10x easier). 1x restores both captured baselines.",
+            1.0f, 10.0f, 1.0f));
+        c.mods.push_back(toggle("interaction_fullmerge", "Full Mag Merge",
+            "Sets VRMagazine bForceFullMerge and bMergeAmmoCount true on the held magazine so magazine merges use full ammo counts on supported weapons. Restores both captured baselines when disabled."));
+        c.mods.push_back(toggle("interaction_pocket", "Pocket Heavy Weapons",
+            "Forces VRItem bCanBePocketed=true on the held gun and magazine so they can be stored in shoulder pouches, restoring both captured baselines when disabled."));
         cats.push_back(std::move(c));
     }
 
@@ -379,6 +428,9 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("op_enemygrav", "Enemy Gravity",
             "Scales tracked other players' CharacterMovement GravityScale (0 floats them, 5 slams them down). Restores captured baselines when returned to 1x or when targets leave scope.",
             0.0f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("op_enemysize", "Giant / Tiny Enemies",
+            "Scales tracked other players' RootComponent RelativeScale3D from 0.25x to 3x for tiny or giant enemies. Restores each target's captured scale at 1x or when the target leaves scope. Client-side only; most reliable in offline or locally hosted private lobbies.",
+            0.25f, 3.0f, 1.0f, "RISK", true));
         cats.push_back(std::move(c));
     }
 
