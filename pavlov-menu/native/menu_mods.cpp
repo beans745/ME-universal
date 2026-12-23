@@ -74,6 +74,16 @@ std::vector<CategoryDef> build_categories() {
             "Holds your pawn's Armour and HelmetArmour values at 100 or above while active, then restores the captured baseline."));
         c.mods.push_back(toggle("player_noslow", "Ignore Slow Effects",
             "Neutralises PavlovPawn SlowMultiplier, MaxSlowDuration and HitSlowDuration on your local pawn so slows no longer drag your movement, then restores the captured baselines."));
+        c.mods.push_back(toggle("player_cameraclip", "No Camera Clip",
+            "Disables PavlovPawn bCameraClipProtectionEnabled and clears VRPawn bCameraClip while active so your view is not faded or pushed back when your head enters geometry. Restores the captured bool baselines when disabled.",
+            "LOCAL"));
+        c.mods.push_back(slider("player_playspace", "Play Space Limit",
+            "Multiplies your local pawn's PlaySpaceLimits vector to enlarge the allowed room-scale boundary. 1.0x restores the captured baseline.",
+            1.0f, 10.0f, 1.0f));
+        c.mods.push_back(toggle("player_oob", "Out-of-Bounds Bypass",
+            "Disables VRPawn bOOBEnabled, clears PavlovPawn bUnderPlaySpaceExploit and holds PlaySpaceExploitKillDelay at one hour while active. Restores the captured bool and delay baselines when disabled."));
+        c.mods.push_back(toggle("player_virtualstock", "Virtual Stock",
+            "Enables PavlovPlayerState bVirtualStock on your local player state so two-handed weapons brace against a virtual shoulder. Restores the captured baseline when disabled."));
         cats.push_back(std::move(c));
     }
 
@@ -181,6 +191,9 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("combat_vehicledamage", "Vehicle Damage",
             "Multiplies the VehicleDamage field on every VRBullet you fire, captured once per round and restored when returned to 1x. Useful against light vehicles in private lobbies.",
             0.25f, 25.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("combat_penmul", "Penetration Power",
+            "Multiplies the Penetration field on every local VRBullet you fire, captured once per round and restored when returned to 1x. Combines with Full Penetration, which keeps a minimum of 100.",
+            0.0f, 10.0f, 1.0f, "RISK", true));
         cats.push_back(std::move(c));
     }
 
@@ -231,6 +244,21 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("weapons_mageject", "Magazine Eject Force",
             "Scales the held magazine's MagEjectMultiplier for stronger or weaker mag ejection physics. Restores the captured baseline when returned to 1x.",
             0.0f, 5.0f, 1.0f));
+        c.mods.push_back(cycle("weapons_burstcount", "Burst Count",
+            "Overrides the held gun's VRGun BurstCount so burst-fire modes fire 3, 5, 8, 12 or 20 rounds per burst, and shortens BurstDelay. Default restores the captured BurstCount and BurstDelay baselines.",
+            {"Default", "3", "5", "8", "12", "20"}, 0, "RISK", true));
+        c.mods.push_back(toggle("weapons_evenspread", "Even Spread",
+            "Forces VRGun bUseEvenSpread=true so the held weapon distributes its pellet/cone spread evenly instead of randomly, then restores the captured baseline when disabled."));
+        c.mods.push_back(slider("weapons_recoilrecovery", "Recoil Recovery",
+            "Divides the held gun's CounterRecoilDuration by this factor so recoil recovers faster (or slower below 1x). Restores the captured duration at 1x.",
+            0.25f, 4.0f, 1.0f));
+        c.mods.push_back(toggle("weapons_invertroll", "Invert Roll Recoil",
+            "Flips the held gun's VRGun bInvertRollRecoil setting relative to its captured baseline so roll recoil pulls the opposite way. Restores the baseline when disabled."));
+        c.mods.push_back(toggle("weapons_quickreload", "Quick Reload Chamber",
+            "Enables VRGun bTakeBulletOnQuickReload on the held weapon so quick reloads also feed a chambered round. Restores the captured baseline when disabled."));
+        c.mods.push_back(slider("weapons_muzzleflashdur", "Muzzle Flash Duration",
+            "Scales the held gun's MuzzleFlashDuration to make muzzle flashes linger longer or vanish faster. Restores the captured baseline when returned to 1x.",
+            0.25f, 5.0f, 1.0f));
         cats.push_back(std::move(c));
     }
 
@@ -290,6 +318,8 @@ std::vector<CategoryDef> build_categories() {
             "Multiplies the held magazine's MaxBullets by eight and fills to the expanded capacity; restores the original capacity when released."));
         c.mods.push_back(toggle("interaction_easymag", "Easy Mag Slide",
             "Enables the held magazine's bEasyMagSlide flag so magazine insertion and removal are easier in VR, then restores the captured value when disabled."));
+        c.mods.push_back(toggle("interaction_magslap", "Mag Slap",
+            "Enables VRMagazine bAllowMagSlap on the held magazine and shortens SlapReinsertTime so mag slaps work on weapons that normally disallow them. Restores both captured baselines when disabled."));
         cats.push_back(std::move(c));
     }
 
@@ -325,7 +355,34 @@ std::vector<CategoryDef> build_categories() {
         cats.push_back(std::move(c));
     }
 
-    // 11 — Settings (handled by menu_ui itself; never forwarded to the SDK).
+    // 11 — OP (private-lobby only extreme modifiers with real reflected fields)
+    {
+        CategoryDef c{"op", "OP", "Private-lobby only: extreme client-side modifiers with captured baseline restore.", {}};
+        c.mods.push_back(toggle("op_rage", "Rage Mode",
+            "One-click raid-boss combo: pins health and clears death/damage multiplier, holds armor at 100 or above, refills the held gun, forces rapid fire with zero FireDelay, zero RecoilMul and zero spread, and makes fired bullets lethal with full penetration. Disable to restore every captured baseline.",
+            "RISK", true));
+        c.mods.push_back(toggle("op_aim360", "360 Aim",
+            "Redirects every bullet you fire toward the nearest enemy anywhere around you, ignoring the Aimbot FOV cone (range still follows the Aimbot Range slider). Works on its own or alongside Aimbot and Silent Aim.",
+            "RISK", true));
+        c.mods.push_back(slider("op_speeddemon", "Speed Demon",
+            "Multiplies MaxWalkSpeed by up to 25x on top of the Move Speed slider. Expect server movement corrections online; 1x restores the captured baseline.",
+            1.0f, 25.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("op_bodyscale", "Giant / Tiny Mode",
+            "Scales your local pawn RootComponent RelativeScale3D from 0.25x to 3.0x for a tiny or giant body. May be reset by the game on respawn or teleport; 1x restores the captured scale.",
+            0.25f, 3.0f, 1.0f, "RISK", true));
+        c.mods.push_back(toggle("op_onehp", "One HP Enemies",
+            "Pins tracked other players' VHealthComponent Health to 1 while active, then restores each target's captured Health when disabled or out of scope. Most effective in offline or locally hosted private lobbies; client-side only.",
+            "RISK", true));
+        c.mods.push_back(toggle("op_freeze", "Freeze Enemies",
+            "Sets tracked other players' CharacterMovement MaxWalkSpeed and MaxWalkSpeedCrouched to zero while active and restores the captured baselines when disabled or out of scope. Most effective in offline or locally hosted private lobbies.",
+            "RISK", true));
+        c.mods.push_back(slider("op_enemygrav", "Enemy Gravity",
+            "Scales tracked other players' CharacterMovement GravityScale (0 floats them, 5 slams them down). Restores captured baselines when returned to 1x or when targets leave scope.",
+            0.0f, 5.0f, 1.0f, "RISK", true));
+        cats.push_back(std::move(c));
+    }
+
+    // 12 — Settings (handled by menu_ui itself; never forwarded to the SDK).
     {
         CategoryDef c{"settings", "Settings", "Menu appearance, interaction and safety controls.", {}};
         c.mods.push_back(cycle("ui_theme", "Theme",

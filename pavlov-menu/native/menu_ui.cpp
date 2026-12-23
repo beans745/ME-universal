@@ -387,8 +387,13 @@ void draw_sidebar(ImDrawList* dl) {
     dl->AddLine(ImVec2(kSideX + 18.f, kSideY + 88.f), ImVec2(kSideX + kSideW - 18.f, kSideY + 88.f),
                 col_a(T.a, .30f), 1.2f);
 
-    // Category list
-    const float catX = kSideX + 14.f, catW = kSideW - 28.f, catH = 43.f, catStride = 46.f;
+    // Category list. With 13 categories the rows use a slightly tighter
+    // height/stride so the last row still clears the status card; the 12-row
+    // baseline keeps its original geometry.
+    const bool denseCats = g_cats->size() > 12;
+    const float catX = kSideX + 14.f, catW = kSideW - 28.f;
+    const float catH = denseCats ? 40.f : 43.f;
+    const float catStride = denseCats ? 42.f : 46.f;
     float y = kSideY + 98.f;
     for (int i = 0; i < int(g_cats->size()); ++i) {
         const auto& cat = (*g_cats)[i];
