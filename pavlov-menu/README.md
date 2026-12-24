@@ -12,10 +12,12 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 
 ## What's new in v0.4.0
 
-> **Verification status:** v0.4.0 is static/build-verified only. No headset
-> live testing was performed for this release; overlay rendering, the
-> ME Red glass + kinetic UI, world-space resize, the new ESP styles and every
-> new gameplay handler still need confirmation in a private/offline lobby.
+> **Verification status:** v0.4.0 is static/build-verified, and has a
+> boot/lobby live smoke test on Quest 3S (spawn load, overlay render, menu
+> open/close, tab/paging, slider/DEF controls, world-space resize drag, Aim
+> FOV Ring with Player ESP off) driven through the harness pointer API.
+> Physical controller input, in-round gameplay, the new gameplay handlers and
+> ESP markers on real players still need a private/offline round.
 
 Menu visual overhaul, world-space resize, 51 added rows and an audit pass over
 the existing mods. The curated registry is now **9 categories / 180 mods**
@@ -120,9 +122,18 @@ replace them) for +51 added / -2 removed = 49 net-new rows.
     captured config durations are restored.
   - `engine_exec_test` now performs a fresh reflection scan and report rebuild
     instead of being a no-op once the SDK has initialised.
-- **Not live-tested.** As with v0.3.0, nothing in v0.4.0 has been run in a
-  headset; treat overlay visuals, pointer/resize feel and every new gameplay
-  handler as pending private/offline lobby confirmation.
+- **Live smoke test (boot/lobby only).** v0.4.0 loaded at spawn on Quest 3S
+  (`libReady`, `bound`, `xrHooked`, `vkHooked`, `mapped=26/26`, `tracked=137`,
+  `pumpHooked=true`; `fireHooked=false` in the boot lobby). With the menu open
+  it rendered every display frame (`rendered`/`layers` advancing, `cpu_ms`
+  ~0.35-0.45), switched tabs, paged, toggled Aim FOV Ring, adjusted sliders and
+  reset Panel Width with DEF, and dragged the corner grip (`panel` 1.09 -> 0.85
+  -> DEF reset 1.10, `hit=1` during drag and `hit=0` after release). Aim FOV
+  Ring on with Player ESP off raised `active=1`, `espEyes=2` and advancing
+  `espRendered`/`espLayers` (~0.3-1.1 ms); turning it off cleanly returned
+  `active=0`, `espEyes=0`. This used harness pointer injection, not a physical
+  controller; in-round gameplay, new gameplay handlers and ESP markers on real
+  players remain untested.
 
 ## What's new in v0.3.0
 
@@ -990,9 +1001,11 @@ baseline restore.
 Earlier releases (v0.2.x) were validated live in a headset against
 `com.vankrupt.pavlov` (spawn-time load, Quest 3S / Android 14). The v0.2.9 live
 session ran in the boot/main menu, not a round, so in-round gameplay remains
-offline/static validated. **v0.3.0 and v0.4.0 were not live-tested** — no
-headset/live testing was performed for either release, and the rows for
-v0.2.x below are historical and do not certify the v0.3.0 or v0.4.0 builds.
+offline/static validated. **v0.3.0 was not live-tested.** v0.4.0 had a live
+boot/lobby smoke test on Quest 3S using the harness pointer API (menu
+render/open/close, tabs, paging, controls, resize drag, Aim FOV Ring) but no
+physical-controller or in-round test; rows for v0.2.x and the v0.4.0 smoke
+rows below are historical/limited and do not certify in-round behaviour.
 
 | Area | Status |
 |---|---|
@@ -1018,10 +1031,10 @@ v0.2.x below are historical and do not certify the v0.3.0 or v0.4.0 builds.
 | v0.3.0 spawners: Weapon Spawner local `PavlovPawn.Give` only (no `ServerGive`/`Buy`/`ServerBuy`), Vehicle Spawner `AuthorityGameMode` -> `VehicleInfoMap` -> `SpawnVehicleForPawn` -> `SpawnVehicle` (host/offline authority required) | Static/build verified only — actual spawns require a round and were not live-tested |
 | v0.3.0 OP actions: `op_killall`, `weapons_instantplant`, `weapons_plantanywhere`, `weapons_defuse`, `weapons_detonate`, `weapons_givebomb` (host/offline authority gates; game-thread ProcessEvent pump only) | Static/build verified only — not live-tested in a round |
 | v0.3.0 in-round gameplay (actual weapon/vehicle spawn confirmation, plant/defuse/detonate/give-bomb effects, Kill All on real players, VR dropdown/slider input, final-build hooks after the Pavlov 1.0.33 update) | Not live-tested for this release (explicitly offline/static validation only); requires a private/offline round |
-| v0.4.0 final build: stripped library size / MD5 / SHA-256, exports and static ELF checks | Verified offline (Release arm64 build, zero warnings + static audit); **not live-tested** |
-| v0.4.0 menu overhaul: ME Red glass + kinetic UI, eased hover/press/page/reveal/dropdown motion, capped particle layer, feedback toast, 9-category sidebar (180 mods), 13 dropdown rows, 68 sliders, 22 actions | Static/build verified only — no headset test performed |
-| v0.4.0 world-space resize: corner grip drag (0.80-1.80 m, 5:3 preserved), `ui_scale` / `ui_glow`, active-only / sort / active-count / feedback pulse, scoped reset actions, 40 Hz gate removal | Static/build verified only — pointer feel and resize drag require a headset |
-| v0.4.0 new mods (51 added rows: player, movement, combat, weapons, enemies, engine, ESP style rows) and SDK audit/lag fixes | Static/build verified only — none live-tested in a round |
+| v0.4.0 final build: stripped library size / MD5 / SHA-256, exports and static ELF checks | Verified offline (Release arm64 build, zero warnings + static audit); live spawn load on Quest 3S verified (`libReady`, `bound`, `xrHooked`, `vkHooked`, `mapped=26/26`, `tracked=137`, `pumpHooked=true`); `fireHooked=false` in the boot lobby and no in-round test |
+| v0.4.0 menu overhaul: ME Red glass + kinetic UI, eased hover/press/page/reveal/dropdown motion, capped particle layer, feedback toast, 9-category sidebar (180 mods), 13 dropdown rows, 68 sliders, 22 actions | Live smoke-verified in boot/lobby via harness pointer injection (menu opened/closed via `/show`, rendered every frame, Settings/Combat tab switch, paging, Aim FOV Ring toggle, slider +/- clicks, no logged errors); visual smoothness judged only from counters, physical trigger/Y-button use and in-round state untested |
+| v0.4.0 world-space resize: corner grip drag (0.80-1.80 m, 5:3 preserved), `ui_scale` / `ui_glow`, active-only / sort / active-count / feedback pulse, scoped reset actions, 40 Hz gate removal | Live pointer-injection smoke: `panel` 1.10 -> 1.09 (`ui_width` minus) -> 0.85 (grip drag) -> 1.10 (`ui_width` DEF reset), `hit=1` during drag and `hit=0` after release; physical trigger/controller drag feel untested |
+| v0.4.0 new mods (51 added rows: player, movement, combat, weapons, enemies, engine, ESP style rows) and SDK audit/lag fixes | Only Aim FOV Ring tested live in boot/lobby with Player ESP off (`active=1`, `espEyes=2`, `espRendered`/`espLayers` advancing ~0.3-1.1 ms, clean `active=0`/`espEyes=0` on off); all other new gameplay handlers and ESP style rows remain untested in a private/offline round |
 
 ## Safety model
 
@@ -1304,8 +1317,9 @@ written.
   2026-12-23): **1,253,224 bytes**, MD5
   `6b280525b1f5593144fd0f94c883e6ee`, SHA-256
   `cfa9c80508cef71dd9d7753b5a2a078c94e739fcbad4ef0112beb1f3ab21a494`;
-  unstripped `libIIPavlovMenu.so` 11,848,088 bytes. No live device/round result
-  exists for v0.4.0: live validation is pending.
+  unstripped `libIIPavlovMenu.so` 11,848,088 bytes. Live boot/lobby smoke test
+  passed on Quest 3S via harness pointer injection; in-round gameplay and
+  physical controller input remain pending.
 - Static v0.2.6 audit: all 19 new mod IDs are present in both the registry and
   SDK, every gameplay registry ID is referenced by `ue_sdk.cpp`, 29 reflected
   properties exist in the offline class dump, and the new gun/mag, bullet,
@@ -1358,9 +1372,13 @@ written.
   Fly Mode `SetMovementMode` start/stop call, cycle/action routing, spawn
   queue -> game-thread pump dispatch and the boot/ghost-menu ESP/Aimbot
   status toggles were verified live; in-round gameplay features listed as not
-  live-verified above still need a private/offline round. **v0.3.0 and v0.4.0
-  were not live-tested at all** (no headset/live testing was run for either
-  release); all v0.3.0 and v0.4.0 status above is static/build verified only.
+  live-verified above still need a private/offline round. **v0.3.0 was not
+  live-tested at all.** **v0.4.0** passed a live boot/lobby smoke test on
+  Quest 3S via harness pointer injection (spawn load, overlay render, menu
+  open/close, tabs/paging, slider/DEF clicks, world-space resize drag, Aim FOV
+  Ring with ESP off); v0.4.0 in-round gameplay, physical controller use, ESP
+  markers on real players and the other new gameplay handlers are still
+  static/build verified only.
 
 ## Release artifacts
 
