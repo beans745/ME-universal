@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import glob
+import json
 import lzma
+import os
 import re
 import shutil
 import subprocess
@@ -31,18 +33,38 @@ PKG = "com.vankrupt.pavlov"
 DEFAULT_FRIDA_PORT = 27043
 FRIDA_SERVER_DEVICE_PATH = "/data/local/tmp/fs"
 
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import frida_bootstrap  # noqa: E402
+
+frida = None
+
+
+def get_frida():
+    global frida
+    if frida is None:
+        frida = frida_bootstrap.load_frida(verbose=False)
+    return frida
+
 
 def find_adb() -> str:
+    exe = "adb.exe" if os.name == "nt" else "adb"
     for cand in (
-        REPO_ROOT / "platform-tools" / "adb.exe",
+        PAVLOV_DIR / "platform-tools" / exe,
+        PAVLOV_DIR / "platform-tools" / "adb",
+        PAVLOV_DIR / "platform-tools-linux" / "adb",
+        REPO_ROOT / "platform-tools" / exe,
         REPO_ROOT / "platform-tools" / "adb",
+        REPO_ROOT / "platform-tools-linux" / "adb",
     ):
         if cand.is_file():
             return str(cand)
     found = shutil.which("adb")
     if found:
         return found
-    raise RuntimeError("adb not found (expected platform-tools\\adb.exe next to pavlov-menu or adb in PATH)")
+    raise RuntimeError(
+        "adb not found (expected bundled pavlov-menu/platform-tools/adb.exe or adb in PATH)"
+    )
 
 
 def list_devices(adb: str) -> list[str]:
@@ -98,6 +120,17 @@ def resolve_serial(adb: str, wanted: str | None) -> str:
         try_mdns_connect(adb)
         devices = list_devices(adb)
     if not devices:
+        for ipfile in (PAVLOV_DIR / "headset_ip.txt", REPO_ROOT / "headset_ip.txt"):
+            try:
+                saved = ipfile.read_text(encoding="utf-8").strip()
+            except OSError:
+                saved = ""
+            if saved:
+                try:
+                    return resolve_serial(adb, saved)
+                except RuntimeError:
+                    pass
+    if not devices:
         raise RuntimeError(
             "No headset connected over ADB.\n"
             "Enable Wireless debugging / ADB on the headset, or run: InjectPavlov.bat <headset-ip>"
@@ -115,10 +148,11 @@ def adb_run(adb: str, serial: str, *args: str, timeout: float = 60.0, check: boo
 
 
 def remote_frida_ok(port: int) -> bool:
+    fr = get_frida()
+    if fr is None:
+        return False
     try:
-        import frida
-
-        dev = frida.get_device_manager().add_remote_device(f"127.0.0.1:{port}")
+        dev = fr.get_device_manager().add_remote_device(f"127.0.0.1:{port}")
         dev.enumerate_processes()
         return True
     except Exception:
@@ -126,18 +160,17 @@ def remote_frida_ok(port: int) -> bool:
 
 
 def find_server_archive() -> Path | None:
-    try:
-        import frida
-        version = getattr(frida, "__version__", "")
-    except Exception:
-        version = ""
+    fr = get_frida()
+    version = getattr(fr, "__version__", "") if fr is not None else ""
+    local_dir = PAVLOV_DIR / "frida-server"
     candidates: list[Path] = []
     if version:
         candidates += [
+            local_dir / f"frida-server-{version}-android-arm64.xz",
             HERE / f"frida-server-{version}-android-arm64.xz",
-            PAVLOV_DIR / "frida" / f"frida-server-{version}-android-arm64.xz",
             REPO_ROOT / "frida-server" / f"frida-server-{version}-android-arm64.xz",
         ]
+    candidates += [Path(p) for p in glob.glob(str(local_dir / "frida-server-*-android-arm64.xz"))]
     candidates += [Path(p) for p in glob.glob(str(REPO_ROOT / "frida-server" / "frida-server-*-android-arm64.xz"))]
     candidates += [Path(p) for p in glob.glob(str(HERE / "frida-server-*-android-arm64.xz"))]
     for c in candidates:
@@ -147,11 +180,8 @@ def find_server_archive() -> Path | None:
 
 
 def download_server_archive() -> Path:
-    try:
-        import frida
-        version = getattr(frida, "__version__", "17.32.1")
-    except Exception:
-        version = "17.32.1"
+    fr = get_frida()
+    version = (getattr(fr, "__version__", "") if fr is not None else "") or "17.32.1"
     name = f"frida-server-{version}-android-arm64.xz"
     dest = Path(tempfile.gettempdir()) / name
     if dest.is_file() and dest.stat().st_size > 0:
@@ -166,7 +196,17 @@ def download_server_archive() -> Path:
 
 def decompress_server(archive: Path) -> Path:
     cached = Path(tempfile.gettempdir()) / "me_pavlov_frida_server"
-    if cached.is_file() and cached.stat().st_size > 0:
+    expected = None
+    try:
+        manifest = json.loads((PAVLOV_DIR / "tools" / "frida_runtime.json").read_text(encoding="utf-8"))
+        expected = int((manifest.get("frida_server") or {}).get("size") or 0) or None
+    except (OSError, ValueError, TypeError):
+        expected = None
+    if (
+        cached.is_file()
+        and cached.stat().st_size > 0
+        and (expected is None or cached.stat().st_size == expected)
+    ):
         return cached
     print(f"Extracting {archive.name} ...")
     tmp = cached.with_suffix(".part")
@@ -185,21 +225,91 @@ def remote_file_size(adb: str, serial: str, path: str) -> int:
         return 0
 
 
+def list_frida_server_processes(adb: str, serial: str) -> list[tuple[int, str]]:
+    """Running processes that look like a frida-server (any name or path)."""
+    r = adb_run(
+        adb, serial, "shell",
+        "ps -A -o PID,ARGS 2>/dev/null | grep -E 'frida-server|/data/local/tmp/fs( |$)' | grep -v grep",
+    )
+    found: list[tuple[int, str]] = []
+    for line in (r.stdout or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            found.append((int(parts[0]), parts[1]))
+    return found
+
+
 def frida_server_running(adb: str, serial: str) -> bool:
-    r = adb_run(adb, serial, "shell", f"ps -A -o ARGS | grep '{FRIDA_SERVER_DEVICE_PATH}' | grep -v grep")
-    return bool(r.stdout.strip())
+    return any(FRIDA_SERVER_DEVICE_PATH in args for _, args in list_frida_server_processes(adb, serial))
 
 
-def ensure_frida_server(adb: str, serial: str, port: int) -> None:
+def remote_process_exe_size(adb: str, serial: str, pid: int) -> int:
+    """Size of the executable a frida-server process was started from (0 = unknown)."""
+    r = adb_run(adb, serial, "shell", f"su -c 'stat -L -c %s /proc/{pid}/exe 2>/dev/null'")
+    out = r.stdout.strip().splitlines()
+    try:
+        if out and out[-1].isdigit():
+            return int(out[-1])
+    except ValueError:
+        pass
+    r = adb_run(adb, serial, "shell", f"su -c 'ls -lL /proc/{pid}/exe 2>/dev/null'")
+    m = re.match(r"^[d-][rwxst-]{9}\s+\d+\s+\S+\s+\S+\s+(\d+)\s", r.stdout.strip())
+    return int(m.group(1)) if m else 0
+
+
+def kill_frida_servers(adb: str, serial: str, procs: list[tuple[int, str]]) -> None:
+    for pid, _ in procs:
+        adb_run(adb, serial, "shell", f"su -c 'kill -9 {pid} 2>/dev/null'")
+    time.sleep(0.5)
+
+
+def ensure_frida_server(adb: str, serial: str, port: int, restart: bool = False) -> None:
     adb_run(adb, serial, "forward", f"tcp:{port}", f"tcp:{port}", check=True)
-    if remote_frida_ok(port):
-        return
-
-    print("Starting frida-server on headset ...")
     archive = find_server_archive() or download_server_archive()
     binary = decompress_server(archive)
     local_size = binary.stat().st_size
 
+    procs = list_frida_server_processes(adb, serial)
+    if restart:
+        # Kill every frida-server we can see, plus a best-effort pattern kill for
+        # a server hidden from `ps` (e.g. renamed or started under another user).
+        if procs:
+            kill_frida_servers(adb, serial, procs)
+        adb_run(adb, serial, "shell", "su -c 'pkill -9 -f frida-server 2>/dev/null'")
+        procs = []
+    else:
+        # A leftover frida-server from a different Frida version/path (pip,
+        # Magisk, an older bundle) answers the port but can drop its agent on
+        # spawn/attach ("agent connection closed unexpectedly"). Replace
+        # anything that is not the bundled binary at the bundled path.
+        foreign: list[tuple[int, str]] = []
+        for pid, args in procs:
+            size = remote_process_exe_size(adb, serial, pid)
+            if FRIDA_SERVER_DEVICE_PATH not in args or (size and size != local_size):
+                foreign.append((pid, args))
+        if foreign:
+            print("Replacing existing frida-server process(es): "
+                  + ", ".join(f"pid {p}" for p, _ in foreign))
+            kill_frida_servers(adb, serial, foreign)
+            procs = [(p, a) for p, a in procs if all(p != f for f, _ in foreign)]
+        if procs and remote_frida_ok(port):
+            return
+        if procs:
+            # Our server is running but no longer answers; replace it.
+            print("Restarting unresponsive frida-server ...")
+            kill_frida_servers(adb, serial, procs)
+            procs = []
+        elif remote_frida_ok(port):
+            # A reachable server we cannot see in ps is already serving the port.
+            return
+
+    # Give a killed server a moment to release the port.
+    for _ in range(10):
+        if not remote_frida_ok(port):
+            break
+        time.sleep(0.2)
+
+    print("Starting frida-server on headset ...")
     if remote_file_size(adb, serial, FRIDA_SERVER_DEVICE_PATH) != local_size:
         print(f"Pushing frida-server ({local_size} bytes) to {FRIDA_SERVER_DEVICE_PATH} ...")
         adb_run(adb, serial, "push", str(binary), FRIDA_SERVER_DEVICE_PATH, timeout=180, check=True)
@@ -210,22 +320,21 @@ def ensure_frida_server(adb: str, serial: str, port: int) -> None:
                 + (chmod.stdout + chmod.stderr).strip()
             )
 
-    if not frida_server_running(adb, serial):
-        start_script = Path(tempfile.gettempdir()) / "start_fs_me.sh"
-        start_script.write_text(
-            "#!/system/bin/sh\n"
-            f"nohup {FRIDA_SERVER_DEVICE_PATH} -l 127.0.0.1:{port} >/dev/null 2>&1 </dev/null &\n"
-            'echo "fs_started=$!"\n',
-            encoding="ascii",
+    start_script = Path(tempfile.gettempdir()) / "start_fs_me.sh"
+    start_script.write_text(
+        "#!/system/bin/sh\n"
+        f"nohup {FRIDA_SERVER_DEVICE_PATH} -l 127.0.0.1:{port} >/dev/null 2>&1 </dev/null &\n"
+        'echo "fs_started=$!"\n',
+        encoding="ascii",
+    )
+    adb_run(adb, serial, "push", str(start_script), "/data/local/tmp/start_fs_me.sh", check=True)
+    r = adb_run(adb, serial, "shell", "su -c 'sh /data/local/tmp/start_fs_me.sh'")
+    adb_run(adb, serial, "shell", "rm -f /data/local/tmp/start_fs_me.sh")
+    if "fs_started=" not in r.stdout:
+        raise RuntimeError(
+            "Could not start frida-server through 'su'. Root access on the headset is required.\n"
+            + (r.stdout + r.stderr).strip()
         )
-        adb_run(adb, serial, "push", str(start_script), "/data/local/tmp/start_fs_me.sh", check=True)
-        r = adb_run(adb, serial, "shell", "su -c 'sh /data/local/tmp/start_fs_me.sh'")
-        adb_run(adb, serial, "shell", "rm -f /data/local/tmp/start_fs_me.sh")
-        if "fs_started=" not in r.stdout:
-            raise RuntimeError(
-                "Could not start frida-server through 'su'. Root access on the headset is required.\n"
-                + (r.stdout + r.stderr).strip()
-            )
 
     adb_run(adb, serial, "forward", f"tcp:{port}", f"tcp:{port}", check=True)
     for _ in range(30):
@@ -234,6 +343,11 @@ def ensure_frida_server(adb: str, serial: str, port: int) -> None:
             return
         time.sleep(0.4)
     raise RuntimeError("frida-server did not become reachable on the headset.")
+
+
+def restart_frida_server(adb: str, serial: str, port: int) -> None:
+    print("Restarting frida-server ...")
+    ensure_frida_server(adb, serial, port, restart=True)
 
 
 def main() -> int:
@@ -245,11 +359,12 @@ def main() -> int:
     ap.add_argument("--control-port", type=int, default=0, help="optional localhost HTTP control port")
     args = ap.parse_args()
 
-    try:
-        import frida  # noqa: F401
-    except Exception as exc:  # noqa: BLE001
-        print(f"Python frida module is required: {exc}")
-        print("Install it with: py -3 -m pip install frida==17.32.1")
+    global frida
+    frida = frida_bootstrap.load_frida(verbose=False)
+    if frida is None:
+        print("Frida runtime could not be loaded: " + (frida_bootstrap.last_error() or "unknown error"))
+        print("The bundled runtime lives under tools/ (frida_runtime.json, vendor/, vendor-linux/).")
+        print("Restore those files from the release zip, or install frida==17.32.1 with pip.")
         return 1
 
     adb = find_adb()
@@ -289,6 +404,12 @@ def main() -> int:
     print()
     try:
         rc = subprocess.call(cmd, cwd=str(PAVLOV_DIR))
+        if rc not in (0, 130):
+            # A stale/mismatched frida-server can fail the first spawn or
+            # attach. Restart the bundled server once and retry the launch.
+            print(f"\nLaunch failed (exit code {rc}). Restarting frida-server and retrying once ...\n")
+            restart_frida_server(adb, serial, args.port)
+            rc = subprocess.call(cmd, cwd=str(PAVLOV_DIR))
     except KeyboardInterrupt:
         print("\nDetaching ...")
         rc = 0

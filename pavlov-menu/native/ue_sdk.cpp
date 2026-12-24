@@ -1533,6 +1533,7 @@ struct RefSkeletonCache {
     int headKey = -1, neckKey = -1, chestKey = -1, pelvisKey = -1;
     int handKey[2] = {-1, -1};
     int footKey[2] = {-1, -1};
+    std::vector<i32> refParent;  // reference-skeleton parent index per bone, for FK fallback
     RefSkeletonCache() {
         for (int i = 0; i < kEspMaxBones; ++i) {
             keyRefIdx[i] = -1;
@@ -1570,6 +1571,9 @@ struct AimActor {
     i32 gravOff = -1;
     i32 cachedCompOff = -1;
     i32 boundsOff = -1;
+    i32 boundsWorldFlagOff = -1;
+    u8 boundsWorldByteOff = 0;
+    u8 boundsWorldMask = 0;
     RefSkeletonCache skel;
     bool hasSkel = false;
     bool hasPrev = false;
@@ -1589,6 +1593,13 @@ struct AimPoint {
     bool enemy = true;
     bool dead = false;
     uintptr_t actor = 0;
+    // Live health binding, re-read when aiming so a target that died after the
+    // last ESP scan is never selected while its corpse is still in the list.
+    uintptr_t healthComp = 0;
+    uintptr_t healthCls = 0;
+    i32 healthOff = -1;
+    i32 maxHealthOff = -1;
+    i32 deadOff = -1;
 };
 
 std::vector<AimActor> g_aimActors;
@@ -4076,9 +4087,10 @@ bool read_component_transform_scale_locked(uintptr_t comp, double t[3], double q
     if (!read_mem(base + kTransformScaleOff, rs, sizeof(rs))) return false;
     const double qn = rq[0] * rq[0] + rq[1] * rq[1] + rq[2] * rq[2] + rq[3] * rq[3];
     if (!(qn > 0.80 && qn < 1.20)) return false;
+    const double qInv = 1.0 / std::sqrt(qn);
     for (int i = 0; i < 4; ++i) {
         if (!std::isfinite(rq[i])) return false;
-        q[i] = rq[i];
+        q[i] = rq[i] * qInv;
     }
     for (int i = 0; i < 3; ++i) {
         if (!std::isfinite(rt[i]) || std::fabs(rt[i]) > 1e8) return false;
@@ -5560,6 +5572,7 @@ bool build_ref_skeleton_cache_locked(uintptr_t skm, RefSkeletonCache& c) {
             p = parent[size_t(p)];
         }
     }
+    c.refParent = std::move(parent);
     return true;
 }
 
@@ -5580,16 +5593,48 @@ struct SkeletonPose {
     }
 };
 
-bool sample_skeleton_locked(const AimActor& a, const double compT[3], const double compQ[4], SkeletonPose& out) {
+void quat_normalize(double q[4]) {
+    const double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (n > 1e-9 && std::isfinite(n)) {
+        for (int i = 0; i < 4; ++i) q[i] /= n;
+    } else {
+        q[0] = q[1] = q[2] = 0.0;
+        q[3] = 1.0;
+    }
+}
+
+void quat_mul(const double a[4], const double b[4], double out[4]) {
+    const double ax = a[0], ay = a[1], az = a[2], aw = a[3];
+    const double bx = b[0], by = b[1], bz = b[2], bw = b[3];
+    out[0] = aw * bx + ax * bw + ay * bz - az * by;
+    out[1] = aw * by - ax * bz + ay * bw + az * bx;
+    out[2] = aw * bz + ax * by - ay * bx + az * bw;
+    out[3] = aw * bw - ax * bx - ay * by - az * bz;
+}
+
+// Forward-kinematics cache slot for one reference-skeleton bone: transform in
+// avatar/component-local space plus the generation it was solved for.
+struct RefBoneWorld {
+    u32 gen = 0;
+    bool ok = false;
+    double t[3] = {0, 0, 0};
+    double q[4] = {0, 0, 0, 1};
+    double s[3] = {1, 1, 1};
+};
+
+bool sample_skeleton_locked(const AimActor& a, const double compT[3], const double compQ[4],
+                            const double compS[3], SkeletonPose& out) {
     out = SkeletonPose{};
     if (!a.hasSkel || a.skel.skm == 0 || !a.skel.boneCount) return false;
     uintptr_t arr = 0;
     i32 num = 0, maxN = 0;
     bool have = false;
+    bool componentSpace = false;
     if (a.cachedCompOff >= 0 && a.avatarComp && obj_valid_locked(a.avatarComp) &&
         read_tarray_locked(a.avatarComp + size_t(a.cachedCompOff), arr, num, maxN) && num > 0 &&
         num <= 2048 && readable_fast(arr, size_t(num) * kRefPoseStride)) {
         have = true;
+        componentSpace = true;
     }
     if (!have) {
         uintptr_t ref = 0;
@@ -5602,25 +5647,124 @@ bool sample_skeleton_locked(const AimActor& a, const double compT[3], const doub
         }
     }
     if (!have) return false;
-    for (int k = 0; k < kEspMaxBones; ++k) {
-        const int ri = a.skel.keyRefIdx[k];
-        if (ri < 0 || ri >= num) continue;
-        double local[3] = {0, 0, 0};
-        if (!read_mem(arr + size_t(ri) * kRefPoseStride + 0x20, local, sizeof(local))) continue;
-        if (!std::isfinite(local[0]) || !std::isfinite(local[1]) || !std::isfinite(local[2])) continue;
-        if (std::fabs(local[0]) > 1e5 || std::fabs(local[1]) > 1e5 || std::fabs(local[2]) > 1e5) continue;
-        double rel[3] = {0, 0, 0};
-        quat_rotate(compQ, local, rel);
-        const double wx = compT[0] + rel[0], wy = compT[1] + rel[1], wz = compT[2] + rel[2];
-        if (!std::isfinite(wx) || !std::isfinite(wy) || !std::isfinite(wz) || std::fabs(wx) > 1e8 ||
-            std::fabs(wy) > 1e8 || std::fabs(wz) > 1e8)
-            continue;
-        out.pos[k][0] = float(wx);
-        out.pos[k][1] = float(wy);
-        out.pos[k][2] = float(wz);
-        out.valid[k] = true;
-        out.parent[k] = a.skel.keyParent[k];
-        ++out.boneCount;
+    if (!componentSpace) {
+        // RawRefBonePose holds each bone's local-to-parent transform, not a
+        // component-space transform. Compose the parent chain so head/feet and
+        // skeleton markers land at true world positions. The parent array and
+        // solved chain are scratch-only; the cache is rebuilt when the mesh
+        // changes, so there is nothing persistent to invalidate here.
+        static thread_local std::vector<RefBoneWorld> solved;
+        static thread_local u32 solvedGen = 0;
+        if (++solvedGen == 0) {
+            for (auto& c : solved) c.gen = 0;
+            solvedGen = 1;
+        }
+        const size_t refLimit = std::min<size_t>(size_t(num), a.skel.refParent.size());
+        if (solved.size() < refLimit) solved.resize(refLimit);
+        const u32 gen = solvedGen;
+        auto solve = [&](auto&& self, i32 idx, RefBoneWorld& dst) -> bool {
+            if (idx < 0 || size_t(idx) >= refLimit) return false;
+            RefBoneWorld& slot = solved[size_t(idx)];
+            if (slot.gen == gen) {
+                dst = slot;
+                return slot.ok;
+            }
+            slot.gen = gen;
+            slot.ok = false;
+            const uintptr_t base = arr + size_t(idx) * kRefPoseStride;
+            double lq[4] = {0, 0, 0, 1}, lt[3] = {0, 0, 0}, ls[3] = {1, 1, 1};
+            if (!read_mem(base, lq, sizeof(lq)) ||
+                !read_mem(base + 0x20, lt, sizeof(lt)) ||
+                !read_mem(base + 0x40, ls, sizeof(ls)))
+                return false;
+            double qn = lq[0] * lq[0] + lq[1] * lq[1] + lq[2] * lq[2] + lq[3] * lq[3];
+            if (!(qn > 0.5 && qn < 2.0)) return false;
+            for (int i = 0; i < 4; ++i) {
+                if (!std::isfinite(lq[i])) return false;
+            }
+            for (int i = 0; i < 3; ++i) {
+                if (!std::isfinite(lt[i]) || std::fabs(lt[i]) > 1e5) return false;
+                if (!std::isfinite(ls[i]) || std::fabs(ls[i]) > 100.0) return false;
+            }
+            quat_normalize(lq);
+            const i32 par = a.skel.refParent[size_t(idx)];
+            if (par < 0) {
+                for (int i = 0; i < 3; ++i) {
+                    slot.t[i] = lt[i];
+                    slot.s[i] = ls[i];
+                }
+                for (int i = 0; i < 4; ++i) slot.q[i] = lq[i];
+                slot.ok = true;
+                dst = slot;
+                return true;
+            }
+            RefBoneWorld parent;
+            if (!self(self, par, parent)) return false;
+            const double scaled[3] = {lt[0] * parent.s[0], lt[1] * parent.s[1], lt[2] * parent.s[2]};
+            double rel[3] = {0, 0, 0};
+            quat_rotate(parent.q, scaled, rel);
+            for (int i = 0; i < 3; ++i) {
+                const double v = parent.t[i] + rel[i];
+                const double s = parent.s[i] * ls[i];
+                if (!std::isfinite(v) || std::fabs(v) > 1e5 || !std::isfinite(s) ||
+                    std::fabs(s) > 100.0)
+                    return false;
+                slot.t[i] = v;
+                slot.s[i] = s;
+            }
+            quat_mul(parent.q, lq, slot.q);
+            quat_normalize(slot.q);
+            slot.ok = true;
+            dst = slot;
+            return true;
+        };
+        for (int k = 0; k < kEspMaxBones; ++k) {
+            const int ri = a.skel.keyRefIdx[k];
+            if (ri < 0 || ri >= num) continue;
+            RefBoneWorld cs;
+            if (!solve(solve, ri, cs)) continue;
+            const double scaled[3] = {cs.t[0] * compS[0], cs.t[1] * compS[1], cs.t[2] * compS[2]};
+            double rel[3] = {0, 0, 0};
+            quat_rotate(compQ, scaled, rel);
+            const double wx = compT[0] + rel[0], wy = compT[1] + rel[1], wz = compT[2] + rel[2];
+            if (!std::isfinite(wx) || !std::isfinite(wy) || !std::isfinite(wz) || std::fabs(wx) > 1e8 ||
+                std::fabs(wy) > 1e8 || std::fabs(wz) > 1e8)
+                continue;
+            out.pos[k][0] = float(wx);
+            out.pos[k][1] = float(wy);
+            out.pos[k][2] = float(wz);
+            out.valid[k] = true;
+            out.parent[k] = a.skel.keyParent[k];
+            ++out.boneCount;
+        }
+    } else {
+        for (int k = 0; k < kEspMaxBones; ++k) {
+            const int ri = a.skel.keyRefIdx[k];
+            if (ri < 0 || ri >= num) continue;
+            const uintptr_t base = arr + size_t(ri) * kRefPoseStride;
+            double lq[4] = {0, 0, 0, 1}, lt[3] = {0, 0, 0};
+            if (!read_mem(base, lq, sizeof(lq)) || !read_mem(base + 0x20, lt, sizeof(lt))) continue;
+            const double qn = lq[0] * lq[0] + lq[1] * lq[1] + lq[2] * lq[2] + lq[3] * lq[3];
+            if (!(qn > 0.5 && qn < 2.0)) continue;
+            bool ok = true;
+            for (int i = 0; i < 3; ++i) {
+                if (!std::isfinite(lt[i]) || std::fabs(lt[i]) > 1e5) ok = false;
+            }
+            if (!ok) continue;
+            const double scaled[3] = {lt[0] * compS[0], lt[1] * compS[1], lt[2] * compS[2]};
+            double rel[3] = {0, 0, 0};
+            quat_rotate(compQ, scaled, rel);
+            const double wx = compT[0] + rel[0], wy = compT[1] + rel[1], wz = compT[2] + rel[2];
+            if (!std::isfinite(wx) || !std::isfinite(wy) || !std::isfinite(wz) || std::fabs(wx) > 1e8 ||
+                std::fabs(wy) > 1e8 || std::fabs(wz) > 1e8)
+                continue;
+            out.pos[k][0] = float(wx);
+            out.pos[k][1] = float(wy);
+            out.pos[k][2] = float(wz);
+            out.valid[k] = true;
+            out.parent[k] = a.skel.keyParent[k];
+            ++out.boneCount;
+        }
     }
     if (out.boneCount < 4) {
         out = SkeletonPose{};
@@ -5636,25 +5780,64 @@ bool sample_skeleton_locked(const AimActor& a, const double compT[3], const doub
             minY = std::min(minY, out.pos[k][1]); maxY = std::max(maxY, out.pos[k][1]);
             minZ = std::min(minZ, out.pos[k][2]); maxZ = std::max(maxZ, out.pos[k][2]);
         }
-        (void) minX; (void) maxX; (void) minY; (void) maxY;
-        if (maxZ - minZ < 25.0f) {
+        const float spanX = maxX - minX, spanY = maxY - minY, spanZ = maxZ - minZ;
+        if (std::max(spanX, std::max(spanY, spanZ)) < 25.0f) {
             out = SkeletonPose{};
             return false;
         }
     }
-    auto copyPos = [&](int k, double dst[3]) {
-        dst[0] = out.pos[k][0];
-        dst[1] = out.pos[k][1];
-        dst[2] = out.pos[k][2];
-    };
-    if (out.valid[kRoleHead]) { out.hasHead = true; copyPos(kRoleHead, out.head); }
-    if (out.valid[kRoleNeck]) { out.hasNeck = true; copyPos(kRoleNeck, out.neck); }
-    if (out.valid[kRoleChest]) { out.hasChest = true; copyPos(kRoleChest, out.chest); }
-    if (out.valid[kRolePelvis]) { out.hasPelvis = true; copyPos(kRolePelvis, out.pelvis); }
-    if (out.valid[kRoleHandL]) { out.hasHand[0] = true; copyPos(kRoleHandL, out.hand[0]); }
-    if (out.valid[kRoleHandR]) { out.hasHand[1] = true; copyPos(kRoleHandR, out.hand[1]); }
-    if (out.valid[kRoleFootL]) { out.hasFoot[0] = true; copyPos(kRoleFootL, out.foot[0]); }
-    if (out.valid[kRoleFootR]) { out.hasFoot[1] = true; copyPos(kRoleFootR, out.foot[1]); }
+    // Compact valid key bones into dense slots. Sparse key holes (non-standard
+    // skeletons or failed bone reads) otherwise leave zeroed slots between
+    // valid entries while boneCount only counts valid ones, truncating the
+    // skeleton and pointing parent links at the wrong slots.
+    {
+        float packedPos[kEspMaxBones][3] = {};
+        signed char packedParent[kEspMaxBones];
+        signed char oldToNew[kEspMaxBones];
+        for (int i = 0; i < kEspMaxBones; ++i) {
+            packedParent[i] = -1;
+            oldToNew[i] = -1;
+        }
+        int packed = 0;
+        for (int k = 0; k < kEspMaxBones; ++k) {
+            if (!out.valid[k]) continue;
+            oldToNew[k] = static_cast<signed char>(packed);
+            for (int i = 0; i < 3; ++i) packedPos[packed][i] = out.pos[k][i];
+            ++packed;
+        }
+        for (int k = 0; k < kEspMaxBones; ++k) {
+            if (oldToNew[k] < 0) continue;
+            const int p = int(out.parent[k]);
+            packedParent[oldToNew[k]] =
+                    (p >= 0 && p < kEspMaxBones && oldToNew[p] >= 0) ? oldToNew[p] : -1;
+        }
+        auto copyPacked = [&](int k, double dst[3]) {
+            const int idx = oldToNew[k];
+            for (int i = 0; i < 3; ++i) dst[i] = packedPos[idx][i];
+        };
+        out.hasHead = oldToNew[kRoleHead] >= 0;
+        if (out.hasHead) copyPacked(kRoleHead, out.head);
+        out.hasNeck = oldToNew[kRoleNeck] >= 0;
+        if (out.hasNeck) copyPacked(kRoleNeck, out.neck);
+        out.hasChest = oldToNew[kRoleChest] >= 0;
+        if (out.hasChest) copyPacked(kRoleChest, out.chest);
+        out.hasPelvis = oldToNew[kRolePelvis] >= 0;
+        if (out.hasPelvis) copyPacked(kRolePelvis, out.pelvis);
+        out.hasHand[0] = oldToNew[kRoleHandL] >= 0;
+        if (out.hasHand[0]) copyPacked(kRoleHandL, out.hand[0]);
+        out.hasHand[1] = oldToNew[kRoleHandR] >= 0;
+        if (out.hasHand[1]) copyPacked(kRoleHandR, out.hand[1]);
+        out.hasFoot[0] = oldToNew[kRoleFootL] >= 0;
+        if (out.hasFoot[0]) copyPacked(kRoleFootL, out.foot[0]);
+        out.hasFoot[1] = oldToNew[kRoleFootR] >= 0;
+        if (out.hasFoot[1]) copyPacked(kRoleFootR, out.foot[1]);
+        for (int i = 0; i < kEspMaxBones; ++i) {
+            out.valid[i] = i < packed;
+            out.parent[i] = i < packed ? packedParent[i] : -1;
+            for (int j = 0; j < 3; ++j) out.pos[i][j] = i < packed ? packedPos[i][j] : 0.f;
+        }
+        out.boneCount = packed;
+    }
     return true;
 }
 
@@ -5795,6 +5978,18 @@ bool register_aim_actor_locked(uintptr_t obj) {
             a.cachedCompOff = f.offset;
         if (find_property_locked(acls, "CachedWorldOrLocalSpaceBounds", f) && f.className == "StructProperty")
             a.boundsOff = f.offset;
+        // CachedWorldOrLocalSpaceBounds is world-space only while this bit is
+        // set; otherwise it is component-local and must be transformed by the
+        // avatar component before use as world-space head/feet.
+        if (find_property_locked(acls, "bCachedWorldSpaceBoundsUpToDate", f) && f.className == "BoolProperty") {
+            u8 byteOff = 0, mask = 0;
+            if (read_val<u8>(f.addr + 0x79, byteOff, false) && read_val<u8>(f.addr + 0x7a, mask, false) &&
+                mask) {
+                a.boundsWorldFlagOff = f.offset;
+                a.boundsWorldByteOff = byteOff;
+                a.boundsWorldMask = mask;
+            }
+        }
         uintptr_t skm = 0;
         if (read_object_property_locked(a.avatarComp, "SkeletalMesh", skm) && obj_valid_locked(skm) &&
             build_ref_skeleton_cache_locked(skm, a.skel)) {
@@ -5950,9 +6145,9 @@ void refresh_targets_locked() {
             continue;
         double rootT[3] = {0, 0, 0}, rootQ[4] = {0, 0, 0, 1};
         const bool hasRoot = read_component_transform_locked(a.root, rootT, rootQ);
-        double compT[3] = {0, 0, 0}, compQ[4] = {0, 0, 0, 1};
+        double compT[3] = {0, 0, 0}, compQ[4] = {0, 0, 0, 1}, compS[3] = {1, 1, 1};
         const bool avatarOk = a.avatarComp && same_object_class_locked(a.avatarComp, a.avatarCls);
-        const bool hasComp = avatarOk && read_component_transform_locked(a.avatarComp, compT, compQ);
+        const bool hasComp = avatarOk && read_component_transform_scale_locked(a.avatarComp, compT, compQ, compS);
         // Coarse distance cull from the root/avatar component before paying for
         // a full skeleton sample. The generous slack covers avatar height and
         // head offsets so in-range targets are never dropped early.
@@ -5985,7 +6180,7 @@ void refresh_targets_locked() {
             }
         }
         SkeletonPose pose;
-        const bool havePose = hasComp && sample_skeleton_locked(a, compT, compQ, pose);
+        const bool havePose = hasComp && sample_skeleton_locked(a, compT, compQ, compS, pose);
 
         double headCamT[3] = {0, 0, 0}, headCamQ[4] = {0, 0, 0, 1};
         const bool hasHeadCam =
@@ -6004,28 +6199,96 @@ void refresh_targets_locked() {
                 const double* f = pose.hasFoot[0] ? pose.foot[0] : pose.foot[1];
                 for (int i = 0; i < 3; ++i) feet[i] = f[i];
             }
+            if (hasComp) {
+                // Foot key bones sit at the ankles (~13 cm above the sole).
+                // Project their midpoint onto the avatar-root ground plane
+                // along the component up axis so the box bottom reaches the
+                // ground without hard-coding a skeleton-specific offset.
+                const double localUp[3] = {0, 0, 1};
+                double upW[3] = {0, 0, 1};
+                quat_rotate(compQ, localUp, upW);
+                const double upLen = std::sqrt(upW[0] * upW[0] + upW[1] * upW[1] + upW[2] * upW[2]);
+                if (std::isfinite(upLen) && upLen > 0.5) {
+                    for (int i = 0; i < 3; ++i) upW[i] /= upLen;
+                    const double d = (feet[0] - compT[0]) * upW[0] + (feet[1] - compT[1]) * upW[1] +
+                                     (feet[2] - compT[2]) * upW[2];
+                    if (std::isfinite(d) && std::fabs(d) < 120.0) {
+                        for (int i = 0; i < 3; ++i) feet[i] -= upW[i] * d;
+                    }
+                }
+            }
             haveFeet = true;
         }
-        if ((!haveHead || !haveFeet) && avatarOk && a.boundsOff >= 0) {
+        if ((!haveHead || !haveFeet) && avatarOk && a.boundsOff >= 0 && a.boundsWorldFlagOff >= 0 &&
+            a.boundsWorldMask) {
+            u8 flagByte = 0;
+            const bool flagOk =
+                    read_val<u8>(a.avatarComp + size_t(a.boundsWorldFlagOff) + size_t(a.boundsWorldByteOff),
+                                 flagByte, false);
+            const bool worldBounds = (flagByte & a.boundsWorldMask) != 0;
             double origin[3] = {0, 0, 0}, ext[3] = {0, 0, 0};
-            if (read_mem(a.avatarComp + size_t(a.boundsOff), origin, sizeof(origin)) &&
+            if (flagOk && (worldBounds || hasComp) &&
+                read_mem(a.avatarComp + size_t(a.boundsOff), origin, sizeof(origin)) &&
                 read_mem(a.avatarComp + size_t(a.boundsOff) + 24, ext, sizeof(ext))) {
                 const bool ok = std::isfinite(origin[0]) && std::isfinite(origin[1]) && std::isfinite(origin[2]) &&
                                 std::isfinite(ext[0]) && std::isfinite(ext[1]) && std::isfinite(ext[2]) &&
                                 std::fabs(origin[0]) < 1e8 && std::fabs(origin[1]) < 1e8 &&
                                 std::fabs(origin[2]) < 1e8 && ext[2] > 5.0 && ext[2] < 500.0 && ext[0] > 0.5 &&
                                 ext[1] > 0.5;
-                if (ok) {
+                double center[3] = {origin[0], origin[1], origin[2]};
+                double half[3] = {ext[0], ext[1], ext[2]};
+                if (ok && !worldBounds) {
+                    // Local-space bounds: transform the box corners into world
+                    // space and take their AABB. The rotation can tilt the box,
+                    // so its world Z half-extent is not simply compS.z * ext.z.
+                    double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+                    bool cornersOk = true;
+                    for (int sx = -1; sx <= 1 && cornersOk; sx += 2) {
+                        for (int sy = -1; sy <= 1 && cornersOk; sy += 2) {
+                            for (int sz = -1; sz <= 1 && cornersOk; sz += 2) {
+                                const double lp[3] = {origin[0] + double(sx) * ext[0],
+                                                      origin[1] + double(sy) * ext[1],
+                                                      origin[2] + double(sz) * ext[2]};
+                                const double scaled[3] = {lp[0] * compS[0], lp[1] * compS[1],
+                                                          lp[2] * compS[2]};
+                                double rel[3] = {0, 0, 0};
+                                quat_rotate(compQ, scaled, rel);
+                                for (int i = 0; i < 3; ++i) {
+                                    const double w = compT[i] + rel[i];
+                                    if (!std::isfinite(w) || std::fabs(w) > 1e8) {
+                                        cornersOk = false;
+                                        break;
+                                    }
+                                    lo[i] = std::min(lo[i], w);
+                                    hi[i] = std::max(hi[i], w);
+                                }
+                            }
+                        }
+                    }
+                    for (int i = 0; i < 3 && cornersOk; ++i) {
+                        center[i] = 0.5 * (lo[i] + hi[i]);
+                        half[i] = 0.5 * (hi[i] - lo[i]);
+                    }
+                    if (!cornersOk)
+                        for (int i = 0; i < 3; ++i) half[i] = 0.0;
+                }
+                const bool worldOk = std::isfinite(center[0]) && std::isfinite(center[1]) &&
+                                     std::isfinite(center[2]) && std::isfinite(half[0]) &&
+                                     std::isfinite(half[1]) && std::isfinite(half[2]) &&
+                                     std::fabs(center[0]) < 1e8 && std::fabs(center[1]) < 1e8 &&
+                                     std::fabs(center[2]) < 1e8 && half[0] > 0.5 && half[1] > 0.5 &&
+                                     half[2] > 5.0 && half[2] < 500.0;
+                if (ok && worldOk) {
                     if (!haveHead) {
-                        head[0] = origin[0];
-                        head[1] = origin[1];
-                        head[2] = origin[2] + ext[2];
+                        head[0] = center[0];
+                        head[1] = center[1];
+                        head[2] = center[2] + half[2];
                         haveHead = true;
                     }
                     if (!haveFeet) {
-                        feet[0] = origin[0];
-                        feet[1] = origin[1];
-                        feet[2] = origin[2] - ext[2];
+                        feet[0] = center[0];
+                        feet[1] = center[1];
+                        feet[2] = center[2] - half[2];
                         haveFeet = true;
                     }
                 }
@@ -6035,6 +6298,7 @@ void refresh_targets_locked() {
             for (int i = 0; i < 3; ++i) head[i] = headCamT[i];
             haveHead = true;
         }
+        const double upScale = hasComp ? std::clamp(std::fabs(compS[2]), 0.25, 4.0) : 1.0;
         if (hasComp) {
             if (!haveFeet) {
                 for (int i = 0; i < 3; ++i) feet[i] = compT[i];
@@ -6042,31 +6306,31 @@ void refresh_targets_locked() {
             }
             if (!haveHead) {
                 for (int i = 0; i < 3; ++i) head[i] = compT[i];
-                head[2] += 165.0;
+                head[2] += 165.0 * upScale;
                 haveHead = true;
             }
         }
         if (hasRoot) {
             if (!haveFeet) {
                 for (int i = 0; i < 3; ++i) feet[i] = rootT[i];
-                feet[2] -= 85.0;
+                feet[2] -= 85.0 * upScale;
                 haveFeet = true;
             }
             if (!haveHead) {
                 for (int i = 0; i < 3; ++i) head[i] = rootT[i];
-                head[2] += 80.0;
+                head[2] += 80.0 * upScale;
                 haveHead = true;
             }
         }
         if (!haveHead || !haveFeet) continue;
         const double height = head[2] - feet[2];
-        if (!(height > 30.0 && height < 340.0) && hasRoot && !hasComp) {
+        if (!(height > 30.0 * upScale && height < 340.0 * upScale) && hasRoot && !hasComp) {
             for (int i = 0; i < 3; ++i) {
                 feet[i] = rootT[i];
                 head[i] = rootT[i];
             }
-            feet[2] -= 85.0;
-            head[2] += 80.0;
+            feet[2] -= 85.0 * upScale;
+            head[2] += 80.0 * upScale;
         }
         const double dx = head[0] - camT[0], dy = head[1] - camT[1], dz = head[2] - camT[2];
         const double distCm = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -6094,9 +6358,11 @@ void refresh_targets_locked() {
         if (!std::isfinite(maxHp) || maxHp <= 0.f) maxHp = 100.f;
 
         EspTarget t{};
+        // Box top, head ring, skeleton head and aim head all use the raw head
+        // bone position so they stay aligned with each other.
         t.head[0] = float(head[0]);
         t.head[1] = float(head[1]);
-        t.head[2] = float(head[2] + 8.0);
+        t.head[2] = float(head[2]);
         t.feet[0] = float(feet[0]);
         t.feet[1] = float(feet[1]);
         t.feet[2] = float(feet[2]);
@@ -6154,6 +6420,11 @@ void refresh_targets_locked() {
         ap.enemy = teamEnemy;
         ap.dead = dead;
         ap.actor = a.actor;
+        ap.healthComp = a.healthComp;
+        ap.healthCls = a.healthCls;
+        ap.healthOff = a.healthOff;
+        ap.maxHealthOff = a.maxHealthOff;
+        ap.deadOff = a.deadOff;
         for (int b = 0; b < 4; ++b) ap.angles[b] = view_angle(ap.pts[b]);
         aimFound.push_back(ap);
     }
@@ -6163,6 +6434,25 @@ void refresh_targets_locked() {
     if (found.size() > 48) found.resize(48);
     g_espTargets.assign(found.begin(), found.end());
     g_aimPoints.assign(aimFound.begin(), aimFound.end());
+}
+
+bool aim_point_dead_locked(const AimPoint& ap) {
+    if (ap.dead) return true;
+    if (!ap.healthComp || !ap.healthCls || !same_object_class_locked(ap.healthComp, ap.healthCls))
+        return false;
+    bool dead = false;
+    if (ap.deadOff >= 0) {
+        u8 dv = 0;
+        if (read_val<u8>(ap.healthComp + size_t(ap.deadOff), dv, false) && dv) dead = true;
+    }
+    if (ap.healthOff >= 0 && ap.maxHealthOff >= 0) {
+        float hp = 0.f, maxHp = 0.f;
+        if (read_val<float>(ap.healthComp + size_t(ap.healthOff), hp, false) &&
+            read_val<float>(ap.healthComp + size_t(ap.maxHealthOff), maxHp, false) &&
+            std::isfinite(hp) && maxHp > 0.f && hp <= 0.f)
+            dead = true;
+    }
+    return dead;
 }
 
 bool pick_aim_point_locked(double out[3]) {
@@ -6182,7 +6472,7 @@ bool pick_aim_point_locked(double out[3]) {
     double bestScore = 1e9;
     for (const auto& ap : g_aimPoints) {
         if (!ap.enemy) continue;
-        if (skipDead && ap.dead) continue;
+        if (skipDead && aim_point_dead_locked(ap)) continue;
         if (!std::isfinite(ap.distance) || ap.distance > rangeM) continue;
         const float ang = ap.angles[boneIdx];
         if (!std::isfinite(ang)) continue;

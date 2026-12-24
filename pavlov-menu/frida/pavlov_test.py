@@ -11,6 +11,8 @@ import argparse
 import json
 import os
 import queue
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -19,15 +21,91 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-import frida
-
 ROOT = Path(__file__).resolve().parent
+PAVLOV_DIR = ROOT.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import frida_bootstrap  # noqa: E402
+
+frida = None
+
 PKG = "com.vankrupt.pavlov"
 SERIAL = "10.0.0.49:5555"
 
 
+def find_adb() -> str:
+    exe = "adb.exe" if os.name == "nt" else "adb"
+    for cand in (
+        PAVLOV_DIR / "platform-tools" / exe,
+        PAVLOV_DIR / "platform-tools" / "adb",
+        PAVLOV_DIR / "platform-tools-linux" / "adb",
+        PAVLOV_DIR.parent / "platform-tools" / exe,
+        PAVLOV_DIR.parent / "platform-tools" / "adb",
+        PAVLOV_DIR.parent / "platform-tools-linux" / "adb",
+    ):
+        if cand.is_file():
+            return str(cand)
+    found = shutil.which("adb")
+    if found:
+        return found
+    raise RuntimeError(
+        "adb not found (expected bundled pavlov-menu/platform-tools/adb.exe or adb in PATH)"
+    )
+
+
+ADB = find_adb()
+GAME_COMPONENT = f"{PKG}/com.epicgames.unreal.GameActivity"
+
+
 def adb(*args: str, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["adb", "-s", SERIAL, *args], capture_output=True, text=True, timeout=timeout)
+    return subprocess.run([ADB, "-s", SERIAL, *args], capture_output=True, text=True, timeout=timeout)
+
+
+def android_users_for_package() -> list[int]:
+    """Android user ids that can run Pavlov, most likely first.
+
+    Pavlov is often installed only for the headset's secondary user (user 10),
+    not for user 0. Frida's spawn cannot see per-user-only apps, so the
+    Activity Manager fallback must start the right user, and only that user.
+    """
+    candidates: list[int] = []
+
+    def add(user: int | None) -> None:
+        if user is not None and user >= 0 and user not in candidates:
+            candidates.append(user)
+
+    # The appId in the package's UID encodes the Android user: 1010223 -> 10.
+    try:
+        r = adb("shell", "dumpsys", "package", PKG)
+        m = re.search(r"\buserId=(\d+)", r.stdout or "")
+        if m:
+            add(int(m.group(1)) // 100000)
+    except Exception:  # noqa: BLE001
+        pass
+    # Any user reported by the package manager as having Pavlov installed.
+    try:
+        r = adb("shell", "pm", "list", "users")
+        for m in re.finditer(r"UserInfo\{(\d+):", r.stdout or ""):
+            user = int(m.group(1))
+            try:
+                pr = adb("shell", "pm", "list", "packages", "--user", str(user), PKG)
+                if PKG in (pr.stdout or ""):
+                    add(user)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    # Current foreground Android user, then the Quest secondary/primary users.
+    try:
+        r = adb("shell", "am", "get-current-user")
+        m = re.search(r"\b(\d+)\b", r.stdout or "")
+        if m:
+            add(int(m.group(1)))
+    except Exception:  # noqa: BLE001
+        pass
+    add(10)
+    add(0)
+    return candidates
 
 
 class Runner:
@@ -90,7 +168,7 @@ class Runner:
     def logcat_thread(self) -> None:
         try:
             proc = subprocess.Popen(
-                ["adb", "-s", SERIAL, "logcat", "-v", "time", "-s", "IIPavlovMenu:*"],
+                [ADB, "-s", SERIAL, "logcat", "-v", "time", "-s", "IIPavlovMenu:*"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -106,6 +184,76 @@ class Runner:
             proc.terminate()
         except Exception as exc:  # noqa: BLE001
             self.add_log("logcat-err", str(exc))
+
+    def _wait_for_pid(self, timeout: float = 8.0) -> int | None:
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            try:
+                procs = [p for p in self.dev.enumerate_processes() if p.name == PKG]
+            except Exception:  # noqa: BLE001
+                procs = []
+            if procs:
+                return procs[0].pid
+            try:
+                r = adb("shell", "pidof", PKG, timeout=5)
+                m = re.search(r"\b(\d+)\b", r.stdout or "")
+                if m:
+                    return int(m.group(1))
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.03)
+        return None
+
+    def _attach(self, pid: int, attempts: int = 4):
+        last: Exception | None = None
+        for i in range(attempts):
+            try:
+                return self.dev.attach(pid, persist_timeout=300)
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                self.add_log("info", f"attach pid={pid} attempt {i + 1}/{attempts} failed: {exc}")
+                time.sleep(0.35)
+        assert last is not None
+        raise last
+
+    def _log_attach_diagnostics(self) -> None:
+        """Log the tail of crash/agent lines so an attach failure is actionable."""
+        try:
+            r = adb("shell", "logcat", "-d", "-t", "150", "*:E")
+            pat = re.compile(r"frida|SIGSEGV|SIGABRT|SIGBUS|DEBUG|vankrupt|pavlov|lowmemorykiller", re.I)
+            lines = [l.strip() for l in (r.stdout or "").splitlines() if pat.search(l)]
+            for line in lines[-12:]:
+                self.add_log("diag", line[:220])
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _discard_spawn(self) -> None:
+        if self.pid:
+            try:
+                self.dev.kill(self.pid)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            adb("shell", "am", "force-stop", PKG)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.5)
+
+    def _launch_via_am(self) -> int | None:
+        for user in android_users_for_package():
+            r = adb("shell", "am", "start", "--user", str(user), "-n", GAME_COMPONENT)
+            out = (r.stdout + " " + r.stderr).strip()
+            self.add_log("info", f"am start --user {user} rc={r.returncode} {out[:200]}")
+            if "Error" in out:
+                continue
+            t0 = time.time()
+            pid = self._wait_for_pid(8.0)
+            if pid is not None:
+                self.add_log("info", f"launched pid={pid} (user {user}) after {int((time.time() - t0) * 1000)} ms")
+                time.sleep(0.05)
+                return pid
+            self.add_log("info", f"Pavlov did not appear after am start --user {user}")
+        return None
 
     def start(self) -> bool:
         args = self.args
@@ -129,37 +277,46 @@ class Runner:
 
         self.dev = frida.get_device_manager().add_remote_device(f"127.0.0.1:{args.port}")
         launched_via_am = False
+        self.sess = None
+        spawn_error = ""
         try:
             self.pid = self.dev.spawn([PKG])
             self.add_log("info", f"spawned pid={self.pid}")
-        except frida.InvalidArgumentError as exc:
-            # Pavlov is installed for headset user 10 only, so frida's app lookup
-            # cannot see it. Launch it through Activity Manager and attach to
-            # the new process right away, before Unreal initialises OpenXR.
+        except Exception as exc:  # noqa: BLE001
+            # Usually InvalidArgumentError when Pavlov is installed only for a
+            # secondary headset user: frida's app lookup cannot see it. Some
+            # headset/Frida combinations also fail spawn transport outright.
+            spawn_error = str(exc)
             self.add_log("info", f"frida spawn unavailable ({exc}); launching via am start")
-            r = adb("shell", "am", "start", "--user", "10", "-n",
-                    f"{PKG}/com.epicgames.unreal.GameActivity")
-            self.add_log("info", f"am start rc={r.returncode} {r.stdout.strip()} {r.stderr.strip()}")
-            launched_via_am = True
-            t0 = time.time()
             self.pid = None
-            while time.time() - t0 < 8.0:
-                try:
-                    procs = [p for p in self.dev.enumerate_processes() if p.name == PKG]
-                except Exception:  # noqa: BLE001
-                    procs = []
-                if procs:
-                    self.pid = procs[0].pid
-                    break
-                time.sleep(0.015)
-            if self.pid is None:
-                self.add_log("err", "Pavlov process did not appear after am start")
-                return False
-            self.add_log("info", f"launched pid={self.pid} after {int((time.time() - t0) * 1000)} ms")
-            time.sleep(0.05)
-            self.sess = self.dev.attach(self.pid, persist_timeout=300)
         else:
-            self.sess = self.dev.attach(self.pid, persist_timeout=300)
+            try:
+                self.sess = self._attach(self.pid)
+            except Exception as exc:  # noqa: BLE001
+                # e.g. TransportError: agent connection closed unexpectedly.
+                # The spawned process can crash or lose its agent on some
+                # headset/Frida builds; discard it and start cleanly instead.
+                spawn_error = str(exc)
+                self.add_log("info", f"frida spawn attach failed ({exc}); restarting via am start")
+                self._log_attach_diagnostics()
+                self._discard_spawn()
+                self.pid = None
+                self.sess = None
+
+        if self.sess is None:
+            pid = self._launch_via_am()
+            if pid is None:
+                self.add_log("err", "Pavlov process did not start (am start failed for all users)")
+                return False
+            self.pid = pid
+            launched_via_am = True
+            try:
+                self.sess = self._attach(self.pid)
+            except Exception as exc:  # noqa: BLE001
+                self.add_log("err", f"could not attach to Pavlov pid={pid}: {exc}")
+                self._log_attach_diagnostics()
+                self.add_log("err", "frida-server may be unhealthy; restart it and try again")
+                return False
         self.sess.on("detached", self.on_detached)
         self.launched_via_am = launched_via_am
 
@@ -272,7 +429,13 @@ class Runner:
 
 
 def main() -> int:
-    global SERIAL
+    global SERIAL, frida
+    frida = frida_bootstrap.load_frida(verbose=False)
+    if frida is None:
+        print("Frida runtime could not be loaded: " + (frida_bootstrap.last_error() or "unknown error"))
+        print("The bundled runtime lives under tools/ (frida_runtime.json, vendor/, vendor-linux/).")
+        print("Restore those files from the release zip, or install frida==17.32.1 with pip.")
+        return 1
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--serial", default=SERIAL, help="ADB device serial (default: %(default)s)")

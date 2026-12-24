@@ -10,6 +10,68 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## v0.4.0 follow-up fixes: skeleton, aimbot, ESP, self-contained folder
+
+> **Verification status:** built clean (arm64-v8a Release, zero warnings) and
+> live-probed in an offline TDM match on Quest 3S against Pavlov 1.0.33. The
+> in-round probe captured 17 tracked targets with 21 compacted bones each,
+> head/feet separation 165.5 cm and feet on the avatar root ground plane;
+> ESP layer rendering stayed active (`esp=1`, `espEyes=2`,
+> `espRendered == espLayers`). Visual marker alignment in the headset and
+> aimbot fire on a bot were not captured before the test process was killed
+> by Android low-memory; those remain to be confirmed in a fresh round.
+> `fireHooked` is false on Pavlov 1.0.33 (the old entry signature no longer
+> matches), so the fire-time override is inactive and the live-projectile
+> velocity redirect is the active aim path.
+
+- **Skeleton FK.** `RawRefBonePose` is parent-local, not component-space.
+  Skeleton sampling now composes the full parent chain with
+  `ComponentToWorld` translation/rotation/scale (clamped world scale) using a
+  generation-stamped thread-local cache and cycle guard. The previously empty
+  `CachedComponentSpaceTransforms` is no longer required.
+- **Aimbot head target.** The head aim point is the raw head bone with the
+  legacy +8 cm offset removed; skeleton head, ESP head ring, box top and aim
+  target use the same world point. The foot midpoint is projected onto the
+  avatar-root ground plane along component up. Degenerate FK poses (max span
+  below 25 cm) fall back to component-scaled 165/85/80 cm body estimates.
+- **Bounds.** The `BoolProperty+0x7a` masks `bCachedLocalBoundsUpToDate`
+  (`0x01`) and `bCachedWorldSpaceBoundsUpToDate` (`0x02`) are resolved live;
+  component-local bounds are transformed by `ComponentToWorld` before building
+  the ESP box.
+- **ESP layout and filtering.** Distance labels flip above the box and clamp
+  into view; the health number picks the bar side that fits; single-endpoint
+  synthetic boxes are viewport-culled by intersection; `visuals_esp` alone
+  draws a base dot marker; dead/team colours and the on-screen box requirement
+  are preserved.
+- **Aimbot skips dead players automatically.** `combat_skipdead` (Skip Dead
+  Targets) now defaults on at launch, and `pick_aim_point_locked` re-reads the
+  candidate's `VHealthComponent` `bDead` flag and Health/MaxHealth at aim time
+  (`aim_point_dead_locked`). A target that dies between ESP scans is dropped
+  from the aim list instead of steering fired projectiles at the corpse; the
+  ESP scan also skips dead targets while the filter is on.
+- **Self-contained folder.** `pavlov-menu/` now bundles what it needs to reach
+  the headset: Windows `platform-tools/adb.exe` (plus DLLs), Linux
+  `platform-tools-linux/adb`, `frida-server/frida-server-17.32.1-android-arm64.xz`,
+  the pinned Frida 17.32.1 Python runtime under `tools/`
+  (`frida_runtime.json`, `vendor/`, `vendor-linux/`), `tools/connect_headset.py`
+  and `frida/frida_bootstrap.py`. `ConnectHeadset.bat` connects ADB (USB,
+  saved IP, mDNS or quick LAN scan); `InjectPavlov.bat` starts frida-server and
+  launches the harness. Only Python 3.7+ is required -- the first run unpacks
+  the bundled Frida core into `%LOCALAPPDATA%\MEUniversal` (or
+  `$XDG_CACHE_HOME` on Linux); no pip install or separate adb download.
+- **Spawn/attach recovery.** `pavlov_test.py` no longer aborts with a
+  traceback when Frida's spawn attach fails (reported error:
+  `frida.TransportError: agent connection closed unexpectedly`). It discards
+  the spawned process, force-stops Pavlov, launches it through Activity
+  Manager for the Android user that actually has the package installed
+  (auto-detected from `dumpsys package` / `pm list packages --user`, e.g.
+  user 10 on Quest), waits for the PID and retries attach. Frida spawn errors
+  (previously only `InvalidArgumentError`) fall through the same path, and
+  attach failures log the relevant logcat crash/agent lines.
+  `pavlov_inject.py` also replaces leftover frida-server processes that are
+  not the bundled binary at `/data/local/tmp/fs` (wrong version/path) and
+  restarts the bundled server once before retrying a failed launch.
+
 ## What's new in v0.4.0
 
 > **Verification status:** v0.4.0 is static/build-verified, and has a
@@ -932,7 +994,7 @@ baseline restore.
   local rounds. Diagnostics show `bul=owned/seen aim=redirected` while a
   combat mod is active.
 - **New Combat controls:** Aim Bone cycle (Head / Neck / Chest / Pelvis), Aim
-  Lead, Skip Dead Targets.
+  Lead, Skip Dead Targets (enabled by default; live re-checked when aiming).
 - **New Weapons controls (with baseline restore):** Rapid Fire, Fire Rate
   (1x / 2x / 4x / 8x / 16x / Max), Fast Reload, Hair Trigger, Recoil
   Multiplier (0-5x), Spread Multiplier (0-5x), Magazine Capacity
@@ -1039,6 +1101,10 @@ rows below are historical/limited and do not certify in-round behaviour.
 | v0.4.0 menu overhaul: ME Red glass + kinetic UI, eased hover/press/page/reveal/dropdown motion, capped particle layer, feedback toast, 9-category sidebar (180 mods), 13 dropdown rows, 68 sliders, 22 actions | Live smoke-verified in boot/lobby via harness pointer injection (menu opened/closed via `/show`, rendered every frame, Settings/Combat tab switch, paging, Aim FOV Ring toggle, slider +/- clicks, no logged errors); visual smoothness judged only from counters, physical trigger/Y-button use and in-round state untested |
 | v0.4.0 world-space resize: corner grip drag (0.80-1.80 m, 5:3 preserved), `ui_scale` / `ui_glow`, active-only / sort / active-count / feedback pulse, scoped reset actions, 40 Hz gate removal | Live pointer-injection smoke: `panel` 1.10 -> 1.09 (`ui_width` minus) -> 0.85 (grip drag) -> 1.10 (`ui_width` DEF reset), `hit=1` during drag and `hit=0` after release; physical trigger/controller drag feel untested |
 | v0.4.0 new mods (51 added rows: player, movement, combat, weapons, enemies, engine, ESP style rows) and SDK audit/lag fixes | Only Aim FOV Ring tested live in boot/lobby with Player ESP off (`active=1`, `espEyes=2`, `espRendered`/`espLayers` advancing ~0.3-1.1 ms, clean `active=0`/`espEyes=0` on off); all other new gameplay handlers and ESP style rows remain untested in a private/offline round |
+| v0.4.0 follow-up build: FK skeleton, aimbot head point, ESP bounds/layout | Built clean (Release arm64, zero warnings). Live offline TDM probe on Quest 3S (Pavlov 1.0.33): 17 targets, 21 compacted bones each with valid parents, head equals head bone, head-feet 165.5 cm, feet on avatar-root ground plane; `esp=1`, `espEyes=2`, `espRendered == espLayers`. Headset visual marker alignment and firing at a bot were not captured before Android low-memory killed the process; `fireHooked=false` on 1.0.33, so the live-projectile velocity redirect is the active aim path (fire-time override inactive) |
+| v0.4.0 aimbot skips dead players by default: `combat_skipdead` default-on, `aim_point_dead_locked` re-reads `bDead`/Health/MaxHealth at pick time | Built clean (Release arm64); `py_compile` not applicable (C++); release verifier checks default, live check and new hashes. Not yet re-tested in a live round with a bot dying mid-fire |
+| v0.4.0 self-contained folder: bundled adb, frida-server archive, Frida 17.32.1 runtime, `ConnectHeadset.bat` | Bundled runtime cold-unpacks and imports Frida 17.32.1 (~7 s first run), `find_adb()` / `find_server_archive()` resolve the bundled files, Python modules compile. End-to-end `ConnectHeadset.bat` / `InjectPavlov.bat` run not repeated this round because the headset was offline |
+| v0.4.0 spawn/attach recovery (`frida.TransportError: agent connection closed unexpectedly`) | `py_compile` passes; Android user-detection parser unit-tested with mocked adb output. A failed spawn attach now discards the process, launches via Activity Manager for the detected Android user, retries attach and logs logcat diagnostics; the injector replaces mismatched frida-server processes and retries once. Not yet reproduced/confirmed on the reporting headset (it was unreachable while fixing) |
 
 ## Safety model
 
@@ -1098,11 +1164,21 @@ pavlov-menu/
     pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan hooks + fire hook (+0x4667e68) + game-thread pump hook (+0x645d044)
     pavlov_test.py   Live test/control harness (ADB + Frida + optional local HTTP API)
     pavlov_inject.py One-shot injector: ADB device lookup + frida-server setup + harness launch
+    frida_bootstrap.py Loads the bundled Frida runtime (unpacks the compressed core once)
   vendor/            Dear ImGui (MIT) and Khronos OpenXR headers (Apache-2.0)
-  tools/check_mods.py Static mod-registry sanity check (no compiler required)
-  InjectPavlov.bat   One-click PC injector launcher
-  build.ps1          NDK/CMake build + strip + MD5 helper (Windows)
-  CMakeLists.txt     arm64-v8a C++20 shared library build
+  platform-tools/    Bundled Windows adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll
+  platform-tools-linux/adb  Bundled Linux adb
+  frida-server/frida-server-17.32.1-android-arm64.xz  Bundled matching frida-server (pushed to /data/local/tmp/fs)
+  tools/
+    frida_runtime.json  Bundled Frida runtime manifest (version, archive/core size and SHA-256)
+    vendor/             Windows amd64 Frida 17.32.1 runtime (compressed) + typing_extensions
+    vendor-linux/       Linux x86_64 Frida 17.32.1 runtime (compressed) + typing_extensions
+    connect_headset.py  ADB auto-connect (USB, saved IP, mDNS, LAN scan)
+    check_mods.py       Static mod-registry sanity check (no compiler required)
+  ConnectHeadset.bat  One-click ADB connect helper for the headset
+  InjectPavlov.bat    One-click injector launcher
+  build.ps1           NDK/CMake build + strip + MD5 helper (Windows)
+  CMakeLists.txt      arm64-v8a C++20 shared library build
 ```
 
 ## Build
@@ -1129,16 +1205,30 @@ pv_fire_params  pv_fire_hook_ready  pv_pump_hook_ready  pv_game_pump
 
 ## Quick inject (one-click .bat)
 
-Double-click **`InjectPavlov.bat`** in this folder. It:
+The folder is self-contained: it includes `platform-tools\adb.exe`, the
+matching `frida-server` archive and the pinned Frida Python runtime. The only
+host requirement is **64-bit Python 3.7+** in PATH (`py -3` or `python`).
 
-1. Finds the connected headset over ADB (falls back to ADB mDNS discovery).
-2. Ensures `frida-server` is running on the headset at `127.0.0.1:27043`
-   (extracts `..\frida-server\frida-server-17.32.1-android-arm64.xz` if
-   needed, pushes it to `/data/local/tmp/fs`, starts it through `su`, and
-   forwards the port).
-3. Force-stops Pavlov, spawns it under Frida with
-   `build\libIIPavlovMenu.stripped.so`, and loads the overlay before Unreal
-   creates its OpenXR session.
+1. Double-click **`ConnectHeadset.bat`** if the headset is not already
+   connected over ADB. It tries USB, the saved IP in `headset_ip.txt`, ADB
+   mDNS discovery, a quick LAN scan on port 5555, then asks for the IP. You
+   can also pass it directly: `ConnectHeadset.bat 192.168.1.50` (wireless ADB
+   must already be enabled on the headset; over USB run `adb tcpip 5555` once).
+2. Double-click **`InjectPavlov.bat`**. It:
+
+   - Finds the connected headset with the bundled ADB (mDNS and saved-IP
+     fallback included).
+   - Loads the bundled Frida runtime (first run unpacks
+     `tools\vendor\frida\_frida.pyd.xz` into
+     `%LOCALAPPDATA%\MEUniversal\frida-17.32.1-win_amd64`, about 7 seconds;
+     later runs reuse the cache).
+   - Ensures `frida-server` is running on the headset at `127.0.0.1:27043`
+     (extracts `frida-server\frida-server-17.32.1-android-arm64.xz` if
+     needed, pushes it to `/data/local/tmp/fs`, starts it through `su`, and
+     forwards the port).
+   - Force-stops Pavlov, spawns it under Frida with
+     `build\libIIPavlovMenu.stripped.so`, and loads the overlay before Unreal
+     creates its OpenXR session.
 
 Keep the black console window open while playing. Closing it or pressing
 Ctrl+C detaches and stops the menu.
@@ -1147,8 +1237,11 @@ Ctrl+C detaches and stops the menu.
   over ADB to `<ip>:5555`) or `InjectPavlov.bat --serial <serial>`.
 - Extra arguments are passed to `frida/pavlov_inject.py`: `--lib PATH`,
   `--seconds N`, `--port N`, `--control-port N`.
-- Requires Python 3 with the `frida` module. If missing:
-  `py -3 -m pip install frida==17.32.1`.
+- No pip install is required for Frida. If the bundled runtime is unavailable
+  on an unsupported platform/Python, `frida==17.32.1` installed via pip is
+  used as fallback.
+- On Linux, run `python3 tools/connect_headset.py` (uses
+  `platform-tools-linux/adb`) and then `python3 frida/pavlov_inject.py`.
 - In the headset: **Y (left controller)** opens/closes the menu, right trigger
   clicks, right thumbstick scrolls. Private/offline lobbies only.
 
@@ -1156,17 +1249,18 @@ Manual alternative (the .bat runs this for you):
 
 ```powershell
 # with frida-server already running on the headset at 127.0.0.1:27043
-adb forward tcp:27043 tcp:27043
-python frida\pavlov_inject.py --serial 192.168.137.108:5555
+.\platform-tools\adb.exe forward tcp:27043 tcp:27043
+py -3 frida\pavlov_inject.py --serial 192.168.1.50:5555
 ```
 
 ## Running the live test harness
 
 Requirements: a rooted Quest/Android headset with ADB access, Pavlov Shack
 (`com.vankrupt.pavlov`) installed for any headset user (the app data path is
-resolved in-process from the app UID),
-Python 3 with the `frida` module, and `adb` in `PATH`. The default ADB serial
-is `10.0.0.49:5555`; pass `--serial` for another device.
+resolved in-process from the app UID) and 64-bit Python 3.7+. ADB and the
+Frida runtime are bundled in this folder; a system `frida` module is only a
+fallback when the bundled runtime cannot load. The default ADB serial is
+`10.0.0.49:5555`; pass `--serial` for another device.
 
 From this `pavlov-menu/` directory:
 
@@ -1309,6 +1403,12 @@ written.
 - `python tools/check_mods.py`: 9 categories, 180 mods, no duplicate/bad ids,
   no short descriptions.
 - `node --check frida/pavlov_spawn.js` passes.
+- Bundled headset tooling: `py_compile` passes for
+  `frida/frida_bootstrap.py`, `frida/pavlov_inject.py`, `frida/pavlov_test.py`
+  and `tools/connect_headset.py`; a cold-cache `load_frida()` unpacked the
+  bundled `_frida.pyd.xz` and imported Frida 17.32.1; `find_adb()` and
+  `find_server_archive()` resolve the bundled `platform-tools/adb.exe` and
+  `frida-server-17.32.1-android-arm64.xz`.
 - Static v0.4.0 audit (`verify_release_v040.py`): checks the 9-category /
   180-mod registry split (71 toggles + 6 cycle rows + 13 dropdowns + 68
   sliders + 22 actions, per-category counts), added/removed row IDs, all 13
@@ -1317,13 +1417,26 @@ written.
   `resize_handle_rect`, `resize_dragging`, `on_visibility_changed`), overlay
   resize-drag capture and removal of the 40 Hz menu gate, ESP style drawing
   hooks, README v0.4.0 text, final build exports/size/MD5/SHA-256 and the
-  release zip layout. Final v0.4.0 stripped library (`build.ps1` Release arm64,
-  2026-12-23): **1,253,336 bytes**, MD5
+  release zip layout.
+- Initial v0.4.0 release build (stripped library, `build.ps1` Release arm64,
+  2026-12-23): 1,253,336 bytes, MD5
   `9a099ff162b0952310469d8ce68e2063`, SHA-256
   `b10d329eb16920be855ce17962ec85e97459666aaa469c569a2397bac21f43e3`;
   unstripped `libIIPavlovMenu.so` 11,848,216 bytes. Live boot/lobby smoke test
-  passed on Quest 3S via harness pointer injection; in-round gameplay and
-  physical controller input remain pending.
+  passed on Quest 3S via harness pointer injection.
+- Skip-dead aimbot build (`build.ps1` Release arm64, 2026-12-24):
+  stripped library **1,262,248 bytes**, MD5
+  `0871acadc5f727665b063c21fdc7f37f`, SHA-256
+  `a8e900f662cfd6f2ef2b6397829e5a0b8324af09c64969d7905245d0db2d925e`;
+  unstripped `libIIPavlovMenu.so` 11,946,976 bytes, MD5
+  `910bffb7e277ca3f3ee8e6d202715c56`, SHA-256
+  `5333673e69120aaaec200302bc353bee97ad7aa1b9a2dc4c4d43b91c49a1009c`.
+  `git diff --check` clean; the follow-up skeleton/aimbot/ESP build was
+  live-probed in an offline TDM match for skeleton/FK values and ESP layer
+  activity (see the follow-up section above). The skip-dead default/live
+  re-check was build- and static-verified only on this rebuild; in-round visual
+  ESP markers, bot-fire aimbot and physical controller input still remain
+  pending.
 - Static v0.2.6 audit: all 19 new mod IDs are present in both the registry and
   SDK, every gameplay registry ID is referenced by `ue_sdk.cpp`, 29 reflected
   properties exist in the offline class dump, and the new gun/mag, bullet,
@@ -1382,7 +1495,13 @@ written.
   open/close, tabs/paging, slider/DEF clicks, world-space resize drag, Aim FOV
   Ring with ESP off); v0.4.0 in-round gameplay, physical controller use, ESP
   markers on real players and the other new gameplay handlers are still
-  static/build verified only.
+  static/build verified only. The follow-up skeleton/aimbot/ESP build was
+  live-probed in an offline TDM match: 17 targets with 21 compacted bones,
+  head/feet separation 165.5 cm, feet on the avatar-root ground plane and ESP
+  layers active; headset visual marker alignment and bot-fire aimbot were not
+  captured before the process was killed by low-memory, and `fireHooked` is
+  false on Pavlov 1.0.33 (velocity-redirect aim path only). The skip-dead
+  aimbot rebuild is build/static verified only (not yet re-tested in-round).
 
 ## Release artifacts
 
@@ -1392,3 +1511,8 @@ For the `pavlov-v0.4.0` pre-release:
 - `pavlov_spawn.js` (spawn-time loader)
 - `pavlov_test.py` (live test harness)
 - `InjectPavlov.bat` + `pavlov_inject.py` (one-click PC injector)
+- `ConnectHeadset.bat` + `tools/connect_headset.py` (ADB connect helper)
+- `platform-tools/` + `platform-tools-linux/` (bundled adb)
+- `frida-server/frida-server-17.32.1-android-arm64.xz` (bundled frida-server archive)
+- `tools/frida_runtime.json` + `tools/vendor{,-linux}/` + `frida/frida_bootstrap.py`
+  (bundled Frida 17.32.1 Python runtime)

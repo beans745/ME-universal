@@ -36,19 +36,17 @@ exit /b %RC%
 if defined PYEXE exit /b 0
 where %1 >nul 2>nul
 if errorlevel 1 exit /b 0
-%1 %2 -c "import frida" >nul 2>nul
+%1 %2 -c "import lzma, sys; raise SystemExit(0 if sys.version_info >= (3, 7) else 1)" >nul 2>nul
 if errorlevel 1 exit /b 0
 set "PYEXE=%1"
 set "PYARGS=%2"
 exit /b 0
 
 :no_frida
-echo Python 3 with the frida module was not found.
-echo Install it with:
-echo   py -3 -m pip install frida==17.32.1
-echo.
-echo If you already have another Python with frida installed, make sure
-echo "py -3" or "python" points at it from Command Prompt.
+echo Python 3.7 or newer was not found in PATH.
+echo Install 64-bit Python 3 from python.org and make sure "py -3" or
+echo "python" works from Command Prompt. The Frida runtime itself is
+echo bundled in this folder (tools\) and is unpacked on first run.
 echo.
 pause
 exit /b 1

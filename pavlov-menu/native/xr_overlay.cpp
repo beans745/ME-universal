@@ -1284,9 +1284,11 @@ EspScreenBox esp_build_box(bool okH, float hx, float hy, bool okF, float fx, flo
         b.onScreen = std::isfinite(b.h) && b.h <= H * 24.f && bx1 >= 0.f && bx0 <= W && b.bottom >= 0.f &&
                      b.top <= H;
     } else {
-        const float ax = okH ? hx : fx;
-        const float ay = okH ? hy : fy;
-        b.onScreen = std::isfinite(b.h) && ax >= 0.f && ax <= W && ay >= 0.f && ay <= H;
+        // Single visible endpoint: the synthetic box is still clipped against
+        // the viewport like a two-endpoint box, so an anchor just outside the
+        // edge still draws while its box overlaps the view.
+        b.onScreen = std::isfinite(b.h) && b.h <= H * 24.f && bx1 >= 0.f && bx0 <= W && b.bottom >= 0.f &&
+                     b.top <= H;
     }
     return b;
 }
@@ -1355,7 +1357,7 @@ int esp_estimate_cost(const EspTargetView& t, const EspScreenBox& box, const pvs
     int cost = 24;  // marker dot / base overhead
     if (st.lines) cost += 36;
     if (st.tracers) cost += 36;
-    if (st.boxes && box.haveBoth) {
+    if (st.boxes && box.onScreen) {
         cost += rich ? 150 : 120;
         if (st.boxFill && rich) cost += 12;
         if (st.boxStyle == 2) cost -= 40;
@@ -1396,6 +1398,19 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
         return esp_col(kEspPillRgb, int(std::lround(std::clamp(float(alpha) * fade * opacity, 0.f, 255.f))));
     };
 
+    const bool anyElement = st.boxes || st.lines || st.tracers || st.headRing || st.health ||
+                            st.skeleton || st.names || st.distance;
+    if (!anyElement && box.onScreen) {
+        // Base player marker: with "Player ESP" alone enabled and every sub
+        // element off, draw a dot at the projected body centre instead of a
+        // transparent pass.
+        const ImVec2 c{cx, top + h * 0.5f};
+        const float r = std::clamp(h * 0.055f, 2.6f * ps, 6.5f * ps);
+        dl->AddCircleFilled(c, r + 2.6f * ps, ink(128), 12);
+        dl->AddCircleFilled(c, r, col(236), 12);
+        dl->AddCircle(c, r + 4.4f * ps, col(168), 12, 1.1f * ps);
+    }
+
     // Tracer from the bottom-centre of the view to the upper chest, fading in
     // toward the target so it never dominates the marker.
     if (st.lines) {
@@ -1434,7 +1449,7 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
         if (rich) dl->AddCircleFilled({hx, hy}, 1.6f * ps, col(236), 8);
     }
 
-    if (st.boxes && box.haveBoth) {
+    if (st.boxes && box.onScreen) {
         // Optional translucent fill (visuals_espboxfill) plus the original soft
         // top-to-bottom gradient for readable contrast on busy backgrounds.
         if (rich && h >= 26.f * ps && bw >= 14.f * ps) {
@@ -1515,7 +1530,12 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
                 std::snprintf(hpTxt, sizeof(hpTxt), "%d", int(std::lround(frac * t.maxHealth)));
                 const float hfs = 11.f * ps * textScale;
                 const ImVec2 hts = font->CalcTextSizeA(hfs, FLT_MAX, 0.f, hpTxt);
-                float htx = barLeft ? barX - hts.x - 3.f * ps : barX + barW + 3.f * ps;
+                const float leftX = barX - hts.x - 3.f * ps;
+                const float rightX = barX + barW + 3.f * ps;
+                const bool leftFits = leftX >= 2.f * ps;
+                const bool rightFits = rightX + hts.x <= W - 2.f * ps;
+                float htx = barLeft ? (leftFits ? leftX : (rightFits ? rightX : leftX))
+                                    : (rightFits ? rightX : (leftFits ? leftX : rightX));
                 htx = std::clamp(htx, 2.f * ps, std::max(2.f * ps, W - hts.x - 2.f * ps));
                 const float hty = std::clamp(bottom - hts.y, 2.f * ps, std::max(2.f * ps, H - hts.y - 2.f * ps));
                 dl->AddText(font, hfs, {htx + 1.f, hty + 1.f}, ink(200), hpTxt);
@@ -1592,14 +1612,13 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
         const float maxX = std::max(2.f * ps, W - ts.x - 2.f * ps);
         const float tx = std::min(std::max(cx - ts.x * 0.5f, 2.f * ps), maxX);
         float ty = bottom + 5.f * ps;
-        if (bottom < H && ty + ts.y > H - 2.f * ps) ty = std::max(2.f * ps, H - ts.y - 2.f * ps);
-        if (ty + ts.y > 2.f * ps && ty < H - 2.f * ps) {
-            dl->AddRectFilled({tx - padX, ty - padY + ps}, {tx + ts.x + padX, ty + ts.y + padY - ps}, pill(164),
-                              4.f * ps);
-            dl->AddText(font, fs, {tx + 1.f, ty + 1.f}, ink(196), txt);
-            dl->AddText(font, fs, {tx, ty},
-                        esp_col(kEspDistanceRgb, int(std::lround(236.f * textFade * opacity))), txt);
-        }
+        if (ty + ts.y > H - 2.f * ps) ty = top - ts.y - 5.f * ps;  // flip above the box
+        ty = std::clamp(ty, 2.f * ps, std::max(2.f * ps, H - ts.y - 2.f * ps));
+        dl->AddRectFilled({tx - padX, ty - padY + ps}, {tx + ts.x + padX, ty + ts.y + padY - ps}, pill(164),
+                          4.f * ps);
+        dl->AddText(font, fs, {tx + 1.f, ty + 1.f}, ink(196), txt);
+        dl->AddText(font, fs, {tx, ty},
+                    esp_col(kEspDistanceRgb, int(std::lround(236.f * textFade * opacity))), txt);
     }
 }
 

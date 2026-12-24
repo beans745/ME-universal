@@ -208,7 +208,7 @@ std::vector<CategoryDef> build_categories() {
             "Leads moving targets by their measured velocity and your fired bullet's current speed so projectiles intercept instead of trailing.",
             "RISK", true));
         c.mods.push_back(toggle("combat_skipdead", "Skip Dead Targets",
-            "Stops aimbot from selecting dead players or targets whose health has dropped to zero."));
+            "Stops aimbot from selecting dead players or targets whose health has dropped to zero. On by default; death is also re-checked at aim time so a target that dies between scans is dropped."));
         c.mods.push_back(slider("combat_aimstrength", "Aim Strength",
             "Blends each fired projectile's direction toward the selected aim point. 1.0 is full aimbot redirection; lower values give a partial aim assist.",
             0.1f, 1.0f, 1.0f, "RISK", true));
@@ -628,11 +628,13 @@ void reset_values_to_defaults(std::vector<ModValue>& out) {
             v.cycle = int(m.defaultValue + 0.5f);
             v.value = m.defaultValue;
             v.visualValue = m.defaultValue;
-            // Settings that should be enabled on a fresh launch. All gameplay
-            // mods start disabled so a test never leaves anything armed.
+            // Settings that should be enabled on a fresh launch. Gameplay
+            // mods start disabled so a test never leaves anything armed, except
+            // Skip Dead Targets: it only filters aimbot selection (never changes
+            // game state) and keeps the aimbot off corpses out of the box.
             if (m.id == "ui_animate" || m.id == "ui_cursor" || m.id == "ui_descriptions" ||
                 m.id == "ui_riskybadge" || m.id == "ui_feedback" || m.id == "ui_confirm_risky" ||
-                m.id == "ui_showtags") {
+                m.id == "ui_showtags" || m.id == "combat_skipdead") {
                 v.on = true;
             }
         }
