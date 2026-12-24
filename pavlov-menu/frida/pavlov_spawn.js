@@ -12,8 +12,14 @@ let LIB_PATH = DEFAULT_LIB_PATH;
 let pvBind = null, pvXrWrapper = null, pvVkWrap = null, pvDebug = null;
 let pvStop = null, pvShow = null, pvToggle = null, pvVisible = null, pvClick = null;
 let pvFireParams = null, pvFireReady = null, pvPump = null, pvPumpReady = null;
+let pvProcAddr = null, pvSetPumpTarget = null;
 let fireHookTried = false, fireHookOk = false;
 let pumpHookTried = false, pumpHookOk = false;
+let lastPumpProbe = 0, pumpWaitLogged = false;
+let fireHookAttempts = 0, fireHookNextTry = 0;
+const FIRE_HOOK_MAX_ATTEMPTS = 3, FIRE_HOOK_RETRY_MS = 2000;
+let pumpProbeAttempts = 0;
+const PUMP_PROBE_MAX_ATTEMPTS = 100;  // ~20 s at the 200 ms probe interval
 let bound = false, busy = false, libReady = false, xrHooked = false, vkHooked = false;
 let boundInst = null;
 let xrLoaderName = '';
@@ -126,9 +132,12 @@ function initLib() {
     const pFireReady = sym('pv_fire_hook_ready');
     const pPump = sym('pv_game_pump');
     const pPumpReady = sym('pv_pump_hook_ready');
+    const pProcAddr = sym('pv_process_event_addr');
+    const pSetPumpTarget = sym('pv_set_pump_target');
     log('syms bind=' + pBind + ' xr=' + pXr + ' vk=' + pVk + ' dbg=' + pDbg +
         ' toggle=' + pToggle + ' show=' + pShow + ' visible=' + pVisible + ' click=' + pClick +
-        ' fire=' + pFire + ' fireReady=' + pFireReady + ' pump=' + pPump + ' pumpReady=' + pPumpReady);
+        ' fire=' + pFire + ' fireReady=' + pFireReady + ' pump=' + pPump + ' pumpReady=' + pPumpReady +
+        ' procAddr=' + pProcAddr + ' setPumpTarget=' + pSetPumpTarget);
     if (!pBind || !pXr || !pVk || !pDbg) { log('missing required exports'); return false; }
     pvBind = new NativeFunction(pBind, 'int', ['pointer', 'pointer']);
     pvXrWrapper = new NativeFunction(pXr, 'pointer', ['pointer']);
@@ -145,6 +154,8 @@ function initLib() {
     if (pPump) pvPump = new NativeFunction(pPump, 'void', []);
     else pumpHookTried = true;
     if (pPumpReady) pvPumpReady = new NativeFunction(pPumpReady, 'void', ['int']);
+    if (pProcAddr) pvProcAddr = new NativeFunction(pProcAddr, 'pointer', []);
+    if (pSetPumpTarget) pvSetPumpTarget = new NativeFunction(pSetPumpTarget, 'void', ['pointer']);
     libReady = true;
     return true;
   } catch (e) {
@@ -350,72 +361,137 @@ function hookVk(mod) {
 }
 
 // Authoritative bullet-spawn hook. When Pavlov has local authority (offline or
-// locally hosted private lobby) the BP gun Fired path calls the
-// PavlovPlayerController spawn UFunction at libUnreal.so+0x4667e68 with the
-// aim vector in avatar-local space. The native callback redirects that vector
-// to the current aim target before the game computes HitLocation/velocity.
-const FIRE_HOOK_OFF = 0x4667e68;
-const FIRE_HOOK_HEAD = [0xee, 0x0f, 0x16, 0xfc, 0xed, 0x33, 0x01, 0x6d, 0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d];
+// locally hosted private lobby) the gun Fired path calls the native bullet-spawn
+// implementation with params+0 = shooter pawn and params+8 = the aim vector in
+// avatar-local space. The native callback redirects that vector to the current
+// aim target before the game computes HitLocation/velocity.
+//
+// Game updates move native code, so the function is located at runtime by its
+// position-independent 88-byte entry signature (expected unique in the verified
+// build). Scan executable libUnreal mappings only. The scan is retried a
+// bounded number of times (the mapping may still be settling right after
+// launch); an ambiguous match or a missing signature leaves fire-time aim
+// disabled with a log, and the bullet-velocity fallback remains.
+const FIRE_HOOK_PATTERN =
+  'ee 0f 16 fc ed 33 01 6d eb 2b 02 6d e9 23 03 6d fd 7b 04 a9 fd 03 01 91 ' +
+  'fc 6f 05 a9 fa 67 06 a9 f8 5f 07 a9 f6 57 08 a9 f4 4f 09 a9 ff 83 09 d1 ' +
+  '5a d0 3b d5 f3 03 00 aa 48 17 40 f9 f4 03 01 aa a8 83 1a f8 00 03 00 b4 ' +
+  '68 02 40 f9 e0 03 13 aa 08 91 42 f9 00 01 3f d6';
+
+function findFireHookTargets(mod) {
+  const out = [];
+  let maps = '';
+  try {
+    const f = new File('/proc/self/maps', 'r');
+    maps = f.readText();
+    f.close();
+  } catch (e) {
+    log('fire hook maps read failed: ' + e);
+    return out;
+  }
+  const rows = maps.split('\n');
+  for (const row of rows) {
+    if (row.indexOf(mod.name) < 0) continue;
+    const m = /^([0-9a-f]+)-([0-9a-f]+)\s+([rwxps-]{4})/.exec(row);
+    if (!m || m[3].indexOf('x') < 0) continue;
+    const loNum = parseInt(m[1], 16);
+    const hiNum = parseInt(m[2], 16);
+    const size = hiNum - loNum;
+    if (!isFinite(loNum) || !isFinite(hiNum) || size <= 0) continue;
+    const lo = ptr(loNum);
+    try {
+      const hits = Memory.scanSync(lo, size, FIRE_HOOK_PATTERN);
+      for (const h of hits) out.push(h.address.sub(mod.base));
+    } catch (e) {
+      log('fire hook scan failed @ ' + lo + ': ' + e);
+    }
+  }
+  return out;
+}
 
 function hookFire(mod) {
-  fireHookTried = true;
+  if (fireHookTried || fireHookOk) return;
+  const now = Date.now();
+  if (now < fireHookNextTry) return;
+  fireHookAttempts++;
   try {
-    const addr = mod.base.add(FIRE_HOOK_OFF);
-    const raw = addr.readByteArray(FIRE_HOOK_HEAD.length);
-    const head = raw ? Array.from(new Uint8Array(raw)) : [];
-    let match = head.length === FIRE_HOOK_HEAD.length;
-    if (match) {
-      for (let i = 0; i < FIRE_HOOK_HEAD.length; i++) {
-        if (head[i] !== FIRE_HOOK_HEAD[i]) { match = false; break; }
+    const offs = findFireHookTargets(mod);
+    if (offs.length === 0) {
+      if (fireHookAttempts >= FIRE_HOOK_MAX_ATTEMPTS) {
+        fireHookTried = true;
+        log('fire hook target not found in ' + mod.name + ' after ' + fireHookAttempts +
+            ' scans (entry signature changed); fire-time aim disabled');
+      } else {
+        fireHookNextTry = Date.now() + FIRE_HOOK_RETRY_MS;
+        log('fire hook target not found in ' + mod.name + ' (scan ' + fireHookAttempts + '/' +
+            FIRE_HOOK_MAX_ATTEMPTS + '); retrying');
       }
-    }
-    if (!match) {
-      log('fire hook signature mismatch in ' + mod.name + ' @ +0x' + FIRE_HOOK_OFF.toString(16) +
-          ': ' + head.map(function (b) { return b.toString(16).padStart(2, '0'); }).join(' '));
       return;
     }
+    if (offs.length !== 1) {
+      fireHookTried = true;
+      log('fire hook signature is ambiguous in ' + mod.name + ' (' + offs.length +
+          ' matches); refusing to hook, fire-time aim disabled');
+      return;
+    }
+    const off = offs[0];
+    const addr = mod.base.add(off);
     Interceptor.attach(addr, {
       onEnter(args) {
         try { pvFireParams(args[0], args[1]); } catch (e) { }
       }
     });
     fireHookOk = true;
+    fireHookTried = true;
     if (pvFireReady) pvFireReady(1);
-    log('fire hook attached in ' + mod.name + ' @ +0x' + FIRE_HOOK_OFF.toString(16));
+    log('fire hook attached in ' + mod.name + ' @ +0x' + off.toString(16) +
+        ' (matches=1, scan ' + fireHookAttempts + ')');
   } catch (e) {
+    fireHookTried = true;
     log('fire hook failed: ' + e.stack);
   }
 }
 
-// Game-thread pump hook. The ProcessEvent wrapper (UObject::ProcessEvent,
-// validated AArch64 prologue) runs constantly on the game thread; its entry
-// calls pv_game_pump(), which executes queued weapon/vehicle spawner calls on
-// this thread instead of the OpenXR overlay thread. The hook is only attached
-// when the library exported pv_game_pump and the prologue bytes match.
-const PUMP_HOOK_OFF = 0x645d044;
-// stp x29,x30,[sp,#-0x30]!; stp x22,x21,[sp,#0x10]; mov x29,sp;
-// stp x20,x19,[sp,#0x20]  (verified against the live libUnreal.so)
-const PUMP_HOOK_HEAD = [0xfd, 0x7b, 0xbd, 0xa9, 0xf6, 0x57, 0x01, 0xa9,
-                        0xfd, 0x03, 0x00, 0x91, 0xf4, 0x4f, 0x02, 0xa9];
+// Game-thread pump hook. The ProcessEvent wrapper (UObject::ProcessEvent) runs
+// constantly on the game thread; its entry calls pv_game_pump(), which executes
+// queued spawner/OP-action calls on this thread instead of the OpenXR overlay
+// thread. The native library resolves ProcessEvent from the live vtable slot
+// (so it survives game updates) and exports that address; we register it, hook
+// it, then signal readiness so the native prologue validation accepts the
+// Interceptor-rewritten entry instructions.
 let pumpInCall = false;
 
 function hookPump(mod) {
-  pumpHookTried = true;
+  if (pumpHookTried || pumpHookOk) return;
+  if (!pvProcAddr || !pvSetPumpTarget) {
+    pumpHookTried = true;
+    log('game pump hook disabled: library lacks pv_process_event_addr/pv_set_pump_target');
+    return;
+  }
+  const now = Date.now();
+  if (now - lastPumpProbe < 200) return;
+  lastPumpProbe = now;
+  pumpProbeAttempts++;
+  if (pumpProbeAttempts > PUMP_PROBE_MAX_ATTEMPTS) {
+    pumpHookTried = true;
+    log('game pump hook gave up after ' + PUMP_PROBE_MAX_ATTEMPTS +
+        ' ProcessEvent resolution probes; queued actions will be skipped');
+    return;
+  }
+  let addr = null;
   try {
-    const addr = mod.base.add(PUMP_HOOK_OFF);
-    const raw = addr.readByteArray(PUMP_HOOK_HEAD.length);
-    const head = raw ? Array.from(new Uint8Array(raw)) : [];
-    let match = head.length === PUMP_HOOK_HEAD.length;
-    if (match) {
-      for (let i = 0; i < PUMP_HOOK_HEAD.length; i++) {
-        if (head[i] !== PUMP_HOOK_HEAD[i]) { match = false; break; }
-      }
+    const p = pvProcAddr();
+    if (p && !p.isNull()) addr = p;
+  } catch (e) { log('process event addr query failed: ' + e); }
+  if (!addr) {
+    if (!pumpWaitLogged) {
+      pumpWaitLogged = true;
+      log('game pump hook waiting for ProcessEvent resolution');
     }
-    if (!match) {
-      log('pump hook signature mismatch in ' + mod.name + ' @ +0x' + PUMP_HOOK_OFF.toString(16) +
-          ': ' + head.map(function (b) { return b.toString(16).padStart(2, '0'); }).join(' '));
-      return;
-    }
+    return;
+  }
+  try {
+    pvSetPumpTarget(addr);
     Interceptor.attach(addr, {
       onEnter(args) {
         if (pumpInCall) return;
@@ -424,9 +500,12 @@ function hookPump(mod) {
       }
     });
     pumpHookOk = true;
+    pumpHookTried = true;
     if (pvPumpReady) pvPumpReady(1);
-    log('game pump hook attached in ' + mod.name + ' @ +0x' + PUMP_HOOK_OFF.toString(16));
+    log('game pump hook attached in ' + mod.name + ' @ ' + addr +
+        ' (off=+0x' + addr.sub(mod.base).toString(16) + ')');
   } catch (e) {
+    pumpHookTried = true;
     log('game pump hook failed: ' + e.stack);
   }
 }
@@ -444,7 +523,7 @@ const poll = setInterval(function () {
     let m = null; try { m = Process.findModuleByName('libvulkan.so'); } catch (e) { }
     if (m) hookVk(m);
   }
-  if ((!fireHookTried || !pumpHookTried) && (pvFireParams || pvPump)) {
+  if (!fireHookTried || !pumpHookTried) {
     let m = null;
     try { m = Process.findModuleByName('libUnreal.so'); } catch (e) { }
     if (m) {

@@ -17,15 +17,19 @@ ModDef toggle(std::string id, std::string name, std::string desc, const char* ba
     return m;
 }
 
+// Option-list rows. `asDropdown` keeps the registry call spelled cycle(...) so
+// tools/check_mods.py still counts every choice row, while selecting Dropdown
+// rendering (popup list) in the UI.
 ModDef cycle(std::string id, std::string name, std::string desc, std::vector<std::string> options,
-             int defaultIndex = 0, const char* badge = "LOCAL", bool risky = false) {
+             int defaultIndex = 0, const char* badge = "LOCAL", bool risky = false, bool asDropdown = false) {
     ModDef m;
     m.id = std::move(id);
     m.name = std::move(name);
     m.desc = std::move(desc);
-    m.type = ModType::Cycle;
+    m.type = asDropdown ? ModType::Dropdown : ModType::Cycle;
     m.options = std::move(options);
-    m.defaultValue = float(std::clamp(defaultIndex, 0, int(m.options.size()) - 1));
+    const int lastIdx = m.options.empty() ? 0 : int(m.options.size()) - 1;
+    m.defaultValue = float(std::clamp(defaultIndex, 0, lastIdx));
     m.badge = badge;
     m.risky = risky;
     return m;
@@ -47,13 +51,14 @@ ModDef slider(std::string id, std::string name, std::string desc, float minValue
     return m;
 }
 
-ModDef action(std::string id, std::string name, std::string desc, const char* badge = "ACTION") {
+ModDef action(std::string id, std::string name, std::string desc, const char* badge = "ACTION", bool risky = false) {
     ModDef m;
     m.id = std::move(id);
     m.name = std::move(name);
     m.desc = std::move(desc);
     m.type = ModType::Action;
     m.badge = badge;
+    m.risky = risky;
     return m;
 }
 
@@ -98,7 +103,7 @@ std::vector<CategoryDef> build_categories() {
             "Sets your PavlovPlayerState RespawnCountdown and ExtraRespawnCountdown to zero so you re-enter the round immediately."));
         c.mods.push_back(cycle("player_namespoof", "Name Spoofer / Hider",
             "Rewrites your local PavlovPlayerState PlayerNamePrivate in place: Hide Name replaces it with invisible zero-width characters, while the Spoof options show Guest, Player or Bot to other players in private lobbies. Restores the original name when turned off or when your player state changes.",
-            {"Off", "Hide Name", "Spoof: Guest", "Spoof: Player", "Spoof: Bot"}, 0, "RISK", true));
+            {"Off", "Hide Name", "Spoof: Guest", "Spoof: Player", "Spoof: Bot"}, 0, "RISK", true, true));
         cats.push_back(std::move(c));
     }
 
@@ -163,7 +168,7 @@ std::vector<CategoryDef> build_categories() {
             1.0f, 360.0f, 25.0f, "RISK", true));
         c.mods.push_back(cycle("combat_aimbone", "Aim Bone",
             "Chooses which body part the aimbot curves projectiles toward using live avatar skeleton bones.",
-            {"Head", "Neck", "Chest", "Pelvis"}, 0, "RISK", true));
+            {"Head", "Neck", "Chest", "Pelvis"}, 0, "RISK", true, true));
         c.mods.push_back(toggle("combat_aimlead", "Aim Lead",
             "Leads moving targets by their measured velocity and your fired bullet's current speed so projectiles intercept instead of trailing.",
             "RISK", true));
@@ -174,7 +179,7 @@ std::vector<CategoryDef> build_categories() {
             0.1f, 1.0f, 1.0f, "RISK", true));
         c.mods.push_back(cycle("combat_aimpriority", "Target Priority",
             "Chooses how Aimbot picks between valid enemies inside the FOV and range: closest to the crosshair, nearest distance, or lowest health.",
-            {"Angle", "Nearest", "Lowest HP"}, 0, "RISK", true));
+            {"Angle", "Nearest", "Lowest HP"}, 0, "RISK", true, true));
         c.mods.push_back(slider("combat_aimrange", "Aimbot Range",
             "Maximum distance in meters at which players are collected as Aimbot targets, independent of the ESP distance limit.",
             5.0f, 300.0f, 100.0f, "RISK", true));
@@ -210,6 +215,9 @@ std::vector<CategoryDef> build_categories() {
             0.25f, 5.0f, 1.0f));
         c.mods.push_back(toggle("op_rage", "Rage Mode",
             "One-click raid-boss combo: pins health and clears death/damage multiplier, holds armor at 100 or above, refills the held gun, forces maximum fire rate with zero recoil and spread, and makes fired bullets lethal with full penetration. Disable to restore every captured baseline.",
+            "RISK", true));
+        c.mods.push_back(action("op_killall", "Kill All Enemies",
+            "Immediately kills every enemy player in the round via VHealthComponent.Kill on the game thread (direct health/dead fallback only when the native kill is unavailable or has no effect). Players only (never zombies or bots), skips you, lobby ghosts/spectators and dead players. With Team Override on Game Teams it skips teammates and any pawn whose team cannot be resolved; FFA override treats everyone as an enemy. Host/offline authority required.",
             "RISK", true));
         cats.push_back(std::move(c));
     }
@@ -298,20 +306,35 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(toggle("interaction_pocket", "Pocket Heavy Weapons",
             "Forces VRItem bCanBePocketed=true on the held gun and magazine so they can be stored in shoulder pouches, restoring both captured baselines when disabled."));
         c.mods.push_back(cycle("weapons_gunspawn", "Weapon Spawner",
-            "Chooses which weapon the Spawn Weapon action gives you via the game's own PavlovPawn.Give path (with ServerGive and Buy fallbacks). Weapon names are matched against the live SpawnableEquipment list.",
+            "Chooses which weapon the Spawn Weapon action gives you via the local PavlovPawn.Give path. Weapon names are matched against the live SpawnableEquipment list.",
             {"AK-47", "AK-12", "AK-47 Classic", "M4 (Vanas)", "AUG", "AWP", "M16", "AR-9", "SMG", "MP5", "P90", "Uzi",
              "Deagle", "M9", "1911", "Revolver", "SPAS-12", "Sawed-Off", "Auto Shotgun", "Drum Shotgun", "Trench Gun",
-             "SKS", "Kar98", "Thompson", "Taser", "Crowbar", "Knife"}, 0, "RISK", true));
+             "SKS", "Kar98", "Thompson", "Taser", "Crowbar", "Knife"}, 0, "RISK", true, true));
         c.mods.push_back(action("weapons_gungive", "Spawn Weapon",
-            "Gives the weapon selected in Weapon Spawner to your local pawn using the game's native Give function on the game thread, falling back to ServerGive, Buy and ServerBuy, and logs whether a new local VRGun appeared.",
+            "Gives the weapon selected in Weapon Spawner to your local pawn on the game thread using only the local PavlovPawn.Give function (never ServerGive/Buy/ServerBuy; refuses Give if it carries Net RPC flags). Only adds a weapon when the local pawn is ROLE_Authority (host/offline); otherwise logs role and count unchanged. Logs whether a new local VRGun appeared.",
             "RISK"));
         c.mods.push_back(cycle("weapons_vehicle", "Vehicle Spawner",
-            "Chooses which vehicle the Spawn Vehicle action requests. Names map to the live PavlovGameState VehicleInfoMap entries; only works in rounds or modes that include the vehicle.",
+            "Chooses which vehicle the Spawn Vehicle action requests. Names are matched against live PavlovGameState VehicleInfoMap keys (with common aliases); only works in rounds or modes that include the vehicle.",
             {"Panzer IV", "Sherman", "T-34", "Tiger", "ATV", "Truck", "Kubelwagen", "Willys Jeep", "Willys (Soviet)", "Motorcycle"},
-            0, "RISK", true));
+            0, "RISK", true, true));
         c.mods.push_back(action("weapons_vehiclespawn", "Spawn Vehicle",
-            "Spawns the vehicle selected in Vehicle Spawner near your pawn through PavlovGameMode.SpawnVehicleForPawn, with PavlovGameMode.SpawnVehicle and Pavlov_GameLogic.SpawnVehicle fallbacks. Logs clearly when the current mode or map does not allow vehicles.",
+            "Resolves the live round game mode via GameState.AuthorityGameMode (handles Blueprint game mode subclasses), then spawns the selected vehicle near your pawn through PavlovGameMode.SpawnVehicleForPawn, with PavlovGameMode.SpawnVehicle as fallback. Logs clearly when the mode/map has no such vehicle or vehicles are not allowed; host/offline only.",
             "RISK"));
+        c.mods.push_back(action("weapons_instantplant", "Instant Plant",
+            "Skips the hold-to-plant timer for the Armed bomb you are carrying: calls Bomb.PlantAt(nearest BombPlantSpot, true) on the game thread using the bomb's existing hand Controller. Requires an Armed (State=1) bomb whose Controller is a resolved local hand controller; use Plant Anywhere for a StandBy/dropped bomb. Host/offline only.",
+            "RISK", true));
+        c.mods.push_back(action("weapons_plantanywhere", "Plant Anywhere",
+            "Force-plants the bomb from anywhere via Bomb.PlantAt(nearest BombPlantSpot, bForce=true) on the game thread. Works on a StandBy (unarmed/dropped) bomb via the force-plant path (a stale Controller pointer is temporarily cleared) and on an Armed bomb (a local controller is borrowed only when the bomb's Controller is null/invalid). A temporarily written Controller is restored only if the plant fails; parameters are resolved by name and the action skips if unresolved. Host/offline only.",
+            "RISK", true));
+        c.mods.push_back(action("weapons_defuse", "Defuse Bomb",
+            "Immediately defuses the planted bomb via Bomb.Defuse(local pawn, bSnipped=false) on the game thread without holding the defuse interaction. Requires a Planted bomb; refused on non-authority clients to avoid desync.",
+            "RISK", true));
+        c.mods.push_back(action("weapons_detonate", "Detonate Bomb",
+            "Immediately detonates the live bomb via Bomb.Detonate on the game thread, skipping the fuse timer (sets Detonated and fires the local detonation event). Native Detonate only acts on the authority/host, so it is refused on non-authority clients.",
+            "RISK", true));
+        c.mods.push_back(action("weapons_givebomb", "Give Bomb",
+            "Gives the round's unplanted (StandBy or Armed) Bomb actor to your local pawn via PavlovPawn.GiveBomb on the game thread (targets the pawn's local InventoryLogic bomb slot; refuses GiveBomb if it carries Net RPC flags) and reports whether IsCarryingBomb succeeds. Host/offline only (local pawn must be ROLE_Authority). Logs clearly when no bomb or local pawn is available.",
+            "RISK", true));
         cats.push_back(std::move(c));
     }
 
@@ -344,7 +367,7 @@ std::vector<CategoryDef> build_categories() {
             "Skips ESP markers for dead players whose health has dropped to zero or whose dead flag is set."));
         c.mods.push_back(cycle("visuals_teammode", "Team Override",
             "Overrides how tracked players are classified for ESP colors and aim targeting. Game Teams uses the game's TeamId values, Free For All treats every other tracked player as an enemy, and All Teammates treats everyone as a teammate and skips them as aim targets.",
-            {"Game Teams", "Free For All", "All Teammates"}, 0, "LOCAL"));
+            {"Game Teams", "Free For All", "All Teammates"}, 0, "LOCAL", false, true));
         c.mods.push_back(slider("visuals_fov", "Field of View",
             "Overrides the local camera's default field of view in degrees and restores it when reset.", 60.0f, 130.0f, 90.0f));
         cats.push_back(std::move(c));
@@ -384,15 +407,15 @@ std::vector<CategoryDef> build_categories() {
     {
         CategoryDef c{"settings", "Settings", "Menu appearance, interaction and safety controls.", {}};
         c.mods.push_back(cycle("ui_theme", "Theme",
-            "Selects the menu accent palette. The default Galaxy theme matches the ME menu blue-on-deep-space look.",
-            {"Galaxy", "Neon", "Cyber", "Sunset", "Toxic", "Ice", "Blood", "Gold", "Mono", "Ocean", "Amber", "Sakura", "Void"}, 0, "UI"));
+            "Selects the menu accent palette. ME Red is the Pavlov red-and-black default; other palettes remain available.",
+            {"ME Red", "Galaxy", "Neon", "Cyber", "Sunset", "Toxic", "Ice", "Blood", "Gold", "Mono", "Ocean", "Amber", "Sakura", "Void"}, 0, "UI", false, true));
         c.mods.push_back(cycle("ui_style", "UI Style",
             "Selects the panel and row shape language, from the default Galaxy layout through Minimal, Bold and Neon Pulse variants. Use Compact Rows for tighter row spacing.",
-            {"Galaxy", "Classic", "Rounded", "Glass", "Minimal", "Bold", "Neon Pulse"}, 0, "UI"));
+            {"Galaxy", "Classic", "Rounded", "Glass", "Minimal", "Bold", "Neon Pulse"}, 0, "UI", false, true));
         c.mods.push_back(slider("ui_opacity", "Panel Opacity",
             "Controls how opaque the menu background is against the game world.", 0.55f, 1.0f, 0.94f, "UI"));
         c.mods.push_back(toggle("ui_animate", "Animated Background",
-            "Draws a subtle moving starfield inside the menu panel.", "UI"));
+            "Animates the ME logo background (scan sweep, glitch pulse and ember particles). When off, the logo stays static.", "UI"));
         c.mods.push_back(toggle("ui_handdock", "Hand Dock",
             "Docks the menu near your left controller instead of floating in front of your head.", "UI"));
         c.mods.push_back(toggle("ui_followhead", "Follow Head",
@@ -417,7 +440,7 @@ std::vector<CategoryDef> build_categories() {
             "Closes the in-VR menu without changing any active mods. Press Y on the left controller to reopen.", "UI"));
         c.mods.push_back(cycle("ui_pagesize", "Mods Per Page",
             "Sets how many mods are listed on one page before pagination controls appear.",
-            {"4", "6", "8"}, 2, "UI"));
+            {"4", "6", "8"}, 2, "UI", false, true));
         c.mods.push_back(toggle("ui_sounds", "UI Haptics",
             "Triggers a short controller vibration when a mod is toggled or an action fires.", "UI"));
         c.mods.push_back(toggle("ui_confirm_risky", "Confirm Risky Mods",

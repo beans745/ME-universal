@@ -225,6 +225,11 @@ bool write_u32(uintptr_t a, u32 v) {
     std::memcpy(reinterpret_cast<void*>(a), &v, sizeof(u32));
     return true;
 }
+bool write_u64(uintptr_t a, u64 v) {
+    if (!range_contains(g_maps.writable, a, sizeof(u64))) return false;
+    std::memcpy(reinterpret_cast<void*>(a), &v, sizeof(u64));
+    return true;
+}
 bool write_f32(uintptr_t a, float v) {
     u32 bits = 0;
     std::memcpy(&bits, &v, sizeof(bits));
@@ -1096,9 +1101,10 @@ bool g_dumpedLocalProps = false;
 // GObjects scan fallback, then validated (class Function, native flag, thunk
 // inside libUnreal text) before being cached.
 // ---------------------------------------------------------------------------
-uintptr_t g_processEvent = 0;
+std::atomic<uintptr_t> g_processEvent{0};
 bool g_processEventLogged = false;
 std::atomic<bool> g_pumpHookReady{false};
+std::atomic<uintptr_t> g_pumpHookTarget{0};
 
 bool in_unreal_exec_locked(uintptr_t addr) {
     if (!addr) return false;
@@ -1115,15 +1121,19 @@ bool process_event_prologue_locked(uintptr_t p) {
     if (!read_mem(p, b, sizeof(b))) return false;
     if (std::memcmp(b, sig, sizeof(sig)) == 0) return true;
     // Once the Frida pump hook attaches, Interceptor.attach rewrites the
-    // wrapper entry instructions in place. pavlov_spawn.js verifies the full
-    // 16-byte original prologue before attaching and then signals readiness;
-    // allow the known wrapper RVA only after that verified hook is installed.
-    return g_pumpHookReady.load() && g_unrealBase && p == g_unrealBase + 0x645d044;
+    // wrapper entry instructions in place. pavlov_spawn.js resolves the live
+    // ProcessEvent address through pv_process_event_addr(), registers it via
+    // pv_set_pump_target(), attaches, and only then signals readiness. Accept
+    // that exact registered address so game updates that move the wrapper keep
+    // working without a hardcoded RVA.
+    const uintptr_t target = g_pumpHookTarget.load(std::memory_order_acquire);
+    return g_pumpHookReady.load(std::memory_order_acquire) && target && p == target;
 }
 
 bool resolve_process_event_locked() {
-    if (g_processEvent && in_unreal_exec_locked(g_processEvent)) return true;
-    g_processEvent = 0;
+    const uintptr_t cachedPe = g_processEvent.load(std::memory_order_acquire);
+    if (cachedPe && in_unreal_exec_locked(cachedPe)) return true;
+    g_processEvent.store(0, std::memory_order_release);
     const uintptr_t candidates[] = {g_localPc, g_localPawn, g_gameState, g_moveComp};
     for (uintptr_t obj : candidates) {
         if (!obj || !obj_valid_locked(obj)) continue;
@@ -1133,13 +1143,13 @@ bool resolve_process_event_locked() {
         u64 slot = 0;
         if (!read_u64(uintptr_t(vt) + 0x268, slot) || !slot) continue;
         if (process_event_prologue_locked(uintptr_t(slot))) {
-            g_processEvent = uintptr_t(slot);
+            g_processEvent.store(uintptr_t(slot), std::memory_order_release);
             return true;
         }
     }
     const uintptr_t fallback = g_unrealBase ? g_unrealBase + 0x645d044 : 0;
     if (process_event_prologue_locked(fallback)) {
-        g_processEvent = fallback;
+        g_processEvent.store(fallback, std::memory_order_release);
         return true;
     }
     if (!g_processEventLogged) {
@@ -1291,7 +1301,7 @@ bool call_ufunction_locked(uintptr_t obj, const UFuncInfo& uf, void* parms, size
         return false;
     }
     using ProcessEventFn = void (*)(void*, void*, void*);
-    ProcessEventFn fn = reinterpret_cast<ProcessEventFn>(g_processEvent);
+    ProcessEventFn fn = reinterpret_cast<ProcessEventFn>(g_processEvent.load(std::memory_order_acquire));
     fn(reinterpret_cast<void*>(obj), reinterpret_cast<void*>(uf.fn), parms);
     return true;
 }
@@ -1775,10 +1785,20 @@ std::unordered_map<uintptr_t, i32> g_projGravityOffCache;
 void restore_gun_baseline_locked();
 
 // Pending spawner actions are queued by the menu overlay thread and executed
-// by the game-thread pump (Frida hook on the ProcessEvent wrapper) so native
-// spawning/give calls always run on the game thread. If the pump never runs
-// (hook unavailable), tick() falls back to executing them directly.
-enum PendingSpawnKind : u8 { kPendingGun = 1, kPendingVehicle = 2 };
+// only by the game-thread pump (Frida hook on the ProcessEvent wrapper), so
+// native spawning/give calls and OP actions never run concurrently with the
+// game thread. If the pump hook is unavailable, tick() logs the skipped
+// requests and expires them instead of executing them off-thread.
+enum PendingSpawnKind : u8 {
+    kPendingGun = 1,
+    kPendingVehicle = 2,
+    kPendingKillAll = 3,
+    kPendingInstantPlant = 4,
+    kPendingPlantAnywhere = 5,
+    kPendingDefuse = 6,
+    kPendingDetonate = 7,
+    kPendingGiveBomb = 8,
+};
 struct PendingSpawn {
     u8 kind = 0;
     int option = 0;
@@ -1788,12 +1808,14 @@ std::vector<PendingSpawn> g_pendingSpawns;
 std::atomic<unsigned> g_pendingSpawnCount{0};
 std::atomic<unsigned> g_pumpCalls{0};
 unsigned g_lastPumpTick = 0;
+bool g_pumpSkipLogged = false;
 int drain_pending_spawns_locked();
 
 // ---------------------------------------------------------------------------
 // Spawner helpers (weapons + vehicles) via ProcessEvent
 // ---------------------------------------------------------------------------
 bool read_component_transform_scale_locked(uintptr_t comp, double t[3], double q[4], double sc[3]);
+bool read_component_transform_locked(uintptr_t comp, double t[3], double q[4]);
 void quat_rotate(const double q[4], const double v[3], double out[3]);
 
 bool str_ieq(const std::string& a, const char* b) {
@@ -1805,6 +1827,17 @@ bool str_ieq(const std::string& a, const char* b) {
         if (std::tolower(ca) != std::tolower(cb)) return false;
     }
     return i == a.size() && b[i] == '\0';
+}
+
+// Lowercase alphanumeric normalization used for tolerant Name/ID matching
+// ("T-34" -> "t34", "Panzer IV" -> "panzeriv", "Willys Jeep" -> "willysjeep").
+std::string norm_key_locked(const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (unsigned char ch : s) {
+        if (std::isalnum(ch)) o.push_back(char(std::tolower(ch)));
+    }
+    return o;
 }
 
 // Raw 8-byte FName copied straight from a reflected TArray/TMap used as a
@@ -1899,7 +1932,10 @@ const char* const kVehicleSpawnIds[] = {"panzer",  "sherman", "t34",   "tiger", 
                                         "Truck",   "kubel",   "Willys", "willys_svt", "motorcycle"};
 constexpr int kVehicleSpawnOptionCount = int(sizeof(kVehicleSpawnIds) / sizeof(kVehicleSpawnIds[0]));
 
-uintptr_t g_vehicleLogicCdo = 0;
+uintptr_t g_staticsCdo = 0;
+std::unordered_map<uintptr_t, u8> g_actionClassCache;
+int team_mode_locked();
+int actor_role_locked(uintptr_t actor);
 
 bool execute_gun_spawn_locked(int option) {
     if (!g_localPawn || !obj_valid_locked(g_localPawn)) {
@@ -1938,134 +1974,185 @@ bool execute_gun_spawn_locked(int option) {
         }
     }
     if (!raw) {
+        const std::string wantNorm = norm_key_locked(want);
+        for (int i = 0; i < total && !wantNorm.empty(); ++i) {
+            u64 r = 0;
+            std::string nm;
+            if (!read_raw_name_prop_locked(uintptr_t(arrData) + size_t(i) * 8, r, nm)) continue;
+            if (norm_key_locked(nm) == wantNorm) {
+                raw = r;
+                matched = nm;
+                break;
+            }
+        }
+    }
+    if (!raw) {
         PV_SDK_LOG("gungive: '%s' not found in SpawnableEquipment (%d entries)", want, total);
         return false;
     }
 
     int before = count_local_guns_locked();
-    bool calledGive = false, calledServerGive = false, calledBuy = false, calledServerBuy = false;
-    int after = before;
-
     auto put_param = [](u8* buf, size_t cap, i32 off, const void* src, size_t len) {
         if (off < 0 || size_t(off) + len > cap) return false;
         std::memcpy(buf + off, src, len);
         return true;
     };
-    auto param_off = [](const UFuncInfo& uf, const char* name, i32 fallback) -> i32 {
+    auto param_off = [](const UFuncInfo& uf, const char* name, i32 size) -> i32 {
         i32 off = -1;
         std::string ty;
-        if (collect_ufunc_param_locked(uf.fn, name, off, &ty) && off >= 0 && off < i32(uf.parmsSize))
+        if (collect_ufunc_param_locked(uf.fn, name, off, &ty) && off >= 0 && off + size <= i32(uf.parmsSize) &&
+            off + size <= 64)
             return off;
-        return fallback < i32(uf.parmsSize) ? fallback : -1;
+        return -1;
     };
 
-    // 1. PavlovPawn.Give(EquipmentName, Skin, bWithAmmo=true, bByBuyMenu=false)
-    {
-        UFuncInfo uf;
-        if (find_ufunction_locked(obj_class_locked(g_localPawn), "Give", uf) && uf.parmsSize <= 64) {
-            alignas(16) u8 p[64] = {};
-            const i32 eq = param_off(uf, "EquipmentName", 0);
-            const i32 skin = param_off(uf, "Skin", 8);
-            const i32 ammo = param_off(uf, "bWithAmmo", 16);
-            const i32 buy = param_off(uf, "bByBuyMenu", 17);
-            if (eq >= 0) {
-                put_param(p, sizeof(p), eq, &raw, sizeof(raw));
-                if (skin >= 0 && skin != eq) p[skin] = 0;
-                if (ammo >= 0) p[ammo] = 1;
-                if (buy >= 0) p[buy] = 0;
-                calledGive = call_ufunction_locked(g_localPawn, uf, p, sizeof(p), "pawn.give");
-            }
-        }
+    // Only the local PavlovPawn.Give path is used. ServerGive, Buy and
+    // ServerBuy are never invoked from the client: ServerGive/ServerBuy are
+    // NetServer RPCs whose ProcessEvent calls disconnect online clients, and
+    // Buy is deprecated. Give(EquipmentName, Skin, bWithAmmo=true,
+    // bByBuyMenu=false) builds the weapon in local inventory without any RPC.
+    UFuncInfo uf;
+    if (!find_ufunction_locked(obj_class_locked(g_localPawn), "Give", uf)) {
+        PV_SDK_LOG("gungive: PavlovPawn.Give UFunction unavailable on local pawn");
+        return false;
     }
-    after = count_local_guns_locked();
-    if (after > before) {
-        PV_SDK_LOG("gungive: gave %s (%s) via PavlovPawn.Give; local guns %d->%d", matched.c_str(), want, before,
-                   after);
-        return true;
+    if (uf.parmsSize > 64) {
+        PV_SDK_LOG("gungive: PavlovPawn.Give parms size %u unexpected; aborting", unsigned(uf.parmsSize));
+        return false;
     }
-
-    // 2. PavlovPawn.ServerGive(EquipmentName, Skin)
-    {
-        UFuncInfo uf;
-        if (find_ufunction_locked(obj_class_locked(g_localPawn), "ServerGive", uf) && uf.parmsSize <= 64) {
-            alignas(16) u8 p[64] = {};
-            const i32 eq = param_off(uf, "EquipmentName", 0);
-            const i32 skin = param_off(uf, "Skin", 8);
-            if (eq >= 0) {
-                put_param(p, sizeof(p), eq, &raw, sizeof(raw));
-                if (skin >= 0 && skin != eq) p[skin] = 0;
-                calledServerGive = call_ufunction_locked(g_localPawn, uf, p, sizeof(p), "pawn.servergive");
-            }
-        }
+    if (uf.flags & (0x00000040u | 0x00000080u)) {  // FUNC_Net / FUNC_NetReliable
+        PV_SDK_LOG("gungive: PavlovPawn.Give carries Net RPC flags (0x%x); refusing to avoid a server RPC", uf.flags);
+        return false;
     }
-    after = count_local_guns_locked();
-    if (after > before) {
-        PV_SDK_LOG("gungive: gave %s (%s) via PavlovPawn.ServerGive; local guns %d->%d", matched.c_str(), want,
+    alignas(16) u8 p[64] = {};
+    const i32 eq = param_off(uf, "EquipmentName", 8);
+    const i32 skin = param_off(uf, "Skin", 8);
+    const i32 ammo = param_off(uf, "bWithAmmo", 1);
+    const i32 buy = param_off(uf, "bByBuyMenu", 1);
+    if (eq < 0 || skin < 0 || ammo < 0 || buy < 0) {
+        PV_SDK_LOG("gungive: PavlovPawn.Give parameters unresolved (EquipmentName=%d Skin=%d bWithAmmo=%d bByBuyMenu=%d)",
+                   eq, skin, ammo, buy);
+        return false;
+    }
+    if (!put_param(p, sizeof(p), eq, &raw, sizeof(raw))) {
+        PV_SDK_LOG("gungive: PavlovPawn.Give EquipmentName parameter not resolved");
+        return false;
+    }
+    if (skin != eq) p[skin] = 0;
+    p[ammo] = 1;
+    p[buy] = 0;
+    const int role = actor_role_locked(g_localPawn);
+    const bool dispatched = call_ufunction_locked(g_localPawn, uf, p, sizeof(p), "pawn.give");
+    const int after = count_local_guns_locked();
+    if (!dispatched) {
+        PV_SDK_LOG("gungive: PavlovPawn.Give dispatch failed for %s (%s); local guns %d->%d", matched.c_str(), want,
                    before, after);
-        return true;
+        return false;
     }
-
-    // 3. PavlovPlayerController.Buy(EquipmentName), then ServerBuy fallback.
-    for (int pass = 0; pass < 2; ++pass) {
-        const char* fnName = pass == 0 ? "Buy" : "ServerBuy";
-        UFuncInfo uf;
-        if (!find_ufunction_locked(obj_class_locked(g_localPc), fnName, uf) || uf.parmsSize > 64) continue;
-        alignas(16) u8 p[64] = {};
-        const i32 eq = param_off(uf, "EquipmentName", 0);
-        if (eq < 0) continue;
-        put_param(p, sizeof(p), eq, &raw, sizeof(raw));
-        const bool called = call_ufunction_locked(g_localPc, uf, p, sizeof(p), pass == 0 ? "pc.buy" : "pc.serverbuy");
-        if (pass == 0) calledBuy = called;
-        else calledServerBuy = called;
-        after = count_local_guns_locked();
-        if (after > before) {
-            PV_SDK_LOG("gungive: gave %s (%s) via PavlovPlayerController.%s; local guns %d->%d", matched.c_str(),
-                       want, fnName, before, after);
-            return true;
-        }
-    }
-
-    PV_SDK_LOG("gungive: %s (%s) not confirmed (local guns %d->%d; called give=%d server=%d buy=%d sbuy=%d)",
-               matched.c_str(), want, before, after, calledGive ? 1 : 0, calledServerGive ? 1 : 0,
-               calledBuy ? 1 : 0, calledServerBuy ? 1 : 0);
-    return false;
+    PV_SDK_LOG("gungive: PavlovPawn.Give(%s, %s) dispatched (no NetServer RPC) role=%d%s; local guns %d->%d%s",
+               matched.c_str(), want, role, role == 3 ? "" : " (host/offline only)", before, after,
+               after > before ? "" : " (count unchanged)");
+    return true;
 }
 
+bool game_mode_obj_valid_locked(uintptr_t obj) {
+    if (!obj || !obj_valid_locked(obj)) return false;
+    std::string on;
+    if (obj_name_locked(obj, on) && on.rfind("Default__", 0) == 0) return false;
+    return is_a_locked(obj, "PavlovGameMode");
+}
+
+// Live round game modes are Blueprint subclasses (BaseGameMode_C,
+// PushGamemode_C, TTTv2GameMode_C, TheHiddenGameMode_C, PropHuntGameMode_C,
+// LobbyMiniGame_C, WW2LobbyMiniGame_C, PavlovCustomGameMode, ...), so the old
+// class-name prefix check rejected every real round mode and the vehicle
+// spawner silently no-op'd. Resolve through GameState.AuthorityGameMode first
+// and fall back to a superclass-chain scan using is_a(PavlovGameMode).
 uintptr_t resolve_game_mode_locked() {
-    if (g_gameMode && obj_valid_locked(g_gameMode)) {
-        std::string cn;
-        if (obj_class_name_locked(g_gameMode, cn) && cn.rfind("PavlovGameMode", 0) == 0) return g_gameMode;
-    }
+    if (g_gameMode && game_mode_obj_valid_locked(g_gameMode)) return g_gameMode;
     g_gameMode = 0;
+
+    // Fast path: the GameState points straight at the live authority mode.
+    if (g_gameState && obj_valid_locked(g_gameState)) {
+        uintptr_t gm = 0;
+        if (read_object_property_locked(g_gameState, "AuthorityGameMode", gm) && game_mode_obj_valid_locked(gm)) {
+            g_gameMode = gm;
+            std::string cn, on;
+            obj_class_name_locked(gm, cn);
+            obj_name_locked(gm, on);
+            PV_SDK_LOG("gamemode: resolved via GameState.AuthorityGameMode -> %s (%s)", on.c_str(), cn.c_str());
+            return g_gameMode;
+        }
+    }
     if (!g_objects.ok || !g_layout.valid) return 0;
+
+    // Fallback: scan live instances whose class chain contains PavlovGameMode.
+    std::unordered_map<uintptr_t, bool> clsCache;
+    uintptr_t best = 0;
     for_each_object_locked([&](uintptr_t obj) {
-        if (g_gameMode) return;
-        std::string cn;
-        if (!obj_class_name_locked(obj, cn) || cn.rfind("PavlovGameMode", 0) != 0) return;
+        if (best) return;
+        if (!obj_valid_locked(obj)) return;
+        const uintptr_t cls = obj_class_locked(obj);
+        auto it = clsCache.find(cls);
+        bool isGm = false;
+        if (it != clsCache.end()) {
+            isGm = it->second;
+        } else {
+            isGm = class_is_a_locked(cls, "PavlovGameMode");
+            clsCache.emplace(cls, isGm);
+        }
+        if (!isGm) return;
         std::string on;
         if (obj_name_locked(obj, on) && on.rfind("Default__", 0) == 0) return;
-        if (obj_valid_locked(obj)) g_gameMode = obj;
+        best = obj;
     });
+    if (best) {
+        g_gameMode = best;
+        std::string cn, on;
+        obj_class_name_locked(best, cn);
+        obj_name_locked(best, on);
+        PV_SDK_LOG("gamemode: resolved via live scan -> %s (%s)", on.c_str(), cn.c_str());
+    }
     return g_gameMode;
 }
 
-uintptr_t resolve_vehicle_logic_cdo_locked() {
-    if (g_vehicleLogicCdo && obj_valid_locked(g_vehicleLogicCdo)) {
-        std::string cn, on;
-        if (obj_class_name_locked(g_vehicleLogicCdo, cn) && cn == "Pavlov_GameLogic" &&
-            obj_name_locked(g_vehicleLogicCdo, on) && on.rfind("Default__", 0) == 0)
-            return g_vehicleLogicCdo;
+// Normalized alias score for VehicleInfoMap keys. The live map keys are
+// display names such as "Panzer IV", "Willys Jeep", "Willys (Soviet)" or
+// "Kubelwagen" rather than the short option IDs, so plain case-insensitive
+// matching missed every row. Higher score wins; exact case-insensitive match
+// is handled by the caller (1000).
+int vehicle_key_score_locked(int sel, const std::string& key) {
+    const std::string k = norm_key_locked(key);
+    if (k.empty()) return 0;
+    auto has = [&](const char* t) { return k.find(t) != std::string::npos; };
+    const bool soviet = has("soviet") || has("svt") || has("russian") || has("ussr") || has("redarmy") || has("lend");
+    switch (sel) {
+        case 0:  // Panzer IV
+            return has("panzer") ? (k == "panzeriv" ? 900 : 600) : ((has("pz4") || has("pzkpfw")) ? 400 : 0);
+        case 1:  // Sherman
+            return has("sherman") ? 600 : ((k == "m4" || k == "m4a1") ? 300 : 0);
+        case 2:  // T-34
+            return has("t34") ? (k == "t34" ? 900 : 600) : 0;
+        case 3:  // Tiger
+            return has("tiger") ? 600 : 0;
+        case 4:  // ATV
+            return (has("atv") || has("quad")) ? 600 : 0;
+        case 5:  // Truck
+            return has("truck") ? 600 : 0;
+        case 6:  // Kubelwagen
+            return has("kubel") ? 700 : 0;
+        case 7:  // Willys Jeep
+            if (has("willys") && !soviet) return k == "willysjeep" ? 900 : 650;
+            return (!soviet && has("jeep")) ? 350 : 0;
+        case 8:  // Willys (Soviet)
+            if (has("willys") && soviet)
+                return (k == "willyssoviet" || k == "willyssvt" || has("svt")) ? 950 : 700;
+            return (soviet && (has("svt") || has("jeep"))) ? 300 : 0;
+        case 9:  // Motorcycle
+            return (has("motorcycle") || has("motorbike") || has("bike")) ? 600 : 0;
+        default:
+            return 0;
     }
-    g_vehicleLogicCdo = 0;
-    if (!g_objects.ok || !g_layout.valid) return 0;
-    for_each_object_locked([&](uintptr_t obj) {
-        if (g_vehicleLogicCdo) return;
-        std::string cn, on;
-        if (!obj_class_name_locked(obj, cn) || cn != "Pavlov_GameLogic") return;
-        if (!obj_name_locked(obj, on) || on.rfind("Default__", 0) != 0) return;
-        if (obj_valid_locked(obj)) g_vehicleLogicCdo = obj;
-    });
-    return g_vehicleLogicCdo;
 }
 
 bool execute_vehicle_spawn_locked(int option) {
@@ -2089,20 +2176,30 @@ bool execute_vehicle_spawn_locked(int option) {
     const int total = std::min<i32>(mapNum, 1024);
     u64 raw = 0;
     std::string matched;
+    int bestScore = 0;
+    std::string keys;
     for (int i = 0; i < total; ++i) {
         u64 r = 0;
         std::string nm;
         if (!read_raw_name_prop_locked(uintptr_t(mapData) + size_t(i) * 0x48, r, nm)) continue;
-        if (str_ieq(nm, want)) {
+        if (keys.size() < 240) {
+            if (!keys.empty()) keys += ", ";
+            keys += nm;
+        }
+        const int score = str_ieq(nm, want) ? 1000 : vehicle_key_score_locked(sel, nm);
+        if (score > bestScore) {
+            bestScore = score;
             raw = r;
             matched = nm;
-            break;
+            if (score >= 1000) break;
         }
     }
     if (!raw) {
-        PV_SDK_LOG("vehicle: '%s' not found in VehicleInfoMap (%d rows)", want, total);
+        PV_SDK_LOG("vehicle: '%s' not found in VehicleInfoMap (%d rows: %s)", want, total, keys.c_str());
         return false;
     }
+    PV_SDK_LOG("vehicle: matched option '%s' -> VehicleInfoMap key '%s' (score=%d)", want, matched.c_str(),
+               bestScore);
 
     // Build an FTransform (quat@0, translation@0x20, scale@0x40; stride 0x60)
     // 2.5 m in front of the local pawn, raised slightly.
@@ -2128,31 +2225,48 @@ bool execute_vehicle_spawn_locked(int option) {
     // Primary: PavlovGameMode.SpawnVehicleForPawn(localPawn, Vehicle)
     uintptr_t gm = resolve_game_mode_locked();
     if (gm) {
+        const int gmRole = actor_role_locked(gm);
+        if (gmRole != 3) {
+            PV_SDK_LOG("vehicle: host/offline only (GameMode Role=%d, need ROLE_Authority=3); not attempting to "
+                       "avoid client desync",
+                       gmRole);
+            return false;
+        }
         FieldInfo bf;
         if (find_property_locked(obj_class_locked(gm), "bAllowVehicles", bf) && bf.className == "BoolProperty") {
             u8 allow = 1;
-            if (read_val<u8>(gm + size_t(bf.offset), allow, false) && !allow)
-                PV_SDK_LOG("vehicle: game mode reports bAllowVehicles=0 (still attempting spawn)");
+            if (read_val<u8>(gm + size_t(bf.offset), allow, false) && !allow) {
+                PV_SDK_LOG("vehicle: game mode reports bAllowVehicles=0 (vehicles disabled in this round)");
+                return false;
+            }
         }
         UFuncInfo uf;
         if (find_ufunction_locked(obj_class_locked(gm), "SpawnVehicleForPawn", uf) && uf.parmsSize <= 64) {
             alignas(16) u8 p[64] = {};
             i32 off = -1;
             std::string ty;
-            i32 pawnOff = (collect_ufunc_param_locked(uf.fn, "Pawn", off, &ty) && off >= 0 && off + 8 <= i32(uf.parmsSize))
-                                  ? off : 0;
-            i32 vehOff = (collect_ufunc_param_locked(uf.fn, "Vehicle", off, &ty) && off >= 0 && off + 8 <= i32(uf.parmsSize))
-                                 ? off : 8;
-            i32 retOff = (collect_ufunc_param_locked(uf.fn, "ReturnValue", off, &ty) && off >= 0 && off < i32(uf.parmsSize))
-                                 ? off : 16;
-            u64 pawnPtr = g_localPawn;
-            std::memcpy(p + pawnOff, &pawnPtr, 8);
-            std::memcpy(p + vehOff, &raw, 8);
-            if (call_ufunction_locked(gm, uf, p, sizeof(p), "gm.spawnvehicleforpawn")) {
-                const bool ok = p[retOff] != 0;
-                PV_SDK_LOG("vehicle: PavlovGameMode.SpawnVehicleForPawn(%s, %s) -> %d", matched.c_str(), want,
-                           ok ? 1 : 0);
-                if (ok) return true;
+            i32 pawnOff = -1, vehOff = -1, retOff = -1;
+            if (collect_ufunc_param_locked(uf.fn, "Pawn", off, &ty) && off >= 0 && off + 8 <= i32(uf.parmsSize))
+                pawnOff = off;
+            if (collect_ufunc_param_locked(uf.fn, "Vehicle", off, &ty) && off >= 0 && off + 8 <= i32(uf.parmsSize))
+                vehOff = off;
+            if (collect_ufunc_param_locked(uf.fn, "ReturnValue", off, &ty) && off >= 0 && off < 64 &&
+                off < i32(uf.parmsSize))
+                retOff = off;
+            if (pawnOff >= 0 && vehOff >= 0 && retOff >= 0) {
+                u64 pawnPtr = g_localPawn;
+                std::memcpy(p + pawnOff, &pawnPtr, 8);
+                std::memcpy(p + vehOff, &raw, 8);
+                if (call_ufunction_locked(gm, uf, p, sizeof(p), "gm.spawnvehicleforpawn")) {
+                    const bool ok = p[retOff] != 0;
+                    PV_SDK_LOG("vehicle: PavlovGameMode.SpawnVehicleForPawn(%s, %s) -> %d", matched.c_str(), want,
+                               ok ? 1 : 0);
+                    if (ok) return true;
+                }
+            } else {
+                PV_SDK_LOG("vehicle: SpawnVehicleForPawn parameters unresolved (Pawn=%d Vehicle=%d ReturnValue=%d); "
+                           "not dispatching",
+                           pawnOff, vehOff, retOff);
             }
         } else {
             PV_SDK_LOG("vehicle: SpawnVehicleForPawn UFunction unavailable on PavlovGameMode");
@@ -2171,46 +2285,673 @@ bool execute_vehicle_spawn_locked(int option) {
         UFuncInfo uf;
         if (find_ufunction_locked(obj_class_locked(gm), "SpawnVehicle", uf) && uf.parmsSize <= 160) {
             alignas(16) u8 p[160] = {};
-            std::memcpy(p, xform, sizeof(xform));
-            std::memcpy(p + 96, &raw, sizeof(raw));
-            if (call_ufunction_locked(gm, uf, p, sizeof(p), "gm.spawnvehicle")) {
-                const bool ok = p[104] != 0;
-                PV_SDK_LOG("vehicle: PavlovGameMode.SpawnVehicle(%s, %s) -> %d", matched.c_str(), want, ok ? 1 : 0);
-                if (ok) return true;
-            }
-        }
-    }
-
-    // Fallback B: Pavlov_GameLogic.SpawnVehicle(VehicleID, SpawnTransform,
-    // TeamId, ReturnValue) invoked on the Default__Pavlov_GameLogic CDO.
-    {
-        uintptr_t cdo = resolve_vehicle_logic_cdo_locked();
-        if (cdo) {
-            UFuncInfo uf;
-            if (find_ufunction_locked(obj_class_locked(cdo), "SpawnVehicle", uf) && uf.parmsSize <= 160) {
-                alignas(16) u8 p[160] = {};
-                std::memcpy(p, &raw, sizeof(raw));
-                std::memcpy(p + 16, xform, sizeof(xform));
-                const i32 team = 0;
-                std::memcpy(p + 112, &team, sizeof(team));
-                if (call_ufunction_locked(cdo, uf, p, sizeof(p), "gamelogic.spawnvehicle")) {
-                    u64 retObj = 0;
-                    std::memcpy(&retObj, p + 120, sizeof(retObj));
-                    const bool ok = retObj != 0;
-                    PV_SDK_LOG("vehicle: Pavlov_GameLogic.SpawnVehicle(%s, %s) -> %s", matched.c_str(), want,
-                               ok ? "ok" : "null");
+            i32 off = -1;
+            std::string ty;
+            i32 xfOff = -1, vehOff = -1, retOff = -1;
+            if (collect_ufunc_param_locked(uf.fn, "SpawnTransform", off, &ty) && off >= 0 && off + i32(sizeof(xform)) <= 160)
+                xfOff = off;
+            if (collect_ufunc_param_locked(uf.fn, "VehicleID", off, &ty) && off >= 0 && off + 8 <= 160) vehOff = off;
+            if (collect_ufunc_param_locked(uf.fn, "ReturnValue", off, &ty) && off >= 0 && off < 160) retOff = off;
+            if (xfOff >= 0 && vehOff >= 0 && retOff >= 0) {
+                std::memcpy(p + xfOff, xform, sizeof(xform));
+                std::memcpy(p + vehOff, &raw, sizeof(raw));
+                if (call_ufunction_locked(gm, uf, p, sizeof(p), "gm.spawnvehicle")) {
+                    const bool ok = p[retOff] != 0;
+                    PV_SDK_LOG("vehicle: PavlovGameMode.SpawnVehicle(%s, %s) -> %d", matched.c_str(), want,
+                               ok ? 1 : 0);
                     if (ok) return true;
                 }
             } else {
-                PV_SDK_LOG("vehicle: Pavlov_GameLogic.SpawnVehicle UFunction unavailable");
+                PV_SDK_LOG("vehicle: SpawnVehicle parameters unresolved (SpawnTransform=%d VehicleID=%d ReturnValue=%d); "
+                           "not dispatching",
+                           xfOff, vehOff, retOff);
             }
-        } else {
-            PV_SDK_LOG("vehicle: Default__Pavlov_GameLogic CDO unavailable");
         }
     }
 
     PV_SDK_LOG("vehicle: spawn of %s (%s) was not confirmed", matched.c_str(), want);
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// v0.3.0 OP actions: Kill All Enemies, Instant Plant, Plant Anywhere, Defuse
+// Bomb, Detonate Bomb and Give Bomb. These run only on the game thread through
+// the ProcessEvent pump; requests are never executed from tick(). Each action
+// logs a clear reason when it cannot run (boot menu / non-bomb mode / wrong
+// bomb state / pump unavailable).
+// ---------------------------------------------------------------------------
+u8 action_class_flags_locked(uintptr_t cls) {
+    if (!cls) return 0;
+    auto it = g_actionClassCache.find(cls);
+    if (it != g_actionClassCache.end()) return it->second;
+    u8 f = 0;
+    if (class_is_a_locked(cls, "Bomb")) f |= 1;
+    if (class_is_a_locked(cls, "BombPlantSpot")) f |= 2;
+    if (class_is_a_locked(cls, "VHealthComponent")) f |= 8;
+    std::string cn;
+    if (obj_name_locked(cls, cn)) {
+        // Kill All targets live player PavlovPawn instances only. BP_PavlovGhost_C
+        // derives from GhostPawn (< VRPawn), not PavlovPawn, so requiring the
+        // PavlovPawn base excludes lobby ghosts/spectators while keeping real
+        // player pawns and their BP subclasses (BP_NewHDNPawn_C, TTT pawn, ...).
+        // Negative class-name filters add defence in depth against AI/Zombie
+        // pawn subclasses and bot-driven pawns.
+        const bool ghost = cn.find("Ghost") != std::string::npos;
+        const bool spectator = cn.find("Spectator") != std::string::npos;
+        const bool zombie = cn.find("Zombie") != std::string::npos;
+        const bool bot = cn.find("Bot") != std::string::npos;
+        if (!ghost && !spectator && !zombie && !bot && class_is_a_locked(cls, "PavlovPawn")) f |= 4;
+    }
+    if (g_actionClassCache.size() < 16384) g_actionClassCache.emplace(cls, f);
+    return f;
+}
+
+uintptr_t resolve_pavlov_statics_cdo_locked() {
+    if (g_staticsCdo && obj_valid_locked(g_staticsCdo)) {
+        std::string cn, on;
+        if (obj_class_name_locked(g_staticsCdo, cn) && cn == "PavlovStatics" &&
+            obj_name_locked(g_staticsCdo, on) && on.rfind("Default__", 0) == 0)
+            return g_staticsCdo;
+    }
+    g_staticsCdo = 0;
+    if (!g_objects.ok || !g_layout.valid) return 0;
+    for_each_object_locked([&](uintptr_t obj) {
+        if (g_staticsCdo) return;
+        std::string cn, on;
+        if (!obj_class_name_locked(obj, cn) || cn != "PavlovStatics") return;
+        if (!obj_name_locked(obj, on) || on.rfind("Default__", 0) != 0) return;
+        if (obj_valid_locked(obj)) g_staticsCdo = obj;
+    });
+    return g_staticsCdo;
+}
+
+bool call_pavlov_static_locked(const char* fnName, void* parms, size_t cap, const char* tag,
+                               i32* retOffOut = nullptr, size_t retBytes = 8) {
+    if (retOffOut) *retOffOut = -1;
+    uintptr_t cdo = resolve_pavlov_statics_cdo_locked();
+    if (!cdo) {
+        PV_SDK_LOG("%s: Default__PavlovStatics CDO unavailable", tag);
+        return false;
+    }
+    UFuncInfo uf;
+    if (!find_ufunction_locked(obj_class_locked(cdo), fnName, uf)) {
+        PV_SDK_LOG("%s: PavlovStatics.%s UFunction unavailable", tag, fnName);
+        return false;
+    }
+    if (!parms || cap < size_t(uf.parmsSize)) {
+        PV_SDK_LOG("%s: parms buffer too small (%zu < %u)", tag, cap, unsigned(uf.parmsSize));
+        return false;
+    }
+    if (retOffOut) {
+        // Resolve ReturnValue by name and fail closed instead of reading a
+        // guessed offset if the parameter layout changes in a game update.
+        i32 off = -1;
+        std::string ty;
+        if (!collect_ufunc_param_locked(uf.fn, "ReturnValue", off, &ty) || off < 0 ||
+            size_t(off) + retBytes > size_t(uf.parmsSize) || size_t(off) + retBytes > cap) {
+            PV_SDK_LOG("%s: PavlovStatics.%s ReturnValue parameter unresolved; not dispatching", tag, fnName);
+            return false;
+        }
+        *retOffOut = off;
+    }
+    return call_ufunction_locked(cdo, uf, parms, cap, tag);
+}
+
+uintptr_t local_world_context_locked() {
+    if (g_localPawn && obj_valid_locked(g_localPawn)) return g_localPawn;
+    if (g_localPc && obj_valid_locked(g_localPc)) return g_localPc;
+    if (g_gameState && obj_valid_locked(g_gameState)) return g_gameState;
+    return 0;
+}
+
+const char* bomb_state_name(int s) {
+    switch (s) {
+        case 0: return "StandBy";
+        case 1: return "Armed";
+        case 2: return "Planted";
+        case 3: return "Detonating";
+        case 4: return "Detonated";
+        case 5: return "Defused";
+        default: return "Unknown";
+    }
+}
+
+i32 bomb_state_locked(uintptr_t bomb) {
+    FieldInfo fi;
+    if (find_property_locked(obj_class_locked(bomb), "State", fi) &&
+        (fi.className == "EnumProperty" || fi.className == "ByteProperty") && fi.offset >= 0) {
+        u8 v = 0;
+        if (read_val<u8>(bomb + size_t(fi.offset), v, false)) return i32(v);
+        return -1;
+    }
+    u8 v = 0;
+    if (read_val<u8>(bomb + 0x6f9, v, false)) return i32(v);
+    return -1;
+}
+
+int actor_role_locked(uintptr_t actor) {
+    if (!actor || !obj_valid_locked(actor)) return -1;
+    FieldInfo fi;
+    if (find_property_locked(obj_class_locked(actor), "Role", fi) && fi.offset >= 0 &&
+        (fi.className == "ByteProperty" || fi.className == "EnumProperty")) {
+        u8 v = 0;
+        if (read_val<u8>(actor + size_t(fi.offset), v, false)) return int(v);
+    }
+    // Actor.Role reflected offset verified in the live dump (0x150).
+    u8 v = 0;
+    if (read_val<u8>(actor + 0x150, v, false)) return int(v);
+    return -1;
+}
+
+bool bomb_authority_locked(uintptr_t bomb, const char* tag) {
+    const int role = actor_role_locked(bomb);
+    if (role == 3) return true;  // ROLE_Authority
+    PV_SDK_LOG("%s: host/offline only (Bomb Role=%d, need ROLE_Authority=3); not attempting to avoid client desync",
+               tag, role);
+    return false;
+}
+
+i32 bomb_controller_offset_locked(uintptr_t bomb) {
+    FieldInfo fi;
+    if (find_property_locked(obj_class_locked(bomb), "Controller", fi) &&
+        fi.className.find("ObjectProperty") != std::string::npos && fi.offset >= 0)
+        return fi.offset;
+    return 0x360;
+}
+
+bool obj_is_live_bomb_locked(uintptr_t b) {
+    if (!b || !obj_valid_locked(b)) return false;
+    std::string on;
+    if (obj_name_locked(b, on) && on.rfind("Default__", 0) == 0) return false;
+    return (action_class_flags_locked(obj_class_locked(b)) & 1) != 0;
+}
+
+uintptr_t find_live_bomb_locked() {
+    // 1. PavlovStatics.GetBombInstance(WorldContextObject) on the CDO.
+    // (PavlovGameMode.PlantedBomb is a WeakObjectProperty, not a raw pointer,
+    // so it is not dereferenced directly here.)
+    uintptr_t ctx = local_world_context_locked();
+    if (ctx) {
+        alignas(16) u8 p[32] = {};
+        const u64 w = ctx;
+        std::memcpy(p, &w, 8);
+        i32 retOff = -1;
+        if (call_pavlov_static_locked("GetBombInstance", p, sizeof(p), "statics.getbomb", &retOff, 8)) {
+            u64 ret = 0;
+            std::memcpy(&ret, p + size_t(retOff), 8);
+            if (obj_is_live_bomb_locked(uintptr_t(ret))) return uintptr_t(ret);
+        }
+    }
+    // 3. Direct live scan, preferring Armed/Planted bombs over spent ones.
+    if (!g_objects.ok || !g_layout.valid) return 0;
+    uintptr_t best = 0;
+    int bestScore = -1;
+    for_each_object_locked([&](uintptr_t obj) {
+        if (!obj_is_live_bomb_locked(obj)) return;
+        const int st = bomb_state_locked(obj);
+        int score = 1;
+        if (st == 2) score = 40;
+        else if (st == 1) score = 30;
+        else if (st == 0) score = 20;
+        else if (st == 3) score = 10;
+        if (score > bestScore) {
+            bestScore = score;
+            best = obj;
+        }
+    });
+    return best;
+}
+
+bool local_ref_location_locked(double out[3]) {
+    out[0] = out[1] = out[2] = 0.0;
+    double t[3] = {0, 0, 0}, q[4] = {0, 0, 0, 1};
+    if (g_headCam && read_component_transform_locked(g_headCam, t, q)) {
+        for (int i = 0; i < 3; ++i) out[i] = t[i];
+        return true;
+    }
+    if (g_rootComp && read_component_transform_locked(g_rootComp, t, q)) {
+        for (int i = 0; i < 3; ++i) out[i] = t[i];
+        return true;
+    }
+    return false;
+}
+
+uintptr_t find_bomb_plant_spot_locked(double refLoc[3], bool haveLoc) {
+    // 1. PavlovStatics.FindClosestBombPlantSpot(WorldContext, RefLocation).
+    uintptr_t ctx = local_world_context_locked();
+    if (haveLoc && ctx) {
+        alignas(16) u8 p[64] = {};
+        const u64 w = ctx;
+        std::memcpy(p, &w, 8);
+        std::memcpy(p + 8, refLoc, 24);
+        i32 retOff = -1;
+        if (call_pavlov_static_locked("FindClosestBombPlantSpot", p, sizeof(p), "statics.findspot", &retOff, 8)) {
+            u64 ret = 0;
+            std::memcpy(&ret, p + size_t(retOff), 8);
+            const uintptr_t spot = uintptr_t(ret);
+            if (spot && obj_valid_locked(spot) && (action_class_flags_locked(obj_class_locked(spot)) & 2))
+                return spot;
+        }
+    }
+    // 2. Direct scan for the nearest live BombPlantSpot actor.
+    if (!g_objects.ok || !g_layout.valid) return 0;
+    uintptr_t best = 0;
+    double bestD2 = 1e30;
+    for_each_object_locked([&](uintptr_t obj) {
+        if (!obj_valid_locked(obj)) return;
+        std::string on;
+        if (obj_name_locked(obj, on) && on.rfind("Default__", 0) == 0) return;
+        if (!(action_class_flags_locked(obj_class_locked(obj)) & 2)) return;
+        if (!haveLoc) {
+            if (!best) best = obj;
+            return;
+        }
+        uintptr_t root = 0;
+        double t[3] = {0, 0, 0}, q[4] = {0, 0, 0, 1};
+        if (!read_object_property_locked(obj, "RootComponent", root) ||
+            !read_component_transform_locked(root, t, q))
+            return;
+        const double dx = t[0] - refLoc[0], dy = t[1] - refLoc[1], dz = t[2] - refLoc[2];
+        const double d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestD2) {
+            bestD2 = d2;
+            best = obj;
+        }
+    });
+    return best;
+}
+
+void action_plant_bomb_locked(bool anywhere) {
+    const char* tag = anywhere ? "plantanywhere" : "instantplant";
+    if (!g_localPawn || !obj_valid_locked(g_localPawn)) {
+        PV_SDK_LOG("%s: local pawn unavailable", tag);
+        return;
+    }
+    uintptr_t bomb = find_live_bomb_locked();
+    if (!bomb) {
+        PV_SDK_LOG("%s: no live Bomb instance found (not a bomb mode or round not active)", tag);
+        return;
+    }
+    const int before = bomb_state_locked(bomb);
+    if (before == 2) {
+        PV_SDK_LOG("%s: bomb already planted (state=Planted)", tag);
+        return;
+    }
+    if (before != 0 && before != 1) {
+        PV_SDK_LOG("%s: bomb not plantable (state=%s(%d))", tag, bomb_state_name(before), before);
+        return;
+    }
+    if (!bomb_authority_locked(bomb, tag)) return;
+
+    const i32 ctrlOff = bomb_controller_offset_locked(bomb);
+    u64 origCtrl = 0;
+    const bool readCtrl = read_u64(bomb + size_t(ctrlOff), origCtrl);
+    const bool validCtrl = readCtrl && origCtrl && obj_valid_locked(uintptr_t(origCtrl));
+    const bool localCtrl = validCtrl && ((g_rightCtrl && uintptr_t(origCtrl) == g_rightCtrl) ||
+                                         (g_leftCtrl && uintptr_t(origCtrl) == g_leftCtrl));
+    if (!anywhere) {
+        // Instant Plant skips the plant-hold timer for the Armed bomb in your
+        // hands. It never fabricates a Controller: the bomb must already be
+        // Armed with a valid Controller bound (the local player's hand).
+        if (before != 1) {
+            PV_SDK_LOG("instantplant: bomb is %s, not armed/held (pick it up first, or use Plant Anywhere "
+                       "to force-plant a StandBy bomb)",
+                       bomb_state_name(before));
+            return;
+        }
+        if (!validCtrl) {
+            PV_SDK_LOG("instantplant: bomb is Armed but has no valid Controller bound (not held); use Plant Anywhere");
+            return;
+        }
+        if (!localCtrl) {
+            PV_SDK_LOG("instantplant: bomb Controller=%p is not a resolved local hand controller; use Plant Anywhere",
+                       (void*) uintptr_t(origCtrl));
+            return;
+        }
+    }
+
+    double loc[3] = {0, 0, 0};
+    const bool haveLoc = local_ref_location_locked(loc);
+    uintptr_t spot = find_bomb_plant_spot_locked(loc, haveLoc);
+    if (!spot) {
+        PV_SDK_LOG("%s: no BombPlantSpot found for this map/mode", tag);
+        return;
+    }
+    UFuncInfo uf;
+    if (!find_ufunction_locked(obj_class_locked(bomb), "PlantAt", uf) || uf.parmsSize > 32) {
+        PV_SDK_LOG("%s: Bomb.PlantAt UFunction unavailable", tag);
+        return;
+    }
+    // Resolve both UFunction parameters before touching the bomb. Fail closed
+    // when a name no longer resolves instead of writing at a guessed offset.
+    alignas(16) u8 p[32] = {};
+    i32 spotOff = -1, forceOff = -1, off = -1;
+    std::string ty;
+    if (!collect_ufunc_param_locked(uf.fn, "Spot", off, &ty) || off < 0 || off + 8 > i32(uf.parmsSize))
+        spotOff = -1;
+    else
+        spotOff = off;
+    if (!collect_ufunc_param_locked(uf.fn, "bForce", off, &ty) || off < 0 || off >= 32 || off >= i32(uf.parmsSize))
+        forceOff = -1;
+    else
+        forceOff = off;
+    if (spotOff < 0 || forceOff < 0) {
+        PV_SDK_LOG("%s: Bomb.PlantAt parameters unresolved (Spot=%d bForce=%d); not dispatching", tag, spotOff, forceOff);
+        return;
+    }
+    // PlantAt native flow: Spot must be non-null. An Armed bomb (State=1)
+    // requires a non-null Controller; a StandBy bomb (State=0) requires
+    // bForce=1 and accepts a null Controller (no instigator). Only Plant
+    // Anywhere modifies the Controller field: an Armed bomb with a missing
+    // Controller borrows a local VRItemController, and a stale pointer on a
+    // StandBy bomb is zeroed so the helper never dereferences it. On failure or
+    // when the bomb did not become Planted the previous value is restored only
+    // if the field still holds what we wrote; on success the native result is
+    // left untouched.
+    bool ctrlTouched = false;
+    u64 ctrlWritten = 0;
+    const char* ctrlMode = validCtrl ? (localCtrl ? "existing-local" : "existing") : "none";
+    if (anywhere && !validCtrl && before == 1) {
+        u64 bindCtrl = 0;
+        if (g_rightCtrl && obj_valid_locked(g_rightCtrl)) bindCtrl = g_rightCtrl;
+        else if (g_leftCtrl && obj_valid_locked(g_leftCtrl)) bindCtrl = g_leftCtrl;
+        if (!bindCtrl) {
+            PV_SDK_LOG("%s: bomb is Armed and Controller is null/invalid; no local VRItemController to borrow", tag);
+            return;
+        }
+        ctrlWritten = bindCtrl;
+        ctrlTouched = write_u64(bomb + size_t(ctrlOff), bindCtrl);
+        ctrlMode = "temp-local";
+    } else if (anywhere && !validCtrl && origCtrl != 0) {
+        // StandBy with a stale (possibly dangling) Controller pointer: take
+        // the native null-controller branch instead of letting PlantAt call
+        // the controller helper on a dead object.
+        ctrlWritten = 0;
+        ctrlTouched = write_u64(bomb + size_t(ctrlOff), 0);
+        ctrlMode = "temp-null(stale)";
+    }
+
+    u64 spotPtr = spot;
+    std::memcpy(p + spotOff, &spotPtr, 8);
+    p[forceOff] = 1;
+    const bool dispatched = call_ufunction_locked(bomb, uf, p, sizeof(p), "bomb.plantat");
+    const int after = bomb_state_locked(bomb);
+    if (ctrlTouched && (!dispatched || after != 2)) {
+        u64 cur = 0;
+        if (read_u64(bomb + size_t(ctrlOff), cur) && cur == ctrlWritten) {
+            if (!write_u64(bomb + size_t(ctrlOff), origCtrl))
+                PV_SDK_LOG("%s: failed to restore bomb Controller field after PlantAt", tag);
+        } else {
+            PV_SDK_LOG("%s: bomb Controller changed during PlantAt (now %p); leaving native value", tag, (void*) uintptr_t(cur));
+        }
+    }
+    PV_SDK_LOG("%s: Bomb.PlantAt(spot=%p, bForce=1, ctrl=%s) dispatched=%d state %s(%d)->%s(%d)%s", tag,
+               (void*) spot, ctrlMode, dispatched ? 1 : 0, bomb_state_name(before), before, bomb_state_name(after),
+               after, after == 2 ? "" : " (no effect)");
+}
+
+void action_defuse_bomb_locked() {
+    if (!g_localPawn || !obj_valid_locked(g_localPawn)) {
+        PV_SDK_LOG("defuse: local pawn unavailable");
+        return;
+    }
+    uintptr_t bomb = find_live_bomb_locked();
+    if (!bomb) {
+        PV_SDK_LOG("defuse: no live Bomb instance found (not a bomb mode or round not active)");
+        return;
+    }
+    const int before = bomb_state_locked(bomb);
+    if (before != 2) {
+        PV_SDK_LOG("defuse: bomb is not planted (state=%s(%d))", bomb_state_name(before), before);
+        return;
+    }
+    if (!bomb_authority_locked(bomb, "defuse")) return;
+    UFuncInfo uf;
+    if (!find_ufunction_locked(obj_class_locked(bomb), "Defuse", uf) || uf.parmsSize > 32) {
+        PV_SDK_LOG("defuse: Bomb.Defuse UFunction unavailable");
+        return;
+    }
+    alignas(16) u8 p[32] = {};
+    i32 defOff = -1, snipOff = -1, off = -1;
+    std::string ty;
+    if (!collect_ufunc_param_locked(uf.fn, "Defuser", off, &ty) || off < 0 || off + 8 > i32(uf.parmsSize))
+        defOff = -1;
+    else
+        defOff = off;
+    if (!collect_ufunc_param_locked(uf.fn, "bSnipped", off, &ty) || off < 0 || off >= 32 || off >= i32(uf.parmsSize))
+        snipOff = -1;
+    else
+        snipOff = off;
+    if (defOff < 0 || snipOff < 0) {
+        PV_SDK_LOG("defuse: Bomb.Defuse parameters unresolved (Defuser=%d bSnipped=%d); not dispatching", defOff, snipOff);
+        return;
+    }
+    const u64 defuser = g_localPawn;
+    std::memcpy(p + defOff, &defuser, 8);
+    p[snipOff] = 0;
+    const bool dispatched = call_ufunction_locked(bomb, uf, p, sizeof(p), "bomb.defuse");
+    const int after = bomb_state_locked(bomb);
+    PV_SDK_LOG("defuse: Bomb.Defuse(defuser=%p, bSnipped=0) dispatched=%d state %s(%d)->%s(%d)%s", (void*) defuser,
+               dispatched ? 1 : 0, bomb_state_name(before), before, bomb_state_name(after), after,
+               after == 5 ? "" : " (no effect)");
+}
+
+void action_detonate_bomb_locked() {
+    uintptr_t bomb = find_live_bomb_locked();
+    if (!bomb) {
+        PV_SDK_LOG("detonate: no live Bomb instance found (not a bomb mode or round not active)");
+        return;
+    }
+    const int before = bomb_state_locked(bomb);
+    if (before == 4 || before == 5) {
+        PV_SDK_LOG("detonate: bomb already %s", bomb_state_name(before));
+        return;
+    }
+    // Native Bomb.Detonate only acts when the bomb's Actor.Role is
+    // ROLE_Authority (3); on a client it is a silent no-op, so say so.
+    if (!bomb_authority_locked(bomb, "detonate")) return;
+    UFuncInfo uf;
+    if (!find_ufunction_locked(obj_class_locked(bomb), "Detonate", uf) || uf.parmsSize > 16) {
+        PV_SDK_LOG("detonate: Bomb.Detonate UFunction unavailable");
+        return;
+    }
+    alignas(16) u8 p[16] = {};
+    const bool dispatched = call_ufunction_locked(bomb, uf, p, sizeof(p), "bomb.detonate");
+    const int after = bomb_state_locked(bomb);
+    PV_SDK_LOG("detonate: Bomb.Detonate dispatched=%d state %s(%d)->%s(%d)%s", dispatched ? 1 : 0,
+               bomb_state_name(before), before, bomb_state_name(after), after,
+               after == 4 ? "" : " (no effect)");
+}
+
+void action_give_bomb_locked() {
+    if (!g_localPawn || !obj_valid_locked(g_localPawn)) {
+        PV_SDK_LOG("givebomb: local pawn unavailable");
+        return;
+    }
+    uintptr_t bomb = find_live_bomb_locked();
+    if (!bomb) {
+        PV_SDK_LOG("givebomb: no live Bomb instance found (not a bomb mode or round not active)");
+        return;
+    }
+    const int before = bomb_state_locked(bomb);
+    if (before == 2) {
+        PV_SDK_LOG("givebomb: bomb is already planted; cannot give");
+        return;
+    }
+    if (before < 0 || before >= 3) {
+        PV_SDK_LOG("givebomb: bomb state %s(%d) cannot be given", bomb_state_name(before), before);
+        return;
+    }
+    UFuncInfo uf;
+    if (!find_ufunction_locked(obj_class_locked(g_localPawn), "GiveBomb", uf) || uf.parmsSize > 32) {
+        PV_SDK_LOG("givebomb: PavlovPawn.GiveBomb UFunction unavailable on local pawn");
+        return;
+    }
+    const int localRole = actor_role_locked(g_localPawn);
+    if (localRole != 3) {
+        PV_SDK_LOG("givebomb: host/offline only (local pawn Role=%d, need ROLE_Authority=3); not attempting", localRole);
+        return;
+    }
+    if (uf.flags & (0x00000040u | 0x00000080u)) {  // FUNC_Net / FUNC_NetReliable
+        PV_SDK_LOG("givebomb: PavlovPawn.GiveBomb carries Net RPC flags (0x%x); refusing to avoid a server RPC", uf.flags);
+        return;
+    }
+    alignas(16) u8 p[32] = {};
+    i32 bombOff = -1, off = -1;
+    std::string ty;
+    if (!collect_ufunc_param_locked(uf.fn, "Bomb", off, &ty) || off < 0 || off + 8 > i32(uf.parmsSize))
+        bombOff = -1;
+    else
+        bombOff = off;
+    if (bombOff < 0) {
+        PV_SDK_LOG("givebomb: PavlovPawn.GiveBomb Bomb parameter unresolved; not dispatching");
+        return;
+    }
+    u64 bombPtr = bomb;
+    std::memcpy(p + bombOff, &bombPtr, 8);
+    const bool invoked = call_ufunction_locked(g_localPawn, uf, p, sizeof(p), "pawn.givebomb");
+    const int after = bomb_state_locked(bomb);
+    bool carrying = false;
+    if (invoked) {
+        UFuncInfo cf;
+        if (find_ufunction_locked(obj_class_locked(g_localPawn), "IsCarryingBomb", cf) && cf.parmsSize <= 16) {
+            i32 roff = -1;
+            std::string rty;
+            if (collect_ufunc_param_locked(cf.fn, "ReturnValue", roff, &rty) && roff >= 0 && roff < 16 &&
+                roff < i32(cf.parmsSize)) {
+                alignas(16) u8 cp[16] = {};
+                if (call_ufunction_locked(g_localPawn, cf, cp, sizeof(cp), "pawn.iscarryingbomb"))
+                    carrying = cp[roff] != 0;
+            } else {
+                PV_SDK_LOG("givebomb: IsCarryingBomb ReturnValue parameter unresolved; skipping carry check");
+            }
+        }
+    }
+    PV_SDK_LOG("givebomb: PavlovPawn.GiveBomb(%p) dispatched=%d carrying=%d local_role=%d state %s(%d)->%s(%d)",
+               (void*) bomb, invoked ? 1 : 0, carrying ? 1 : 0, actor_role_locked(g_localPawn), bomb_state_name(before),
+               before, bomb_state_name(after), after);
+}
+
+void action_kill_all_locked() {
+    if (!g_localPc || !g_localPawn || !obj_valid_locked(g_localPc) || !obj_valid_locked(g_localPawn)) {
+        PV_SDK_LOG("killall: local pawn unavailable");
+        return;
+    }
+    const int localRole = actor_role_locked(g_localPawn);
+    if (localRole != 3) {
+        PV_SDK_LOG("killall: host/offline only (local pawn Role=%d, need ROLE_Authority=3); not attempting", localRole);
+        return;
+    }
+    auto read_team = [](uintptr_t obj) -> int {
+        if (!obj || !obj_valid_locked(obj)) return -1;
+        FieldInfo f;
+        if (find_property_locked(obj_class_locked(obj), "TeamId", f) && f.className == "IntProperty") {
+            i32 v = -1;
+            if (read_i32(obj + size_t(f.offset), v)) return int(v);
+        }
+        return -1;
+    };
+    int localTeam = read_team(g_localPs);
+    if (localTeam < 0) localTeam = read_team(g_localPawn);
+    const int teamMode = team_mode_locked();
+    if (teamMode == 0 && localTeam < 0) {
+        PV_SDK_LOG("killall: local team unavailable with Game Teams override; not attempting (use FFA override to kill everyone)");
+        return;
+    }
+    uintptr_t pcPawn = 0;
+    for (const char* pp : {"Pawn", "AcknowledgedPawn", "Character"}) {
+        if (read_object_property_locked(g_localPc, pp, pcPawn)) break;
+    }
+    std::vector<uintptr_t> healths;
+    int skippedTeam = 0, skippedDead = 0, noHealth = 0;
+    if (g_objects.ok && g_layout.valid) {
+        for_each_object_locked([&](uintptr_t obj) {
+            if (!obj || obj == g_localPawn || (pcPawn && obj == pcPawn) || !obj_valid_locked(obj)) return;
+            const uintptr_t cls = obj_class_locked(obj);
+            if (!(action_class_flags_locked(cls) & 4)) return;
+            std::string on;
+            if (obj_name_locked(obj, on) && on.rfind("Default__", 0) == 0) return;
+            if (teamMode == 2) {
+                ++skippedTeam;
+                return;
+            }
+            if (teamMode == 0) {
+                int team = -1;
+                uintptr_t ps = 0;
+                if (read_object_property_locked(obj, "PlayerState", ps) && obj_valid_locked(ps)) team = read_team(ps);
+                if (team < 0) team = read_team(obj);
+                // Unknown team = skip: never risk killing a teammate because a
+                // target pawn's team could not be resolved.
+                if (team < 0 || team == localTeam) {
+                    ++skippedTeam;
+                    return;
+                }
+            }
+            uintptr_t hc = 0;
+            if (!read_object_property_locked(obj, "HealthComponent", hc) || !obj_valid_locked(hc) ||
+                !(action_class_flags_locked(obj_class_locked(hc)) & 8)) {
+                ++noHealth;
+                return;
+            }
+            const uintptr_t hcls = obj_class_locked(hc);
+            bool dead = false;
+            FieldInfo df, hf;
+            if (find_property_locked(hcls, "bDead", df) && df.className == "BoolProperty" && df.offset >= 0) {
+                u8 dv = 0;
+                if (read_val<u8>(hc + size_t(df.offset), dv, false)) dead = dv != 0;
+            }
+            if (find_property_locked(hcls, "Health", hf) && hf.className == "FloatProperty" && hf.offset >= 0) {
+                float hp = 0.f;
+                if (read_val(hc + size_t(hf.offset), hp, false) && hp <= 0.f) dead = true;
+            }
+            if (dead) {
+                ++skippedDead;
+                return;
+            }
+            healths.push_back(hc);
+        });
+    }
+    int killedNative = 0, fallback = 0, noEffect = 0;
+    for (uintptr_t hc : healths) {
+        if (!obj_valid_locked(hc)) continue;
+        const uintptr_t hcls = obj_class_locked(hc);
+        FieldInfo hf, df;
+        const bool hasHealth =
+            find_property_locked(hcls, "Health", hf) && hf.className == "FloatProperty" && hf.offset >= 0;
+        const bool hasDead =
+            find_property_locked(hcls, "bDead", df) && df.className == "BoolProperty" && df.offset >= 0;
+        auto hc_dead = [&]() {
+            bool dead = false;
+            if (hasDead) {
+                u8 dv = 0;
+                if (read_val<u8>(hc + size_t(df.offset), dv, false) && dv) dead = true;
+            }
+            if (!dead && hasHealth) {
+                float hp = 1.f;
+                if (read_val<float>(hc + size_t(hf.offset), hp, false) && hp <= 0.f) dead = true;
+            }
+            return dead;
+        };
+        bool dispatched = false;
+        UFuncInfo kf;
+        if (find_ufunction_locked(hcls, "Kill", kf) && kf.parmsSize == 0) {
+            alignas(16) u8 kp[16] = {};
+            dispatched = call_ufunction_locked(hc, kf, kp, sizeof(kp), "vhealth.kill");
+        }
+        if (hc_dead()) {
+            ++killedNative;
+            continue;
+        }
+        if (dispatched) ++noEffect;
+        bool wrote = false;
+        if (hasHealth && write_f32(hc + size_t(hf.offset), 0.f)) wrote = true;
+        if (hasDead && write_u8(hc + size_t(df.offset), 1)) wrote = true;
+        if (wrote) ++fallback;
+    }
+    PV_SDK_LOG("killall: enemies=%zu killed=%d fallback=%d no_effect=%d skipped_team=%d skipped_dead=%d no_health=%d "
+               "team_mode=%d local_team=%d",
+               healths.size(), killedNative, fallback, noEffect, skippedTeam, skippedDead, noHealth, teamMode,
+               localTeam);
 }
 
 void queue_pending_spawn_locked(u8 kind, int option) {
@@ -2240,6 +2981,24 @@ int drain_pending_spawns_locked() {
         } else if (it.kind == kPendingVehicle) {
             execute_vehicle_spawn_locked(it.option);
             ++done;
+        } else if (it.kind == kPendingKillAll) {
+            action_kill_all_locked();
+            ++done;
+        } else if (it.kind == kPendingInstantPlant) {
+            action_plant_bomb_locked(false);
+            ++done;
+        } else if (it.kind == kPendingPlantAnywhere) {
+            action_plant_bomb_locked(true);
+            ++done;
+        } else if (it.kind == kPendingDefuse) {
+            action_defuse_bomb_locked();
+            ++done;
+        } else if (it.kind == kPendingDetonate) {
+            action_detonate_bomb_locked();
+            ++done;
+        } else if (it.kind == kPendingGiveBomb) {
+            action_give_bomb_locked();
+            ++done;
         }
     }
     return done;
@@ -2248,6 +3007,7 @@ int drain_pending_spawns_locked() {
 void clear_pending_spawns_locked() {
     g_pendingSpawns.clear();
     g_pendingSpawnCount.store(0);
+    g_pumpSkipLogged = false;
 }
 
 // Baseline values for the currently held weapon so recoil / spread / magazine /
@@ -2613,8 +3373,9 @@ void clear_local_locked() {
     g_projVelOffCache.clear();
     g_projGravityOffCache.clear();
     g_gunClsKindCache.clear();
+    g_actionClassCache.clear();
     g_localTeam = LocalTeamCache{};
-    g_vehicleLogicCdo = 0;
+    g_staticsCdo = 0;
     g_lastMagCapacity = 0;
     g_heldGunMissTick = 0;
     g_heldItem = g_heldGun = 0;
@@ -6421,8 +7182,9 @@ void discover_all_locked() {
     g_propCache.clear();
     g_actorClassFilter.clear();
     g_ufuncCache.clear();
+    g_actionClassCache.clear();
     g_gameMode = 0;
-    g_vehicleLogicCdo = 0;
+    g_staticsCdo = 0;
     if (!g_unrealBase) find_unreal_locked();
     refresh_maps_locked();
     if (!g_unrealBase) return;
@@ -6602,11 +7364,24 @@ void tick() {
         g_espTargets.clear();
         g_aimPoints.clear();
     }
-    // Fallback for queued spawner actions when the Frida game-thread pump is
-    // unavailable: execute them on this tick after a short grace period.
+    // Never execute queued spawner/OP actions on the overlay tick thread: they
+    // must run on the game thread via the ProcessEvent pump hook. If the pump
+    // is unavailable, report each skipped request once and expire it instead of
+    // calling UFunctions concurrently with the game thread.
     if (!g_pendingSpawns.empty()) {
         const unsigned age = g_ticks.load() - g_pendingSpawns.front().queuedTick;
-        if (age >= 12u) drain_pending_spawns_locked();
+        if (age >= 12u) {
+            if (!g_pumpSkipLogged) {
+                g_pumpSkipLogged = true;
+                PV_SDK_LOG("pump: %zu queued action(s) waiting but game-thread pump hook is not ready; skipping "
+                           "(no off-thread UFunction calls)",
+                           g_pendingSpawns.size());
+            }
+            if (age >= 300u) {
+                clear_pending_spawns_locked();
+                g_pumpSkipLogged = false;
+            }
+        }
     }
     if (wasDirty || (g_ticks.load() % 30u) == 0u) rebuild_report_locked();
 }
@@ -6664,6 +7439,30 @@ void on_mod_action(const char* categoryId, const char* modId) {
         const int idx = s ? std::clamp(s->cycle, 0, kVehicleSpawnOptionCount - 1) : 0;
         queue_pending_spawn_locked(kPendingVehicle, idx);
     }
+    if (std::strcmp(modId, "op_killall") == 0) {
+        if (!g_inited) ensure_init_locked();
+        queue_pending_spawn_locked(kPendingKillAll, 0);
+    }
+    if (std::strcmp(modId, "weapons_instantplant") == 0) {
+        if (!g_inited) ensure_init_locked();
+        queue_pending_spawn_locked(kPendingInstantPlant, 0);
+    }
+    if (std::strcmp(modId, "weapons_plantanywhere") == 0) {
+        if (!g_inited) ensure_init_locked();
+        queue_pending_spawn_locked(kPendingPlantAnywhere, 0);
+    }
+    if (std::strcmp(modId, "weapons_defuse") == 0) {
+        if (!g_inited) ensure_init_locked();
+        queue_pending_spawn_locked(kPendingDefuse, 0);
+    }
+    if (std::strcmp(modId, "weapons_detonate") == 0) {
+        if (!g_inited) ensure_init_locked();
+        queue_pending_spawn_locked(kPendingDetonate, 0);
+    }
+    if (std::strcmp(modId, "weapons_givebomb") == 0) {
+        if (!g_inited) ensure_init_locked();
+        queue_pending_spawn_locked(kPendingGiveBomb, 0);
+    }
     if (std::strcmp(modId, "engine_dumpheld") == 0) {
         if (!g_inited) ensure_init_locked();
         if (g_objects.ok && g_layout.valid) {
@@ -6684,6 +7483,10 @@ void on_mod_action(const char* categoryId, const char* modId) {
         }
     }
     g_dirty = true;
+}
+
+void ui_log(const char* msg) {
+    if (msg && *msg) PV_SDK_LOG("%s", msg);
 }
 
 void reset_all() {
@@ -6822,7 +7625,22 @@ void set_fire_hook_ready(bool ready) {
     g_fireHookReady = ready;
 }
 
-void set_pump_hook_ready(bool ready) { g_pumpHookReady.store(ready); }
+void set_pump_hook_ready(bool ready) { g_pumpHookReady.store(ready, std::memory_order_release); }
+void set_pump_hook_target(uintptr_t addr) {
+    g_pumpHookTarget.store(addr, std::memory_order_release);
+    if (!addr) g_pumpHookReady.store(false, std::memory_order_release);
+}
+
+uintptr_t process_event_addr() {
+    // Called from the Frida JS thread while the game thread may be inside
+    // ProcessEvent -> pv_game_pump. Never block on g_mutex here: if the lock is
+    // busy, return the cached address (or 0 so the JS poll retries next tick).
+    std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return g_processEvent.load(std::memory_order_acquire);
+    if (!g_inited) ensure_init_locked();
+    resolve_process_event_locked();
+    return g_processEvent.load(std::memory_order_acquire);
+}
 
 }  // namespace pvsdk
 
@@ -6836,6 +7654,14 @@ extern "C" __attribute__((visibility("default"))) void pv_fire_hook_ready(int re
 
 extern "C" __attribute__((visibility("default"))) void pv_pump_hook_ready(int ready) {
     pvsdk::set_pump_hook_ready(ready != 0);
+}
+
+extern "C" __attribute__((visibility("default"))) void* pv_process_event_addr() {
+    return reinterpret_cast<void*>(pvsdk::process_event_addr());
+}
+
+extern "C" __attribute__((visibility("default"))) void pv_set_pump_target(void* addr) {
+    pvsdk::set_pump_hook_target(reinterpret_cast<uintptr_t>(addr));
 }
 
 extern "C" __attribute__((visibility("default"))) void pv_game_pump() { pvsdk::game_pump(); }

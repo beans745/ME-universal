@@ -5,7 +5,11 @@
 
 namespace pvui {
 
-enum class ModType : uint8_t { Toggle = 0, Cycle = 1, Action = 2, Slider = 3 };
+// Toggle/Cycle/Action/Slider keep their historic numeric values because the SDK
+// stores this int in ModState.type (0=toggle, 1=cycle, 3=slider). Dropdown is a
+// menu-side control that reuses ModValue.cycle; menu_ui reports it to the SDK
+// as Cycle so existing SDK state handling stays intact.
+enum class ModType : uint8_t { Toggle = 0, Cycle = 1, Action = 2, Slider = 3, Dropdown = 4 };
 
 struct ModDef {
     std::string id;      // stable unique id, e.g. "movement_flyspeed"

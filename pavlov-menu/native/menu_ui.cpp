@@ -30,7 +30,8 @@ struct Theme {
     ImVec4 a, b, on;
 };
 
-const Theme kThemes[13] = {
+const Theme kThemes[14] = {
+    {"ME Red",  {0.94f, 0.14f, 0.14f, 1.f}, {1.00f, 0.34f, 0.24f, 1.f}, {0.34f, 0.05f, 0.06f, 0.97f}},
     {"Galaxy",  {0.36f, 0.50f, 1.00f, 1.f}, {1.00f, 0.36f, 0.86f, 1.f}, {0.08f, 0.14f, 0.46f, 0.97f}},
     {"Neon",    {0.08f, 0.86f, 0.96f, 1.f}, {0.86f, 0.20f, 0.96f, 1.f}, {0.085f, 0.40f, 0.28f, 0.97f}},
     {"Cyber",   {0.20f, 0.42f, 1.00f, 1.f}, {0.62f, 0.24f, 1.00f, 1.f}, {0.10f, 0.30f, 0.62f, 0.97f}},
@@ -66,6 +67,21 @@ double g_time = 0.0;
 std::string g_probeText;
 bool g_probeRan = false;
 
+// Dropdown popup state. g_ddVi is the global value index of the open dropdown
+// (-1 = closed); g_ddScroll is the first visible option row. While open, the
+// mod list suppresses its row InvisibleButtons so popup clicks cannot fall
+// through, and the popup is drawn after the footer on the window draw list.
+int g_ddVi = -1;
+// Slider whose track was double-click-reset during the current mouse press; the
+// rest of that press must not drag the value back away from the default.
+int g_sliderResetVi = -1;
+int g_ddCat = -1;
+int g_ddMod = -1;      // local mod index inside g_ddCat
+int g_ddScroll = 0;
+float g_ddAnchorX = 0.f, g_ddAnchorY = 0.f, g_ddAnchorW = 0.f, g_ddAnchorH = 0.f;
+constexpr int kDdVisible = 7;
+double g_lastSettingLogTime = -1.0;
+
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
@@ -76,7 +92,8 @@ ImVec4 with_alpha(ImVec4 c, float a) { c.w = a; return c; }
 ImU32 col(ImVec4 c) { return ImGui::GetColorU32(c); }
 ImU32 col_a(ImVec4 c, float a) { c.w = a; return ImGui::GetColorU32(c); }
 
-const Theme& theme() { return kThemes[std::clamp(g_settings.theme, 0, 12)]; }
+constexpr int kThemeCount = int(sizeof(kThemes) / sizeof(kThemes[0]));
+const Theme& theme() { return kThemes[std::clamp(g_settings.theme, 0, kThemeCount - 1)]; }
 
 void text(ImDrawList* dl, ImFont* font, ImVec2 pos, ImU32 color, const std::string& s) {
     if (!font || s.empty()) return;
@@ -94,6 +111,33 @@ void text_right(ImDrawList* dl, ImFont* font, float rightX, float y, ImU32 color
 
 void text_center(ImDrawList* dl, ImFont* font, float cx, float y, ImU32 color, const std::string& s) {
     text(dl, font, ImVec2(cx - text_w(font, s) * 0.5f, y), color, s);
+}
+
+// Scaled-text helpers for the small range/default hints under sliders and the
+// "DEF" reset caption (reuses the small font atlas at a reduced pixel size).
+float text_w_sz(ImFont* font, float size, const std::string& s) {
+    if (!font || s.empty()) return 0.f;
+    return font->CalcTextSizeA(size, FLT_MAX, 0.f, s.c_str()).x;
+}
+void text_sz(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 color, const std::string& s) {
+    if (!font || s.empty()) return;
+    dl->AddText(font, size, pos, color, s.c_str());
+}
+void text_center_sz(ImDrawList* dl, ImFont* font, float size, float cx, float y, ImU32 color, const std::string& s) {
+    if (!font || s.empty()) return;
+    dl->AddText(font, size, ImVec2(cx - text_w_sz(font, size, s) * 0.5f, y), color, s.c_str());
+}
+void text_right_sz(ImDrawList* dl, ImFont* font, float size, float rightX, float y, ImU32 color, const std::string& s) {
+    if (!font || s.empty()) return;
+    dl->AddText(font, size, ImVec2(rightX - text_w_sz(font, size, s), y), color, s.c_str());
+}
+
+std::string fmt_slider_value(const ModDef& m, float val) {
+    char b[32];
+    if (m.maxValue >= 100.f) std::snprintf(b, sizeof(b), "%.0f", val);
+    else if (m.maxValue >= 10.f) std::snprintf(b, sizeof(b), "%.1f", val);
+    else std::snprintf(b, sizeof(b), "%.2f", val);
+    return b;
 }
 
 std::string fit_text(ImFont* font, const std::string& s, float maxWidth) {
@@ -130,9 +174,16 @@ ImVec4 badge_color(const char* badge) {
     return {0.38f, 0.72f, 0.98f, 1.f};
 }
 
+bool is_choice_type(ModType t) { return t == ModType::Cycle || t == ModType::Dropdown; }
+
+// The SDK's ModState.type only knows 0/1/2/3 (and active_mod_count_locked only
+// counts type 1 for cycles), so Dropdown rows are reported to the SDK as Cycle
+// while keeping their own UI control type and shared ModValue.cycle state.
+int sdk_type(ModType t) { return t == ModType::Dropdown ? int(ModType::Cycle) : int(t); }
+
 bool is_default(const ModDef& m, const ModValue& v) {
     if (m.type == ModType::Toggle) return !v.on;
-    if (m.type == ModType::Cycle) return v.cycle == int(m.defaultValue + 0.5f);
+    if (is_choice_type(m.type)) return v.cycle == int(m.defaultValue + 0.5f);
     if (m.type == ModType::Slider) return std::fabs(v.value - m.defaultValue) < (m.maxValue - m.minValue) * 0.002f;
     return true;
 }
@@ -231,7 +282,7 @@ void ensure_ready() {
 
 void sync_settings() {
     Settings s;
-    s.theme = std::clamp(flag_cycle("ui_theme", 0), 0, 12);
+    s.theme = std::clamp(flag_cycle("ui_theme", 0), 0, kThemeCount - 1);
     s.style = std::clamp(flag_cycle("ui_style", 0), 0, 6);
     s.opacity = std::clamp(flag_value("ui_opacity", 0.94f), 0.55f, 1.0f);
     s.animate = flag_on("ui_animate", true);
@@ -261,7 +312,7 @@ void notify_all_to_sdk() {
             const auto& m = cat.mods[mi];
             if (m.type == ModType::Action) continue;
             const auto& v = vals[g_offsets[ci] + int(mi)];
-            pvsdk::on_mod_changed(cat.id.c_str(), m.id.c_str(), int(m.type), v.on, v.cycle, v.value);
+            pvsdk::on_mod_changed(cat.id.c_str(), m.id.c_str(), sdk_type(m.type), v.on, v.cycle, v.value);
         }
     }
 }
@@ -273,9 +324,38 @@ void apply_change(int ci, int mi) {
     v.lastChanged = g_time;
     if (cat.id == "settings") {
         sync_settings();
+        // Slider drags/scrolls fire many changes per second; throttle the
+        // per-change SDK log so drags stay smooth (the first change and the
+        // settled value are always logged).
+        if (g_time - g_lastSettingLogTime >= 0.2) {
+            g_lastSettingLogTime = g_time;
+            char buf[192];
+            std::snprintf(buf, sizeof(buf), "ui setting %s -> type=%d on=%d cycle=%d value=%.3f", m.id.c_str(),
+                          int(m.type), v.on ? 1 : 0, v.cycle, v.value);
+            pvsdk::ui_log(buf);
+        }
     } else {
-        pvsdk::on_mod_changed(cat.id.c_str(), m.id.c_str(), int(m.type), v.on, v.cycle, v.value);
+        pvsdk::on_mod_changed(cat.id.c_str(), m.id.c_str(), sdk_type(m.type), v.on, v.cycle, v.value);
     }
+}
+
+void close_dropdown() {
+    g_ddVi = -1;
+    g_ddCat = -1;
+    g_ddMod = -1;
+    g_ddScroll = 0;
+}
+
+void open_dropdown(int vi, int ci, int mi, int selected) {
+    const auto& m = (*g_cats)[ci].mods[mi];
+    const int count = int(m.options.size());
+    if (count <= 0) return;
+    const int visible = std::min(kDdVisible, count);
+    const int maxScroll = std::max(0, count - visible);
+    g_ddVi = vi;
+    g_ddCat = ci;
+    g_ddMod = mi;
+    g_ddScroll = std::clamp(selected - visible / 2, 0, maxScroll);
 }
 
 void reset_all(bool close) {
@@ -288,6 +368,7 @@ void reset_all(bool close) {
     g_activeMod = -1;
     g_probeText.clear();
     g_probeRan = false;
+    close_dropdown();
     if (close) g_closeRequest = true;
 }
 
@@ -389,9 +470,9 @@ void feature_card(ImDrawList* dl, const char* id, const char* label, const char*
 
     const float tw = 52.f, th = 24.f, tx = x + w - 16.f - tw, ty = y + 14.f;
     dl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tw, ty + th),
-                      col(on ? with_alpha(T.a, .95f) : ImVec4(0.08f, 0.10f, 0.18f, .96f)), th * .5f);
+                      col(on ? with_alpha(T.a, .95f) : ImVec4(0.12f, 0.06f, 0.07f, .96f)), th * .5f);
     dl->AddRect(ImVec2(tx, ty), ImVec2(tx + tw, ty + th),
-                col_a(on ? T.b : ImVec4(.40f, .48f, .68f, 1.f), hovered ? .90f : .55f), th * .5f, 0, 1.4f);
+                col_a(on ? T.b : ImVec4(.55f, .24f, .26f, 1.f), hovered ? .90f : .55f), th * .5f, 0, 1.4f);
     const float kx = tx + (on ? tw - 12.f : 12.f);
     dl->AddCircleFilled(ImVec2(kx, ty + th * .5f), 8.5f,
                         on ? IM_COL32(255, 255, 255, 255) : col(ImVec4(.72f, .78f, .92f, 1.f)), 20);
@@ -412,16 +493,17 @@ void draw_sidebar(ImDrawList* dl) {
     const ImVec4 textDim = g_settings.highContrast ? ImVec4(0.86f, 0.90f, 1.f, 1.f) : ImVec4(0.64f, 0.71f, 0.88f, 1.f);
 
     dl->AddRectFilled(ImVec2(kSideX, kSideY), ImVec2(kSideX + kSideW, kSideY + kSideH),
-                      col(with_alpha(ImVec4(0.018f, 0.024f, 0.052f, 1.f), op * 0.97f)), 20.f);
-    dl->AddRect(ImVec2(kSideX, kSideY), ImVec2(kSideX + kSideW, kSideY + kSideH), col_a(T.a, .28f), 20.f, 0, 1.2f);
+                      col(with_alpha(ImVec4(0.032f, 0.012f, 0.014f, 1.f), op * 0.97f)), 20.f);
+    dl->AddRect(ImVec2(kSideX, kSideY), ImVec2(kSideX + kSideW, kSideY + kSideH), col_a(T.a, .34f), 20.f, 0, 1.2f);
 
-    // Logo block
+    // Logo block (red/black ME mark)
     const ImVec2 logoC(kSideX + 40.f, kSideY + 46.f);
-    dl->AddCircleFilled(logoC, 22.f, col(with_alpha(T.a, .95f)), 32);
-    dl->AddCircle(logoC, 22.f, col_a(T.b, .85f), 32, 2.f);
+    dl->AddCircleFilled(logoC, 22.f, col(with_alpha(T.a, .96f)), 32);
+    dl->AddCircle(logoC, 22.f, col_a(T.b, .90f), 32, 2.f);
+    dl->AddCircle(logoC, 18.f, col_a(ImVec4(0.f, 0.f, 0.f, 1.f), .22f), 32, 1.2f);
     const float iw = text_w(g_header, "ME");
     text(dl, g_header, ImVec2(logoC.x - iw * 0.5f, logoC.y - g_header->FontSize * 0.5f - 1.f),
-         IM_COL32(255, 255, 255, 255), "ME");
+         IM_COL32(12, 6, 6, 255), "ME");
     text(dl, g_header, ImVec2(kSideX + 72.f, kSideY + 18.f), col(textMain), "ME (Pavlov)");
     text(dl, g_small, ImVec2(kSideX + 73.f, kSideY + 58.f), col_a(T.b, .95f), "PAVLOV SHACK // UNREAL");
     dl->AddLine(ImVec2(kSideX + 18.f, kSideY + 88.f), ImVec2(kSideX + kSideW - 18.f, kSideY + 88.f),
@@ -447,10 +529,10 @@ void draw_sidebar(ImDrawList* dl) {
         ImGui::PopID();
         const bool selected = i == g_category;
         if (selected) {
-            dl->AddRectFilled(ImVec2(catX, y), ImVec2(catX + catW, y + catH), col(with_alpha(mix(T.a, ImVec4(0.05f, 0.07f, 0.16f, 1.f), 0.48f), .95f)), 10.f);
+            dl->AddRectFilled(ImVec2(catX, y), ImVec2(catX + catW, y + catH), col(with_alpha(mix(T.a, ImVec4(0.06f, 0.02f, 0.03f, 1.f), 0.45f), .95f)), 10.f);
             dl->AddRectFilled(ImVec2(catX + 3.f, y + 10.f), ImVec2(catX + 7.f, y + catH - 10.f), col(with_alpha(T.b, .95f)), 2.f);
         } else if (hovered) {
-            dl->AddRectFilled(ImVec2(catX, y), ImVec2(catX + catW, y + catH), col(ImVec4(1, 1, 1, 0.055f)), 10.f);
+            dl->AddRectFilled(ImVec2(catX, y), ImVec2(catX + catW, y + catH), col_a(T.a, 0.10f), 10.f);
         }
         const std::string name = fit_text(g_body, cat.name, catW - 86.f);
         const float nameY = y + (catH - g_body->FontSize) * 0.5f;
@@ -469,6 +551,7 @@ void draw_sidebar(ImDrawList* dl) {
             g_category = i;
             g_pages[i] = 0;
             g_pendingRisk.clear();
+            close_dropdown();
             if (i == 0 || cat.mods.empty()) {
                 g_activeCat = -1;
                 g_activeMod = -1;
@@ -481,8 +564,8 @@ void draw_sidebar(ImDrawList* dl) {
     }
 
     // Status card
-    dl->AddRectFilled(ImVec2(scX, scY), ImVec2(scX + scW, scY + scH), col(with_alpha(ImVec4(0.026f, 0.034f, 0.072f, 1.f), op * 0.95f)), 14.f);
-    dl->AddRect(ImVec2(scX, scY), ImVec2(scX + scW, scY + scH), col_a(T.a, .30f), 14.f, 0, 1.f);
+    dl->AddRectFilled(ImVec2(scX, scY), ImVec2(scX + scW, scY + scH), col(with_alpha(ImVec4(0.034f, 0.012f, 0.014f, 1.f), op * 0.95f)), 14.f);
+    dl->AddRect(ImVec2(scX, scY), ImVec2(scX + scW, scY + scH), col_a(T.a, .34f), 14.f, 0, 1.f);
     dl->AddText(g_small, 18.f, ImVec2(scX + 14.f, scY + 10.f), col(with_alpha(T.b, .95f)), "LIVE STATUS");
     dl->PushClipRect(ImVec2(scX + 8.f, scY + 34.f), ImVec2(scX + scW - 8.f, scY + scH - 6.f), true);
     dl->AddText(g_small, 18.f, ImVec2(scX + 14.f, scY + 34.f), col(textDim), pvsdk::status(), nullptr, scW - 28.f);
@@ -533,7 +616,7 @@ void draw_controls_cycle(ImDrawList* dl, const ModDef& m, const ModValue& v, flo
     const float bw = 190.f, bh = 40.f;
     const float bx = rowX + rowW - 24.f - bw, by = rowY + (rowH - bh) * 0.5f;
     dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh),
-                      col(hovered ? ImVec4(0.13f, 0.17f, 0.30f, 0.96f) : ImVec4(0.075f, 0.095f, 0.175f, 0.92f)), 9.f);
+                      col(hovered ? ImVec4(0.20f, 0.08f, 0.09f, 0.96f) : ImVec4(0.10f, 0.05f, 0.06f, 0.92f)), 9.f);
     dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), col_a(hovered ? T.b : T.a, hovered ? .90f : .40f), 9.f, 0, 1.2f);
     const int optCount = int(m.options.size());
     std::string label = "-";
@@ -546,13 +629,42 @@ void draw_controls_cycle(ImDrawList* dl, const ModDef& m, const ModValue& v, flo
     text_right(dl, g_small, bx + bw - 10.f, by + (bh - g_small->FontSize) * 0.5f, col(with_alpha(T.b, .95f)), ">");
 }
 
+// Dropdown trigger button visuals. The caller submits its InvisibleButton in
+// the row's click block (so row hover/click state is known before the row
+// background is painted) and writes the popup anchor globals when open.
+void draw_controls_dropdown(ImDrawList* dl, const ModDef& m, const ModValue& v, float rowX, float rowY, float rowW,
+                            float rowH, bool hovered, bool open) {
+    const Theme& T = theme();
+    const float bw = 190.f, bh = 40.f;
+    const float bx = rowX + rowW - 24.f - bw, by = rowY + (rowH - bh) * 0.5f;
+    const ImVec4 fill = open ? with_alpha(mix(T.a, ImVec4(0.08f, 0.03f, 0.04f, 1.f), 0.55f), 0.97f)
+                       : (hovered ? ImVec4(0.20f, 0.08f, 0.09f, 0.96f) : ImVec4(0.10f, 0.05f, 0.06f, 0.92f));
+    dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), col(fill), 9.f);
+    dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh),
+                col_a(open ? T.b : (hovered ? T.b : T.a), open ? 1.f : (hovered ? 0.92f : 0.52f)), 9.f, 0, open ? 1.8f : 1.2f);
+    const int optCount = int(m.options.size());
+    std::string label = "-";
+    if (optCount > 0) {
+        const int idx = std::clamp(v.cycle, 0, optCount - 1);
+        if (idx < optCount) label = m.options[idx];
+    }
+    label = fit_text(g_body, label, bw - 48.f);
+    text(dl, g_body, ImVec2(bx + 12.f, by + (bh - g_body->FontSize) * 0.5f - 1.f),
+         col(ImVec4(0.94f, 0.96f, 1.f, 1.f)), label);
+    // Chevron: down when closed, up when open.
+    const float cx = bx + bw - 20.f, cy = by + bh * 0.5f;
+    const ImU32 chev = col(with_alpha(open ? T.b : (hovered ? T.b : T.a), 0.98f));
+    if (open) dl->AddTriangleFilled(ImVec2(cx - 6.f, cy + 4.f), ImVec2(cx + 6.f, cy + 4.f), ImVec2(cx, cy - 4.f), chev);
+    else dl->AddTriangleFilled(ImVec2(cx - 6.f, cy - 4.f), ImVec2(cx + 6.f, cy - 4.f), ImVec2(cx, cy + 4.f), chev);
+}
+
 void draw_controls_action(ImDrawList* dl, const ModDef& m, const ModValue& v, float rowX, float rowY, float rowW,
                           float rowH, bool hovered) {
     const Theme& T = theme();
     const bool flash = v.actionFlashUntil > g_time;
     const float bw = 112.f, bh = 40.f;
     const float bx = rowX + rowW - 24.f - bw, by = rowY + (rowH - bh) * 0.5f;
-    const ImVec4 fill = flash ? with_alpha(T.b, .88f) : (hovered ? mix(T.a, ImVec4(0.2f, 0.3f, 0.55f, 1.f), 0.45f) : with_alpha(mix(T.a, ImVec4(0.08f, 0.10f, 0.20f, 1.f), 0.62f), .94f));
+    const ImVec4 fill = flash ? with_alpha(T.b, .88f) : (hovered ? mix(T.a, ImVec4(0.35f, 0.10f, 0.12f, 1.f), 0.45f) : with_alpha(mix(T.a, ImVec4(0.12f, 0.05f, 0.06f, 1.f), 0.62f), .94f));
     dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), col(fill), 10.f);
     dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), col_a(hovered ? T.b : T.a, hovered ? .95f : .65f), 10.f, 0, 1.3f);
     text_center(dl, g_body, bx + bw * 0.5f, by + (bh - g_body->FontSize) * 0.5f - 1.f, col(ImVec4(0.97f, 0.98f, 1.f, 1.f)), "RUN  >");
@@ -579,6 +691,16 @@ void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
     const float rowRound = style == 2 ? 20.f : (style == 0 ? 12.f : (style == 3 ? 14.f : (style == 4 ? 4.f : 9.f)));
     const bool minimal = style == 4;
 
+    // Validate popup ownership against the currently visible page; switching
+    // category or page closes any open dropdown.
+    if (g_ddVi >= 0) {
+        const bool valid = g_ddCat == g_category && g_ddMod >= start && g_ddMod < start + show &&
+                           g_ddVi == g_offsets[g_category] + g_ddMod &&
+                           cat.mods[g_ddMod].type == ModType::Dropdown;
+        if (!valid) close_dropdown();
+    }
+    const bool popupOpen = g_ddVi >= 0;
+
     for (int n = 0; n < show; ++n) {
         const int mi = start + n;
         const int vi = g_offsets[g_category] + mi;
@@ -587,25 +709,42 @@ void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
         const float y = yStart + n * stride;
         const float rowRight = rowX + rowW;
         const bool isSlider = m.type == ModType::Slider;
-        const float ctrlStart = rowRight - 24.f - (isSlider ? 396.f : 200.f);
+        const bool isDropdown = m.type == ModType::Dropdown;
+        const float ctrlStart = rowRight - 24.f - (isSlider ? 520.f : 200.f);
         const bool pending = !g_pendingRisk.empty() && g_pendingRisk == m.id && g_time < g_pendingRiskUntil;
         if (!g_pendingRisk.empty() && g_time >= g_pendingRiskUntil) g_pendingRisk.clear();
+        const bool rowOpen = isDropdown && popupOpen && g_ddVi == vi;
 
+        // While a dropdown popup is open every row item is suppressed so clicks
+        // can never fall through to (or be claimed by) rows under the popup.
         bool rowHovered = false;
         bool clicked = false;
-        if (isSlider) {
-            ImGui::PushID(vi);
-            ImGui::SetCursorPos(ImVec2(rowX, y));
-            ImGui::InvisibleButton("##rowText", ImVec2(std::max(40.f, ctrlStart - 12.f - rowX), rowH));
-            rowHovered = ImGui::IsItemHovered();
-            ImGui::PopID();
-        } else {
-            ImGui::PushID(vi);
-            ImGui::SetCursorPos(ImVec2(rowX, y));
-            clicked = ImGui::InvisibleButton("##row", ImVec2(rowW, rowH));
-            rowHovered = ImGui::IsItemHovered();
-            ImGui::PopID();
+        bool ddTriggerHovered = false;
+        if (!popupOpen) {
+            if (isSlider || isDropdown) {
+                ImGui::PushID(vi);
+                ImGui::SetCursorPos(ImVec2(rowX, y));
+                const bool textPressed = ImGui::InvisibleButton("##rowText", ImVec2(std::max(40.f, ctrlStart - 12.f - rowX), rowH));
+                rowHovered = ImGui::IsItemHovered();
+                if (isDropdown) clicked = textPressed;
+                if (isDropdown) {
+                    const float bx = rowRight - 24.f - 190.f;
+                    const float by = y + (rowH - 40.f) * 0.5f;
+                    ImGui::SetCursorPos(ImVec2(bx, by));
+                    const bool trigPressed = ImGui::InvisibleButton("##dropdown", ImVec2(190.f, 40.f));
+                    ddTriggerHovered = ImGui::IsItemHovered();
+                    if (trigPressed) clicked = true;
+                }
+                ImGui::PopID();
+            } else {
+                ImGui::PushID(vi);
+                ImGui::SetCursorPos(ImVec2(rowX, y));
+                clicked = ImGui::InvisibleButton("##row", ImVec2(rowW, rowH));
+                rowHovered = ImGui::IsItemHovered();
+                ImGui::PopID();
+            }
         }
+        if (ddTriggerHovered) rowHovered = true;
 
         // Background
         const bool lit = is_highlighted(m, v);
@@ -613,22 +752,23 @@ void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
         ImVec4 bg = lit ? with_alpha(mix(T.on, T.a, flash ? 0.55f : 0.12f), .95f) : ImVec4(0.058f, 0.074f, 0.132f, 0.86f);
         if (style == 3) bg.w *= 0.78f;
         if (rowHovered) bg = mix(bg, with_alpha(T.a, .40f), 0.35f);
+        if (rowOpen) bg = mix(bg, with_alpha(T.a, .42f), 0.42f);
         if (pending) bg = mix(bg, ImVec4(0.55f, 0.25f, 0.08f, 0.95f), 0.55f);
         bg.w = std::min(bg.w, std::max(0.86f, op));
         if (!minimal) {
             dl->AddRectFilled(ImVec2(rowX, y), ImVec2(rowX + rowW, y + rowH), col(bg), rowRound);
             const float bthick = style == 5 ? 2.2f : 1.1f;
-            if (rowHovered || lit || pending || m.risky) {
-                const ImVec4 bc = pending ? ImVec4(1.f, 0.52f, 0.25f, 0.9f) : (m.risky && g_settings.riskyBadge ? ImVec4(1.f, 0.42f, 0.24f, rowHovered ? 0.75f : 0.35f) : T.a);
-                dl->AddRect(ImVec2(rowX, y), ImVec2(rowX + rowW, y + rowH), col_a(bc, rowHovered ? 0.88f : bc.w * 0.7f), rowRound, 0, bthick);
+            if (rowHovered || lit || pending || m.risky || rowOpen) {
+                const ImVec4 bc = rowOpen ? T.b : (pending ? ImVec4(1.f, 0.52f, 0.25f, 0.9f) : (m.risky && g_settings.riskyBadge ? ImVec4(1.f, 0.42f, 0.24f, rowHovered ? 0.75f : 0.35f) : T.a));
+                dl->AddRect(ImVec2(rowX, y), ImVec2(rowX + rowW, y + rowH), col_a(bc, rowOpen ? 0.95f : (rowHovered ? 0.88f : bc.w * 0.7f)), rowRound, 0, rowOpen ? bthick + 0.5f : bthick);
             }
         } else {
-            dl->AddLine(ImVec2(rowX + 8.f, y + rowH), ImVec2(rowX + rowW - 8.f, y + rowH), col_a(T.a, lit ? .55f : .18f), 1.f);
-            if (rowHovered) dl->AddRectFilled(ImVec2(rowX, y), ImVec2(rowX + rowW, y + rowH), col_a(T.a, .10f), 4.f);
+            dl->AddLine(ImVec2(rowX + 8.f, y + rowH), ImVec2(rowX + rowW - 8.f, y + rowH), col_a(T.a, lit || rowOpen ? .55f : .18f), 1.f);
+            if (rowHovered || rowOpen) dl->AddRectFilled(ImVec2(rowX, y), ImVec2(rowX + rowW, y + rowH), col_a(T.a, rowOpen ? .16f : .10f), 4.f);
         }
-        if (lit || rowHovered) {
+        if (lit || rowHovered || rowOpen) {
             dl->AddRectFilled(ImVec2(rowX + 7.f, y + 11.f), ImVec2(rowX + 11.f, y + rowH - 11.f),
-                              col(with_alpha(pending ? ImVec4(1.f, 0.52f, 0.25f, 1.f) : (m.risky && g_settings.riskyBadge ? ImVec4(1.f, 0.42f, 0.24f, 1.f) : T.b), .95f)), 2.f);
+                              col(with_alpha(rowOpen ? T.b : (pending ? ImVec4(1.f, 0.52f, 0.25f, 1.f) : (m.risky && g_settings.riskyBadge ? ImVec4(1.f, 0.42f, 0.24f, 1.f) : T.b)), .95f)), 2.f);
         }
 
         // Name + badges
@@ -661,71 +801,176 @@ void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
             draw_controls_cycle(dl, m, v, rowX, y, rowW, rowH, rowHovered);
         } else if (m.type == ModType::Action) {
             draw_controls_action(dl, m, v, rowX, y, rowW, rowH, rowHovered);
-        } else {
-            // Slider: - [track] + value
-            const float ctrlRight = rowRight - 24.f;
-            const float cy = y + (rowH - 40.f) * 0.5f;
-            const float valueW = 72.f;
-            const float valueX = ctrlRight - valueW;
-            const float plusX = valueX - 8.f - 40.f;
-            const float trackX = plusX - 8.f - 220.f;
-            const float minusX = trackX - 8.f - 40.f;
-            const float range = std::max(0.0001f, m.maxValue - m.minValue);
-            const float delta = range / 20.f;
-            ImGui::PushID(vi);
-
-            // minus
-            ImGui::SetCursorPos(ImVec2(minusX, cy));
-            const bool minusPressed = ImGui::InvisibleButton("##minus", ImVec2(40.f, 40.f));
-            const bool minusHovered = ImGui::IsItemHovered();
-            dl->AddRectFilled(ImVec2(minusX, cy), ImVec2(minusX + 40.f, cy + 40.f),
-                              col(minusHovered ? ImVec4(0.20f, 0.25f, 0.42f, 0.96f) : ImVec4(0.09f, 0.11f, 0.20f, 0.92f)), 9.f);
-            text_center(dl, g_body, minusX + 20.f, cy + 5.f, col(textMain), "-");
-            if (minusPressed) {
-                v.value = std::clamp(v.value - delta, m.minValue, m.maxValue);
-                apply_change(g_category, mi);
+        } else if (m.type == ModType::Dropdown) {
+            const bool willOpen = rowOpen || clicked;
+            if (willOpen) {
+                g_ddAnchorX = rowX + rowW - 24.f - 190.f;
+                g_ddAnchorY = y + (rowH - 40.f) * 0.5f;
+                g_ddAnchorW = 190.f;
+                g_ddAnchorH = 40.f;
             }
-
-            // track
-            const float trackY = y + (rowH - 24.f) * 0.5f;
-            ImGui::SetCursorPos(ImVec2(trackX, trackY));
-            ImGui::InvisibleButton("##track", ImVec2(220.f, 24.f));
-            const bool trackHovered = ImGui::IsItemHovered();
-            if (ImGui::IsItemActive()) {
-                const float frac = std::clamp((ImGui::GetIO().MousePos.x - trackX) / 220.f, 0.f, 1.f);
-                const float nv = std::clamp(m.minValue + frac * range, m.minValue, m.maxValue);
-                if (std::fabs(nv - v.value) > range * 0.0005f) {
-                    v.value = nv;
-                    apply_change(g_category, mi);
+            draw_controls_dropdown(dl, m, v, rowX, y, rowW, rowH, ddTriggerHovered, willOpen);
+        } else {
+            // Slider: - [track with fill + knob] + [DEF] value/def hint, min/max under track
+            const float ctrlRight = rowRight - 24.f;
+            const float valueW = 96.f;
+            const float btnW = 44.f, btnH = 44.f, resetW = 44.f;
+            const float resetX = ctrlRight - valueW - 8.f - resetW;
+            const float plusX = resetX - 8.f - btnW;
+            const float trackX = ctrlStart + 54.f;
+            const float trackW = 256.f;
+            const float minusX = ctrlStart;
+            const float cy = y + (rowH - btnH) * 0.5f;
+            const float range = std::max(0.0001f, m.maxValue - m.minValue);
+            const float step = m.step > 0.f ? m.step : range / 100.f;
+            ImGui::PushID(vi);
+            bool minusHovered = false, plusHovered = false, resetHovered = false;
+            bool trackHovered = false, trackActive = false;
+            if (g_sliderResetVi == vi && !ImGui::IsMouseDown(0)) g_sliderResetVi = -1;
+            const bool resetHold = g_sliderResetVi == vi;
+            if (!popupOpen) {
+                // minus
+                ImGui::SetCursorPos(ImVec2(minusX, cy));
+                const bool minusPressed = ImGui::InvisibleButton("##minus", ImVec2(btnW, btnH));
+                minusHovered = ImGui::IsItemHovered();
+                if (minusPressed) {
+                    const float nv = std::clamp(v.value - step, m.minValue, m.maxValue);
+                    if (std::fabs(nv - v.value) > range * 0.0001f) {
+                        v.value = nv;
+                        apply_change(g_category, mi);
+                    }
+                }
+                // track: press/click jumps to that value, drag while held, double-click resets
+                ImGui::SetCursorPos(ImVec2(trackX, cy));
+                ImGui::InvisibleButton("##track", ImVec2(trackW, btnH));
+                trackHovered = ImGui::IsItemHovered();
+                trackActive = ImGui::IsItemActive();
+                const bool dbl = !resetHold && trackHovered && ImGui::IsMouseDoubleClicked(0);
+                if (dbl) {
+                    g_sliderResetVi = vi;
+                    if (std::fabs(v.value - m.defaultValue) > range * 0.0001f) {
+                        v.value = m.defaultValue;
+                        apply_change(g_category, mi);
+                    }
+                } else if (!resetHold && trackActive) {
+                    const float frac = std::clamp((ImGui::GetIO().MousePos.x - trackX) / trackW, 0.f, 1.f);
+                    const float nv = std::clamp(m.minValue + frac * range, m.minValue, m.maxValue);
+                    if (std::fabs(nv - v.value) > range * 0.0002f) {
+                        v.value = nv;
+                        apply_change(g_category, mi);
+                    }
+                }
+                // plus
+                ImGui::SetCursorPos(ImVec2(plusX, cy));
+                const bool plusPressed = ImGui::InvisibleButton("##plus", ImVec2(btnW, btnH));
+                plusHovered = ImGui::IsItemHovered();
+                if (plusPressed) {
+                    const float nv = std::clamp(v.value + step, m.minValue, m.maxValue);
+                    if (std::fabs(nv - v.value) > range * 0.0001f) {
+                        v.value = nv;
+                        apply_change(g_category, mi);
+                    }
+                }
+                // reset to default
+                ImGui::SetCursorPos(ImVec2(resetX, cy));
+                const bool resetPressed = ImGui::InvisibleButton("##reset", ImVec2(resetW, btnH));
+                resetHovered = ImGui::IsItemHovered();
+                if (resetPressed) {
+                    if (std::fabs(v.value - m.defaultValue) > range * 0.0001f) {
+                        v.value = m.defaultValue;
+                        apply_change(g_category, mi);
+                    }
+                }
+                // Mouse wheel / right-stick fine adjust while over this slider cluster.
+                const ImVec2 mp = ImGui::GetIO().MousePos;
+                const float wheel = ImGui::GetIO().MouseWheel;
+                const bool clusterHovered = mp.x >= ctrlStart && mp.x <= ctrlRight && mp.y >= y && mp.y <= y + rowH;
+                if (clusterHovered && wheel != 0.f && !trackActive) {
+                    // Fine step: 1/5 of the row step per wheel notch (0.2x the
+                    // old full-step jump), still clamped to [min, max].
+                    const float nv = std::clamp(v.value + wheel * step * 0.2f, m.minValue, m.maxValue);
+                    if (std::fabs(nv - v.value) > range * 0.0001f) {
+                        v.value = nv;
+                        apply_change(g_category, mi);
+                    }
                 }
             }
-            const float frac = std::clamp((v.value - m.minValue) / range, 0.f, 1.f);
-            dl->AddRectFilled(ImVec2(trackX, trackY + 6.f), ImVec2(trackX + 220.f, trackY + 18.f), col(ImVec4(0.08f, 0.10f, 0.18f, 0.95f)), 6.f);
-            if (frac > 0.001f) dl->AddRectFilled(ImVec2(trackX, trackY + 6.f), ImVec2(trackX + 220.f * frac, trackY + 18.f), col(with_alpha(T.a, .95f)), 6.f);
-            dl->AddCircleFilled(ImVec2(trackX + 220.f * frac, trackY + 12.f), 8.5f, IM_COL32(245, 248, 255, 255), 20);
-            dl->AddCircle(ImVec2(trackX + 220.f * frac, trackY + 12.f), 9.5f, col(with_alpha(T.b, .9f)), 20, 1.5f);
-
-            // plus
-            ImGui::SetCursorPos(ImVec2(plusX, cy));
-            const bool plusPressed = ImGui::InvisibleButton("##plus", ImVec2(40.f, 40.f));
-            const bool plusHovered = ImGui::IsItemHovered();
-            dl->AddRectFilled(ImVec2(plusX, cy), ImVec2(plusX + 40.f, cy + 40.f),
-                              col(plusHovered ? ImVec4(0.20f, 0.25f, 0.42f, 0.96f) : ImVec4(0.09f, 0.11f, 0.20f, 0.92f)), 9.f);
-            text_center(dl, g_body, plusX + 20.f, cy + 5.f, col(textMain), "+");
-            if (plusPressed) {
-                v.value = std::clamp(v.value + delta, m.minValue, m.maxValue);
-                apply_change(g_category, mi);
-            }
-
-            // value text
-            char vb[24];
-            if (m.maxValue >= 100.f) std::snprintf(vb, sizeof(vb), "%.0f", v.value);
-            else if (m.maxValue >= 10.f) std::snprintf(vb, sizeof(vb), "%.1f", v.value);
-            else std::snprintf(vb, sizeof(vb), "%.2f", v.value);
-            text_right(dl, g_body, ctrlRight, y + (rowH - g_body->FontSize) * 0.5f - 1.f, col(with_alpha(T.b, .98f)), vb);
-
-            if (trackHovered || minusHovered || plusHovered) rowHovered = true;
             ImGui::PopID();
+
+            // Smooth knob/fill animation toward the real value (snaps while dragging).
+            if (!std::isfinite(v.visualValue)) v.visualValue = v.value;
+            if (trackActive) {
+                v.visualValue = v.value;
+            } else {
+                const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.001f, 0.1f);
+                const float k = 1.f - std::exp(-dt * 18.f);
+                v.visualValue += (v.value - v.visualValue) * k;
+                if (std::fabs(v.visualValue - v.value) < range * 0.0005f) v.visualValue = v.value;
+            }
+            v.visualValue = std::clamp(v.visualValue, m.minValue, m.maxValue);
+            const float frac = std::clamp((v.visualValue - m.minValue) / range, 0.f, 1.f);
+            const float defFrac = std::clamp((m.defaultValue - m.minValue) / range, 0.f, 1.f);
+            const bool atMin = v.value <= m.minValue + range * 0.0005f;
+            const bool atMax = v.value >= m.maxValue - range * 0.0005f;
+            const bool isDef = is_default(m, v);
+            const bool focus = trackHovered || trackActive || minusHovered || plusHovered || resetHovered;
+
+            // minus / plus / reset buttons
+            auto draw_step_button = [&](float bx, const char* glyph, bool hovered, bool dim) {
+                dl->AddRectFilled(ImVec2(bx, cy), ImVec2(bx + btnW, cy + btnH),
+                                  col(hovered ? ImVec4(0.20f, 0.25f, 0.42f, 0.96f) : ImVec4(0.085f, 0.105f, 0.195f, 0.93f)), 10.f);
+                dl->AddRect(ImVec2(bx, cy), ImVec2(bx + btnW, cy + btnH),
+                            col_a(hovered ? T.b : T.a, hovered ? .90f : .38f), 10.f, 0, 1.1f);
+                text_center(dl, g_body, bx + btnW * 0.5f, cy + (btnH - g_body->FontSize) * 0.5f - 1.f,
+                            col(with_alpha(textMain, dim ? 0.42f : 0.98f)), glyph);
+            };
+            draw_step_button(minusX, "-", minusHovered, atMin);
+            draw_step_button(plusX, "+", plusHovered, atMax);
+            dl->AddRectFilled(ImVec2(resetX, cy), ImVec2(resetX + resetW, cy + btnH),
+                              col(resetHovered ? with_alpha(mix(T.a, ImVec4(0.24f, 0.09f, 0.10f, 1.f), 0.35f), .96f)
+                                               : ImVec4(0.12f, 0.05f, 0.06f, 0.93f)), 10.f);
+            dl->AddRect(ImVec2(resetX, cy), ImVec2(resetX + resetW, cy + btnH),
+                        col_a(resetHovered ? T.b : T.a, resetHovered ? .92f : (isDef ? .26f : .48f)), 10.f, 0, 1.1f);
+            text_center_sz(dl, g_small, 15.f, resetX + resetW * 0.5f, cy + (btnH - 16.f) * 0.5f,
+                           col(with_alpha(isDef && !resetHovered ? textDim : textMain, isDef && !resetHovered ? .66f : .96f)), "DEF");
+
+            // track bar + fill
+            const float barH = 16.f, barCy = cy + btnH * 0.5f;
+            const float barY = barCy - barH * 0.5f;
+            // Keep the 17px focus halo inside the track bounds.
+            const float knobX = std::clamp(trackX + trackW * frac, trackX + 8.f, trackX + trackW - 8.f);
+            dl->AddRectFilled(ImVec2(trackX, barY), ImVec2(trackX + trackW, barY + barH), col(ImVec4(0.070f, 0.030f, 0.034f, 0.97f)), barH * 0.5f);
+            dl->AddRect(ImVec2(trackX, barY), ImVec2(trackX + trackW, barY + barH),
+                        col_a(focus ? T.b : T.a, focus ? .90f : .42f), barH * 0.5f, 0, focus ? 1.5f : 1.1f);
+            if (frac > 0.002f) {
+                const ImVec4 fillCol = mix(T.a, T.b, frac * 0.55f);
+                dl->AddRectFilled(ImVec2(trackX, barY + 2.f), ImVec2(knobX, barY + barH - 2.f), col(with_alpha(fillCol, .96f)), (barH - 4.f) * 0.5f);
+            }
+            // default marker tick
+            const float defX = trackX + trackW * defFrac;
+            dl->AddLine(ImVec2(defX, barY - 4.f), ImVec2(defX, barY + barH + 4.f), col_a(T.b, .82f), 2.f);
+            // knob
+            if (focus) dl->AddCircleFilled(ImVec2(knobX, barCy), 17.f, col_a(T.b, .16f), 28);
+            dl->AddCircleFilled(ImVec2(knobX, barCy + 1.5f), 12.5f, IM_COL32(0, 0, 0, 96), 28);
+            dl->AddCircleFilled(ImVec2(knobX, barCy), 11.5f, col(with_alpha(T.b, .98f)), 28);
+            dl->AddCircleFilled(ImVec2(knobX, barCy), 8.2f, IM_COL32(250, 251, 255, 255), 24);
+            dl->AddCircleFilled(ImVec2(knobX, barCy), 2.6f, col(with_alpha(T.a, 1.f)), 12);
+
+            // min / max hints under the track (scaled small font)
+            const ImU32 hintCol = col(with_alpha(textDim, .82f));
+            const float hintY = barY + barH + 3.f;
+            text_sz(dl, g_small, 14.f, ImVec2(trackX, hintY), hintCol, "min " + fmt_slider_value(m, m.minValue));
+            text_right_sz(dl, g_small, 14.f, trackX + trackW, hintY, hintCol, "max " + fmt_slider_value(m, m.maxValue));
+
+            // current value + default hint in the right-hand value column
+            const std::string valStr = fmt_slider_value(m, v.value);
+            text_right(dl, g_body, ctrlRight, y + (rowH >= 70.f ? 10.f : 6.f),
+                       col(mix(textMain, T.b, focus ? 0.55f : 0.35f)), valStr);
+            const std::string defStr = "def " + fmt_slider_value(m, m.defaultValue);
+            text_right_sz(dl, g_small, 15.f, ctrlRight, y + (rowH >= 70.f ? 41.f : 36.f),
+                          col(with_alpha(isDef ? T.b : textDim, isDef ? .88f : .78f)), defStr);
+
+            if (focus) rowHovered = true;
         }
 
         if (rowHovered) {
@@ -763,8 +1008,20 @@ void draw_mod_list(ImDrawList* dl, HoveredMod& hoveredOut) {
                 fire_action(g_category, mi);
                 g_activeCat = g_category;
                 g_activeMod = mi;
+            } else if (m.type == ModType::Dropdown) {
+                if (!m.options.empty()) {
+                    open_dropdown(vi, g_category, mi, v.cycle);
+                    g_pendingRisk.clear();
+                    g_activeCat = g_category;
+                    g_activeMod = mi;
+                }
             }
         }
+    }
+    // While the popup is open the footer keeps describing its owning mod.
+    if (g_ddVi >= 0) {
+        hoveredOut.cat = g_ddCat;
+        hoveredOut.mod = g_ddMod;
     }
 }
 
@@ -792,16 +1049,18 @@ void draw_header(ImDrawList* dl) {
         page = std::clamp(page, 0, pages - 1);
         const bool prevEnabled = page > 0;
         const bool nextEnabled = page + 1 < pages;
-        if (button(dl, "page_prev", 1344.f, 44.f, 48.f, 44.f, "<", ImVec4(0.08f, 0.10f, 0.20f, 0.92f), with_alpha(mix(T.a, ImVec4(0.15f, 0.22f, 0.42f, 1.f), 0.4f), .96f), with_alpha(T.a, .60f), textMain, prevEnabled, 9.f)) {
+        if (button(dl, "page_prev", 1344.f, 44.f, 48.f, 44.f, "<", ImVec4(0.10f, 0.04f, 0.05f, 0.92f), with_alpha(mix(T.a, ImVec4(0.22f, 0.08f, 0.10f, 1.f), 0.45f), .96f), with_alpha(T.a, .60f), textMain, prevEnabled, 9.f)) {
             if (page > 0) page--;
             g_pendingRisk.clear();
+            close_dropdown();
         }
         char pageText[32];
         std::snprintf(pageText, sizeof(pageText), "%d / %d", page + 1, pages);
         text_center(dl, g_small, 1446.f, 55.f, col(textDim), pageText);
-        if (button(dl, "page_next", 1496.f, 44.f, 48.f, 44.f, ">", ImVec4(0.08f, 0.10f, 0.20f, 0.92f), with_alpha(mix(T.a, ImVec4(0.15f, 0.22f, 0.42f, 1.f), 0.4f), .96f), with_alpha(T.a, .60f), textMain, nextEnabled, 9.f)) {
+        if (button(dl, "page_next", 1496.f, 44.f, 48.f, 44.f, ">", ImVec4(0.10f, 0.04f, 0.05f, 0.92f), with_alpha(mix(T.a, ImVec4(0.22f, 0.08f, 0.10f, 1.f), 0.45f), .96f), with_alpha(T.a, .60f), textMain, nextEnabled, 9.f)) {
             if (page + 1 < pages) page++;
             g_pendingRisk.clear();
+            close_dropdown();
         }
     }
     dl->AddLine(ImVec2(kMainX, 116.f), ImVec2(kMainRight, 116.f), col_a(T.a, .34f), 1.2f);
@@ -822,7 +1081,7 @@ void draw_footer(ImDrawList* dl, const HoveredMod& hovered) {
     }
     const bool valid = ci == g_category && mi >= 0 && g_category != 0 && mi < int((*g_cats)[g_category].mods.size());
     const float fx = kMainX, fy = 800.f, fw = kMainW, fh = 140.f;
-    dl->AddRectFilled(ImVec2(fx, fy), ImVec2(fx + fw, fy + fh), col(with_alpha(ImVec4(0.020f, 0.028f, 0.060f, 1.f), op * 0.96f)), 16.f);
+    dl->AddRectFilled(ImVec2(fx, fy), ImVec2(fx + fw, fy + fh), col(with_alpha(ImVec4(0.034f, 0.012f, 0.014f, 1.f), op * 0.96f)), 16.f);
     const bool risky = valid && ((*g_cats)[g_category].mods[mi].risky || ((*g_cats)[g_category].mods[mi].badge && !std::strcmp((*g_cats)[g_category].mods[mi].badge, "RISK")));
     dl->AddRect(ImVec2(fx, fy), ImVec2(fx + fw, fy + fh), col_a(risky ? ImVec4(1.f, 0.45f, 0.26f, 1.f) : T.a, risky ? .55f : .32f), 16.f, 0, 1.2f);
 
@@ -845,16 +1104,207 @@ void draw_footer(ImDrawList* dl, const HoveredMod& hovered) {
     }
     std::string state;
     if (m.type == ModType::Toggle) state = v.on ? "ENABLED" : "DISABLED";
-    else if (m.type == ModType::Cycle && v.cycle >= 0 && v.cycle < int(m.options.size())) state = "VALUE: " + m.options[v.cycle];
-    else if (m.type == ModType::Slider) {
-        char b[48];
-        std::snprintf(b, sizeof(b), "VALUE: %.2f", v.value);
-        state = b;
+    else if (is_choice_type(m.type)) {
+        if (v.cycle >= 0 && v.cycle < int(m.options.size())) {
+            state = "VALUE: " + m.options[v.cycle];
+            if (m.type == ModType::Dropdown) {
+                char ob[32];
+                std::snprintf(ob, sizeof(ob), "  (%d/%d)", v.cycle + 1, int(m.options.size()));
+                state += ob;
+            }
+        }
+    } else if (m.type == ModType::Slider) {
+        state = "VALUE: " + fmt_slider_value(m, v.value);
+        state += "  |  RANGE " + fmt_slider_value(m, m.minValue) + " - " + fmt_slider_value(m, m.maxValue);
+        state += "  |  DEFAULT " + fmt_slider_value(m, m.defaultValue);
+        if (is_default(m, v)) state += "  (DEFAULT)";
     } else if (m.type == ModType::Action) state = "ACTION";
     text_right(dl, g_small, fx + fw - 22.f, fy + 20.f, col(with_alpha(T.b, .92f)), state);
     dl->PushClipRect(ImVec2(fx + 18.f, fy + 48.f), ImVec2(fx + fw - 18.f, fy + fh - 8.f), true);
     dl->AddText(g_small, 21.f, ImVec2(fx + 22.f, fy + 50.f), col(with_alpha(textDim, .98f)), m.desc.c_str(), nullptr, fw - 46.f);
     dl->PopClipRect();
+}
+
+// ---------------------------------------------------------------------------
+// Dropdown popup (drawn after the footer so it sits above rows and footer)
+// ---------------------------------------------------------------------------
+void draw_dropdown_popup(ImDrawList* dl) {
+    if (g_ddVi < 0) return;
+    if (!g_cats || g_ddCat != g_category || g_ddCat < 0 || g_ddCat >= int(g_cats->size())) {
+        close_dropdown();
+        return;
+    }
+    const auto& cat = (*g_cats)[g_ddCat];
+    if (g_ddMod < 0 || g_ddMod >= int(cat.mods.size())) { close_dropdown(); return; }
+    const auto& m = cat.mods[g_ddMod];
+    if (m.type != ModType::Dropdown || m.options.empty()) { close_dropdown(); return; }
+    auto& vals = values();
+    if (g_ddVi < 0 || g_ddVi >= int(vals.size()) || g_ddVi != g_offsets[g_ddCat] + g_ddMod) {
+        close_dropdown();
+        return;
+    }
+    auto& v = vals[g_ddVi];
+
+    const Theme& T = theme();
+    const ImVec4 textMain = g_settings.highContrast ? ImVec4(1, 1, 1, 1) : ImVec4(0.95f, 0.97f, 1.f, 1.f);
+    const ImVec4 textDim = g_settings.highContrast ? ImVec4(0.86f, 0.90f, 1.f, 1.f) : ImVec4(0.64f, 0.71f, 0.88f, 1.f);
+    const int count = int(m.options.size());
+    const int visible = std::min(kDdVisible, count);
+    const int maxScroll = std::max(0, count - visible);
+    const int selected0 = std::clamp(v.cycle, 0, count - 1);
+
+    // Mouse wheel / right-stick scroll events drive the popup list.
+    const float wheel = ImGui::GetIO().MouseWheel;
+    if (wheel != 0.f && maxScroll > 0) {
+        const int dir = wheel > 0.f ? -1 : 1;
+        const int mag = std::max(1, int(std::fabs(wheel) * 2.f));
+        g_ddScroll = std::clamp(g_ddScroll + dir * mag, 0, maxScroll);
+    }
+    g_ddScroll = std::clamp(g_ddScroll, 0, maxScroll);
+
+    // Popup geometry: open below the trigger if it fits, otherwise above it,
+    // clamped inside the header/canvas bounds.
+    const float popupW = 320.f, pad = 6.f, headerH = 32.f;
+    const float itemH = 36.f, itemStride = 40.f;
+    const float listH = visible * itemStride + 4.f;
+    const float footerH = maxScroll > 0 ? 4.f + 36.f : 0.f;
+    const float popupH = pad + headerH + 4.f + listH + footerH + pad;
+    const float px = std::clamp(g_ddAnchorX + g_ddAnchorW - popupW, 12.f, kCanvasW - 12.f - popupW);
+    // Keep the popup on the canvas panel (10px inset), not just the window edge.
+    const float topLimit = 32.f, botLimit = kCanvasH - 32.f;
+    const float belowY = g_ddAnchorY + g_ddAnchorH + 6.f;
+    const float aboveY = g_ddAnchorY - 6.f - popupH;
+    float py = belowY;
+    if (belowY + popupH > botLimit) {
+        if (aboveY >= topLimit) py = aboveY;
+        else py = std::clamp(aboveY, topLimit, std::max(topLimit, botLimit - popupH));
+    }
+    py = std::clamp(py, topLimit, std::max(topLimit, botLimit - popupH));
+
+    const float listTop = py + pad + headerH + 4.f;
+    const float listLeft = px + pad;
+    const float listRight = px + popupW - pad;
+    const float optX = listLeft + 2.f;
+    const float sbW = 14.f;
+    const float optW = popupW - pad * 2.f - 4.f - (maxScroll > 0 ? sbW : 0.f);
+
+    ImGui::PushID("##dd_popup");
+    ImGui::PushID(g_ddVi);
+
+    // Panel, header, list well
+    dl->AddRectFilled(ImVec2(px + 2.f, py + 5.f), ImVec2(px + popupW + 2.f, py + popupH + 5.f), IM_COL32(0, 0, 0, 120), 14.f);
+    dl->AddRectFilled(ImVec2(px, py), ImVec2(px + popupW, py + popupH),
+                      col(with_alpha(ImVec4(0.030f, 0.038f, 0.078f, 1.f), 0.985f)), 14.f);
+    dl->AddRect(ImVec2(px, py), ImVec2(px + popupW, py + popupH), col_a(T.b, .65f), 14.f, 0, 1.4f);
+    dl->AddRectFilled(ImVec2(px + 8.f, py + 7.f), ImVec2(px + popupW - 8.f, py + 9.f), col_a(T.a, .42f), 1.f);
+    const std::string title = fit_text(g_small, m.name, popupW - 104.f);
+    text(dl, g_small, ImVec2(px + 14.f, py + pad + 2.f), col(with_alpha(T.b, .96f)), title);
+    char cntText[32];
+    std::snprintf(cntText, sizeof(cntText), "%d / %d", selected0 + 1, count);
+    text_right(dl, g_small, px + popupW - 14.f, py + pad + 2.f, col(with_alpha(textDim, .92f)), cntText);
+    dl->AddLine(ImVec2(px + 10.f, py + pad + headerH), ImVec2(px + popupW - 10.f, py + pad + headerH), col_a(T.a, .30f), 1.f);
+    dl->AddRectFilled(ImVec2(listLeft - 2.f, listTop), ImVec2(listRight + 2.f, listTop + listH),
+                      col_a(ImVec4(0.020f, 0.026f, 0.055f, 1.f), .60f), 10.f);
+
+    // Scrollbar (draggable thumb; also works with mouse wheel / right stick).
+    if (maxScroll > 0) {
+        bool sbHovered = false, sbActive = false;
+        ImGui::PushID(1900);
+        ImGui::SetCursorPos(ImVec2(px + popupW - pad - 16.f, listTop));
+        ImGui::InvisibleButton("##dd_sb", ImVec2(20.f, listH));
+        sbHovered = ImGui::IsItemHovered();
+        sbActive = ImGui::IsItemActive();
+        ImGui::PopID();
+        if (sbActive) {
+            const float trackPad = 8.f;
+            const float usable = std::max(1.f, listH - trackPad * 2.f - 24.f);
+            const float frac = std::clamp((ImGui::GetIO().MousePos.y - (listTop + trackPad) - 12.f) / usable, 0.f, 1.f);
+            g_ddScroll = std::clamp(int(std::lround(frac * maxScroll)), 0, maxScroll);
+        }
+        const float sbX = px + popupW - pad - 11.f;
+        dl->AddRectFilled(ImVec2(sbX, listTop + 4.f), ImVec2(sbX + 6.f, listTop + listH - 4.f), col_a(ImVec4(1.f, 1.f, 1.f, 1.f), .08f), 3.f);
+        const float trackH = listH - 8.f;
+        const float thumbH = std::max(24.f, trackH * float(visible) / float(count));
+        const float thumbY = listTop + 4.f + (trackH - thumbH) * float(g_ddScroll) / float(maxScroll);
+        dl->AddRectFilled(ImVec2(sbX, thumbY), ImVec2(sbX + 6.f, thumbY + thumbH),
+                          col(with_alpha(T.b, sbHovered || sbActive ? .98f : .78f)), 3.f);
+    }
+
+    // Pager footer for lists longer than one page.
+    if (maxScroll > 0) {
+        const float fy = py + pad + headerH + 4.f + listH + 4.f;
+        const float btnW = 42.f, btnH = 34.f;
+        const ImVec4 btnFill(0.10f, 0.04f, 0.05f, 0.92f);
+        const ImVec4 btnHover = with_alpha(mix(T.a, ImVec4(0.24f, 0.09f, 0.10f, 1.f), 0.45f), .96f);
+        if (button(dl, "dd_prev", px + pad + 2.f, fy, btnW, btnH, "<", btnFill, btnHover, with_alpha(T.a, .6f), textMain, g_ddScroll > 0, 8.f)) {
+            g_ddScroll = std::max(0, g_ddScroll - visible);
+        }
+        if (button(dl, "dd_next", px + popupW - pad - 2.f - btnW, fy, btnW, btnH, ">", btnFill, btnHover, with_alpha(T.a, .6f), textMain, g_ddScroll < maxScroll, 8.f)) {
+            g_ddScroll = std::min(maxScroll, g_ddScroll + visible);
+        }
+        char range[48];
+        std::snprintf(range, sizeof(range), "%d-%d / %d", g_ddScroll + 1, std::min(g_ddScroll + visible, count), count);
+        text_center(dl, g_small, px + popupW * 0.5f, fy + (btnH - g_small->FontSize) * 0.5f, col(textDim), range);
+    }
+    g_ddScroll = std::clamp(g_ddScroll, 0, maxScroll);
+
+    // Options
+    int chosen = -1;
+    dl->PushClipRect(ImVec2(listLeft, listTop), ImVec2(listRight, listTop + listH), true);
+    for (int r = 0; r < visible; ++r) {
+        const int oi = g_ddScroll + r;
+        if (oi >= count) break;
+        const float ix = optX;
+        const float iy = listTop + 2.f + r * itemStride;
+        ImGui::PushID(1000 + r);
+        ImGui::SetCursorPos(ImVec2(ix, iy));
+        const bool pressed = ImGui::InvisibleButton("##dd_opt", ImVec2(optW, itemH));
+        const bool hov = ImGui::IsItemHovered();
+        ImGui::PopID();
+        const bool sel = oi == selected0;
+        ImVec4 fill = sel ? with_alpha(T.a, .46f) : ImVec4(0.10f, 0.05f, 0.06f, .72f);
+        if (hov) fill = sel ? with_alpha(mix(T.a, T.b, .35f), .68f) : ImVec4(0.20f, 0.08f, 0.09f, .94f);
+        dl->AddRectFilled(ImVec2(ix, iy), ImVec2(ix + optW, iy + itemH), col(fill), 8.f);
+        if (sel || hov) dl->AddRect(ImVec2(ix, iy), ImVec2(ix + optW, iy + itemH), col_a(sel ? T.b : T.a, sel ? .95f : .62f), 8.f, 0, sel ? 1.5f : 1.1f);
+        const float dotX = ix + 14.f, dotCy = iy + itemH * 0.5f;
+        if (sel) {
+            dl->AddCircleFilled(ImVec2(dotX, dotCy), 5.f, col(with_alpha(T.b, .98f)), 16);
+            dl->AddCircleFilled(ImVec2(dotX, dotCy), 2.2f, IM_COL32(16, 20, 38, 255), 12);
+        } else {
+            dl->AddCircle(ImVec2(dotX, dotCy), 4.2f, col_a(T.a, hov ? .85f : .38f), 16, 1.4f);
+        }
+        const std::string label = fit_text(g_body, m.options[oi], optW - 44.f);
+        text(dl, g_body, ImVec2(ix + 28.f, iy + (itemH - g_body->FontSize) * 0.5f - 1.f),
+             col(sel || hov ? textMain : mix(textMain, textDim, .22f)), label);
+        if (pressed) chosen = oi;
+    }
+    dl->PopClipRect();
+
+    // Full-canvas outside-click catcher submitted last so it only gets hover
+    // where no popup option/pager/scrollbar item already claimed it. A click
+    // outside the popup rect closes it without touching the rows underneath
+    // (those had all their own items suppressed for this frame).
+    ImGui::PushID(2000);
+    ImGui::SetCursorPos(ImVec2(0.f, 0.f));
+    const bool outsidePressed = ImGui::InvisibleButton("##dd_catcher", ImVec2(kCanvasW, kCanvasH));
+    ImGui::PopID();
+    if (outsidePressed) {
+        const ImVec2 mp = ImGui::GetIO().MousePos;
+        const bool inside = mp.x >= px && mp.x <= px + popupW && mp.y >= py && mp.y <= py + popupH;
+        if (!inside) close_dropdown();
+    }
+
+    ImGui::PopID();
+    ImGui::PopID();
+
+    if (chosen >= 0) {
+        v.cycle = chosen;
+        apply_change(g_ddCat, g_ddMod);
+        g_activeCat = g_ddCat;
+        g_activeMod = g_ddMod;
+        g_pendingRisk.clear();
+        close_dropdown();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -942,30 +1392,146 @@ void draw_home(ImDrawList* dl) {
 // ---------------------------------------------------------------------------
 // Background
 // ---------------------------------------------------------------------------
+void draw_ascii_logo(ImDrawList* dl) {
+    // Red/black ME monogram ASCII art (interactive). Drawn inside the main panel
+    // area as a background layer; cheap line-by-line rendering (no per-char draws).
+    static const char* kArt[] = {
+        "                        .                       *                        .",
+        "                  *              .       .               .        *",
+        "                                _______________________",
+        "                          .---''  .        *        .  ''---.",
+        "                      .-''    .                            .    ''-.",
+        "                   .-'    *          .          .          *      '-.",
+        "                 .'                        *                        '.",
+        "                /       *    ##     ##  #########     *              \\",
+        "               |             ###   ###  ##                          .  |",
+        "               |        .    ## # # ##  ##       .                    |",
+        "              |              ##  #  ##  #####              *           |",
+        "              |    *         ##     ##  ##            .                 |",
+        "               |             ##     ##  ##                              |",
+        "               |        .    ##     ##  #########     .            *   |",
+        "                \\       *                        *                   /",
+        "                 '.    .          .    *     .          .    .    .'",
+        "                   '-.    *    .                    .    *    .-'",
+        "                *     ''-.        .          .        .-''      *",
+        "                          ''---..____        ____..---''",
+        "                            .     ''--------''      .",
+        "                  .              *                *              .",
+        "             *          .                 .                 .          *",
+    };
+    const int lines = int(sizeof(kArt) / sizeof(kArt[0]));
+    const Theme& T = theme();
+    const float op = g_settings.opacity;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const float t = float(g_time);
+
+    // Layout: center in the main content area.
+    const float lineH = 24.f;
+    const float blockH = lines * lineH;
+    const float areaX = kMainX - 8.f;
+    const float areaW = kMainW + 20.f;
+    const float areaY = kPanelY + 120.f;
+    const float areaH = kPanelY + kPanelH - 140.f - areaY;
+    const float startY = areaY + std::max(0.f, (areaH - blockH) * 0.5f);
+
+    // Mouse proximity glow (interactive): closer pointer brightens the logo.
+    const float logoCx = areaX + areaW * 0.5f;
+    const float logoCy = startY + blockH * 0.5f;
+    const float mdx = mouse.x - logoCx;
+    const float mdy = mouse.y - logoCy;
+    const float mDist = std::sqrt(mdx * mdx + mdy * mdy);
+    const float hoverBoost = std::clamp(1.f - mDist / 520.f, 0.f, 1.f);
+
+    // Scanline sweep (moves down over time) when animation is enabled.
+    const bool anim = g_settings.animate;
+    const float sweep = anim ? (std::fmod(t * 90.f, blockH + 160.f) + startY - 80.f) : -9999.f;
+
+    dl->PushClipRect(ImVec2(areaX, kPanelY + 14.f), ImVec2(kMainRight + 10.f, kPanelY + kPanelH - 14.f), true);
+    for (int i = 0; i < lines; ++i) {
+        const char* s = kArt[i];
+        const float y = startY + i * lineH;
+        // Horizontal glitch jitter on occasional beats (subtle, interactive feel).
+        float xJitter = 0.f;
+        if (anim) {
+            const float glitchPhase = std::fmod(t * 0.55f + i * 0.13f, 3.7f);
+            if (glitchPhase < 0.06f) xJitter = (std::sinf(t * 40.f + i) > 0.f ? 3.f : -3.f);
+            else if (glitchPhase < 0.10f) xJitter = (std::sinf(t * 30.f + i * 2.f) > 0.f ? 1.5f : -1.5f);
+        }
+
+        // Per-line pulse + sweep highlight.
+        const float pulse = anim ? (0.55f + 0.45f * std::sinf(t * 1.6f + i * 0.28f)) : 0.72f;
+        const float sweepDist = std::fabs(y - sweep);
+        const float sweepGlow = anim ? std::clamp(1.f - sweepDist / 70.f, 0.f, 1.f) : 0.f;
+        const float baseA = 0.10f + pulse * 0.07f + hoverBoost * 0.10f + sweepGlow * 0.18f;
+
+        // Detect "ME" letter rows (contain ##) for stronger red.
+        bool isME = false;
+        for (const char* p = s; *p; ++p) { if (*p == '#') { isME = true; break; } }
+        ImVec4 c = isME ? mix(T.a, ImVec4(1.f, 0.28f, 0.22f, 1.f), 0.35f)
+                        : mix(T.a, ImVec4(0.55f, 0.10f, 0.10f, 1.f), 0.45f);
+        const float a = std::clamp(baseA * (isME ? 1.55f : 1.0f), 0.04f, 0.42f) * op;
+
+        const float tw = g_small ? g_small->CalcTextSizeA(g_small->FontSize, FLT_MAX, 0.f, s).x : 0.f;
+        const float x = areaX + (areaW - tw) * 0.5f + xJitter;
+        if (g_small) dl->AddText(g_small, g_small->FontSize, ImVec2(x, y), col_a(c, a), s);
+
+        // Sweep flare: a faint red line accent when the sweep passes.
+        if (sweepGlow > 0.05f) {
+            const float flareA = sweepGlow * 0.10f * op * (0.6f + hoverBoost * 0.6f);
+            dl->AddLine(ImVec2(areaX + 60.f, y + lineH * 0.5f), ImVec2(areaX + areaW - 60.f, y + lineH * 0.5f),
+                        col_a(T.b, flareA), 1.f);
+        }
+    }
+
+    // Orbit ring glow ellipse (subtle, behind the ME) for extra logo feel.
+    const float ringCx = logoCx;
+    const float ringCy = logoCy + 8.f;
+    dl->AddEllipse(ImVec2(ringCx, ringCy), ImVec2(360.f, 120.f), col_a(T.a, 0.10f * op * (0.7f + hoverBoost * 0.5f)), -0.18f, 48, 1.5f);
+    dl->AddEllipse(ImVec2(ringCx, ringCy), ImVec2(362.f, 122.f), col_a(T.b, 0.05f * op), -0.18f, 48, 1.0f);
+    dl->PopClipRect();
+}
+
 void draw_background(ImDrawList* dl) {
     const Theme& T = theme();
     const float op = g_settings.opacity;
-    dl->AddRectFilled(ImVec2(kPanelX + 2.f, kPanelY + 5.f), ImVec2(kPanelX + kPanelW + 2.f, kPanelY + kPanelH + 5.f), IM_COL32(0, 0, 0, 90), 24.f);
+    // Dark red-black base.
+    const ImVec4 base = ImVec4(0.040f, 0.012f, 0.014f, 1.f);
+    const ImVec4 base2 = ImVec4(0.020f, 0.008f, 0.010f, 1.f);
+    dl->AddRectFilled(ImVec2(kPanelX + 2.f, kPanelY + 5.f), ImVec2(kPanelX + kPanelW + 2.f, kPanelY + kPanelH + 5.f), IM_COL32(0, 0, 0, 110), 24.f);
     dl->AddRectFilled(ImVec2(kPanelX, kPanelY), ImVec2(kPanelX + kPanelW, kPanelY + kPanelH),
-                      col(with_alpha(ImVec4(0.030f, 0.040f, 0.082f, 1.f), op)), 24.f);
-    // Soft vertical bands give depth without breaking the rounded silhouette.
-    for (int i = 0; i < 5; ++i) {
-        const float yy = kPanelY + 18.f + i * 26.f;
-        dl->AddRectFilled(ImVec2(kMainX - 8.f, yy), ImVec2(kMainRight + 4.f, yy + 26.f),
-                          col_a(mix(T.a, ImVec4(0.05f, 0.07f, 0.14f, 1.f), 0.78f), op * 0.055f), 0.f);
+                      col(with_alpha(base, op)), 24.f);
+
+    // Subtle red depth bands.
+    for (int i = 0; i < 6; ++i) {
+        const float yy = kPanelY + 14.f + i * 34.f;
+        dl->AddRectFilled(ImVec2(kMainX - 8.f, yy), ImVec2(kMainRight + 4.f, yy + 34.f),
+                          col_a(mix(T.a, base2, 0.88f), op * 0.05f), 0.f);
     }
+    // Red corner vignette glow.
+    dl->AddRectFilledMultiColor(ImVec2(kPanelX, kPanelY), ImVec2(kPanelX + 420.f, kPanelY + 260.f),
+        col_a(T.a, 0.10f * op), col_a(base2, 0.0f), col_a(base2, 0.0f), col_a(T.a, 0.03f * op));
+    dl->AddRectFilledMultiColor(ImVec2(kPanelX + kPanelW - 420.f, kPanelY + kPanelH - 260.f), ImVec2(kPanelX + kPanelW, kPanelY + kPanelH),
+        col_a(base2, 0.0f), col_a(T.a, 0.03f * op), col_a(T.a, 0.10f * op), col_a(base2, 0.0f));
+
+    // Interactive ASCII ME logo background (always visible; motion gated by Animated Background).
+    draw_ascii_logo(dl);
+
+    // Foreground star/ember particles (red-tinted).
     if (g_settings.animate) {
         dl->PushClipRect(ImVec2(kMainX - 10.f, kPanelY + 12.f), ImVec2(kMainRight + 10.f, kPanelY + kPanelH - 12.f), true);
-        for (int i = 0; i < 46; ++i) {
+        for (int i = 0; i < 40; ++i) {
             const float sx = kMainX + std::fmod(97.31f * (i * 17 + 3), kMainW - 20.f);
-            const float sy = kPanelY + 18.f + std::fmod(53.17f * (i * 29 + 11) + float(g_time) * (4.f + (i % 5) * 1.6f), kPanelH - 36.f);
-            const float tw = 0.35f + 0.35f * std::sin(float(g_time) * (0.8f + (i % 7) * 0.17f) + i * 1.7f);
-            const ImVec4 c = (i % 3 == 0) ? T.b : T.a;
-            dl->AddCircleFilled(ImVec2(sx, sy), 1.2f + (i % 4) * 0.35f, col_a(c, std::clamp(tw, 0.08f, 0.42f) * op), 8);
+            const float sy = kPanelY + 18.f + std::fmod(53.17f * (i * 29 + 11) + float(g_time) * (3.2f + (i % 5) * 1.2f), kPanelH - 36.f);
+            const float tw = 0.28f + 0.32f * std::sin(float(g_time) * (0.8f + (i % 7) * 0.17f) + i * 1.7f);
+            const ImVec4 c = (i % 4 == 0) ? T.b : T.a;
+            dl->AddCircleFilled(ImVec2(sx, sy), 1.0f + (i % 4) * 0.30f, col_a(c, std::clamp(tw, 0.06f, 0.34f) * op), 8);
         }
         dl->PopClipRect();
     }
-    dl->AddRect(ImVec2(kPanelX, kPanelY), ImVec2(kPanelX + kPanelW, kPanelY + kPanelH), col_a(T.a, .45f), 24.f, 0, 1.4f);
+
+    // Main border (red accent).
+    dl->AddRect(ImVec2(kPanelX, kPanelY), ImVec2(kPanelX + kPanelW, kPanelY + kPanelH), col_a(T.a, .55f), 24.f, 0, 1.6f);
+    dl->AddRect(ImVec2(kPanelX + 1.f, kPanelY + 1.f), ImVec2(kPanelX + kPanelW - 1.f, kPanelY + kPanelH - 1.f), col_a(T.a, .12f), 23.f, 0, 1.0f);
 }
 
 }  // namespace
@@ -1016,6 +1582,7 @@ void init() {
     g_pendingRisk.clear();
     g_probeText.clear();
     g_probeRan = false;
+    close_dropdown();
     notify_all_to_sdk();
     (void) g_settingsCat;
 }
@@ -1034,6 +1601,7 @@ void shutdown() {
     g_pendingRisk.clear();
     g_probeText.clear();
     g_probeRan = false;
+    close_dropdown();
 }
 
 const Settings& settings() { return g_settings; }
@@ -1068,11 +1636,13 @@ void draw() {
         draw_header(dl);
         HoveredMod hovered;
         if (g_category == 0) {
+            close_dropdown();
             draw_home(dl);
         } else {
             draw_mod_list(dl, hovered);
         }
         draw_footer(dl, hovered);
+        if (g_ddVi >= 0 && g_category != 0) draw_dropdown_popup(dl);
     }
 
     // Pointer cursor is drawn in the foreground draw list after all panels.

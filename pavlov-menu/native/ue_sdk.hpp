@@ -48,6 +48,7 @@ void on_mod_changed(const char* categoryId, const char* modId, int type, bool on
 void on_mod_action(const char* categoryId, const char* modId);
 void reset_all();
 
+void ui_log(const char* msg);  // menu-side diagnostic log line (forwarded to logcat)
 const char* status();        // short one-line state for the Home dashboard / debug line
 const char* probe_report();  // cached multi-line diagnostic report
 const char* run_probe();     // forces a fresh UE runtime scan and returns the report
@@ -78,8 +79,10 @@ bool esp_camera(double t[3], double q[4]);
 // frida/pavlov_spawn.js on the authoritative bullet-spawn path.
 bool fire_aim_override(uintptr_t pc, uintptr_t params);
 void set_fire_hook_ready(bool ready);
-// Loader confirms it verified the ProcessEvent prologue before installing the
-// game-thread pump hook (Frida rewrites the prologue bytes in place).
+// Loader registers the live ProcessEvent address via pv_set_pump_target and
+// signals pv_pump_hook_ready(1) only after Interceptor.attach succeeded (Frida
+// rewrites the prologue bytes in place, so the native prologue check accepts
+// the registered target once ready).
 void set_pump_hook_ready(bool ready);
 
 }  // namespace pvsdk

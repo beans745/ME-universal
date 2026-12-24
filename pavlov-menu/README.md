@@ -10,6 +10,204 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## What's new in v0.3.0
+
+> **Verification status:** v0.3.0 is static/build-verified only. No headset
+> live testing was performed for this release; the Pavlov 1.0.33 game update
+> changed native code under the dynamic hook resolvers, so live hook/overlay
+> and in-round behaviour still need confirmation in a private/offline lobby.
+
+Reliability and control update. The curated registry is now **9 categories /
+131 mods** (was 9 / 125): Main, Player (14), Movement (18), Combat (21),
+Weapons (39), Visuals (13), Enemies (4), Engine (3) and Settings (19). The
+new rows are 6 OP actions (Kill All Enemies plus 5 bomb actions), the
+27-option Weapon Spawner and 10-option Vehicle Spawner are now dropdowns, and
+all 43 sliders use the new minus/plus/track/DEF control.
+
+- **Registry (9 categories / 131 mods).** Row mix: 61 toggles, 5 cycle rows,
+  9 dropdown rows, 43 sliders and 13 action rows. The 9 dropdowns are Name
+  Spoofer / Hider (5 choices), Aim Bone (4), Target Priority (3), Weapon
+  Spawner (27), Vehicle Spawner (10), Team Override (3), Theme (14), UI Style
+  (7) and Mods Per Page (3). Dropdown rows keep the existing cycle
+  value/state handling (`ModValue.cycle`) and are reported to the SDK as
+  Cycle, so existing settings and state handling stay compatible.
+
+- **GUI rebrand (red/black + interactive ME ASCII logo).** Default theme is now
+  **ME Red** (red/black; index 0 of the 14 `ui_theme` choices, with Void as
+  index 13 so all 14 options are selectable). The menu background renders an
+  interactive ME-monogram ASCII art logo (mouse-proximity glow, scan sweep,
+  subtle glitch pulse, red ember particles) behind the main panel; "Animated
+  Background" toggles the motion while keeping the logo visible.
+  Sidebar/header/controls were retinted to match the red/black look.
+
+- **Dynamic Frida hook resolution (Pavlov 1.0.33-ready).** Game updates move
+  native code, so neither hook depends on a hardcoded offset any more. The
+  native SDK resolves `UObject::ProcessEvent` from the live vtable slot
+  (cached atomically) and exports `pv_process_event_addr` /
+  `pv_set_pump_target`; `frida/pavlov_spawn.js` polls every 200 ms while the
+  pump hook is unresolved, registers the address, attaches
+  `Interceptor.attach`, and only then calls `pv_pump_hook_ready(1)` so the
+  native prologue check accepts the registered target. A native
+  `try_to_lock` guard prevents the JS poll from deadlocking with the game
+  thread. The fire-time aim hook is found by scanning executable
+  `libUnreal.so` mappings for its 88-byte position-independent entry
+  signature (`FIRE_HOOK_PATTERN`), with up to 3 attempts 2 s apart; a missing
+  or ambiguous signature (not exactly 1 match) leaves fire-time aim disabled
+  with a clear log instead of hooking a guessed address (bullet-velocity aim
+  remains).
+  Both hooks were only static/build-verified for this release; live attach on
+  the updated game build was not tested here.
+
+- **New OP actions (exact row IDs; host/offline only, see the safety model
+  for authority gates).** All six are
+  queued from the overlay thread and executed only on the game thread through
+  the `pv_game_pump` ProcessEvent hook. There is no off-thread tick fallback:
+  if the pump hook is not ready/attached, queued requests are logged and
+  expired after about 5 seconds instead of calling UFunctions concurrently
+  with the game thread. They carry the RISK badge and confirmation, and log a
+  clear reason when they refuse or cannot run. They only affect the local
+  client and send nothing to a server; use them only in private/offline host
+  lobbies.
+  - **Kill All Enemies (`op_killall`, Combat)** — requires local controller and
+    pawn, and requires the local pawn's reflected `Role` to be
+    `ROLE_Authority` (3); on clients it logs `host/offline only ... not
+    attempting` and does nothing. Walks live tracked player `PavlovPawn`
+    objects only: lobby ghosts/spectators (classes deriving from GhostPawn, or
+    names containing Ghost/Spectator), Zombie/bot classes (name containing
+    Zombie or Bot), `Default__` archetypes, the local pawn and its controller
+    pawn, and dead pawns (`bDead` true or `Health <= 0`) are skipped. For each
+    remaining target it resolves the `VHealthComponent` and calls
+    `VHealthComponent.Kill` on the game thread. Only when that native call is
+    unavailable or has no effect does it fall back to writing `Health = 0` and
+    `bDead = true` on the health component (logged as `fallback`). It does not call any zombie-specific function
+    (players only). Team Override is honored: Game Teams refuses to run if the
+    local team cannot be resolved and otherwise skips pawns whose team
+    (`PlayerState.TeamId`, pawn fallback) equals the local team or cannot be
+    resolved; Free For All treats every other tracked player as an enemy; All
+    Teammates skips everyone. Logs counts of enemies, killed, fallback,
+    no-effect, skipped team/dead/no-health plus team mode.
+  - **Instant Plant (`weapons_instantplant`, Weapons)** — requires the local
+    pawn, a live unplanted `Bomb` in Armed state (`State=1`) that is already
+    bound to a valid local hand `Controller` (the local right or left
+    `VRItemController`), host/offline authority (`Bomb.Role ==
+    ROLE_Authority`), and a `BombPlantSpot` on the map. It never fabricates
+    or modifies a controller; the local hand-controller check fails closed
+    when controllers are not resolved, and StandBy/dropped bombs are refused.
+    Resolves the nearest `BombPlantSpot` (via
+    `PavlovStatics.FindClosestBombPlantSpot` with `BombPlantSpot` scan
+    fallback) and calls `Bomb.PlantAt(Spot, bForce=true)` on the game thread
+    after resolving the `Spot`/`bForce` parameters by name (skipped and logged
+    if unresolved), skipping the hold-to-plant timer, using the bomb's
+    existing controller. Logs clearly when no local pawn, no live/Armed bomb,
+    no local controller, no plant spot, non-authority, parameters unresolved,
+    or `PlantAt` had no effect.
+  - **Plant Anywhere (`weapons_plantanywhere`, Weapons)** — works on an
+    unplanted StandBy (`State=0`) or Armed (`State=1`) bomb and requires the
+    local pawn, host/offline authority (`Bomb.Role == ROLE_Authority`), a
+    live bomb and a `BombPlantSpot`. Calls `Bomb.PlantAt(nearest
+    BombPlantSpot, bForce=true)` on the game thread regardless of the
+    player's distance to that spot. For a StandBy bomb it uses the native
+    null-controller force path; a stale controller pointer on a StandBy bomb
+    is temporarily zeroed so the helper never dereferences it. For an Armed
+    bomb whose `Controller` is null/invalid it temporarily borrows a local
+    `VRItemController` for the call; an existing valid controller is left
+    untouched. The previous Controller value is restored only if the dispatch
+    failed or the bomb did not become Planted **and** the field still holds
+    the value written; on a successful plant the native result is left
+    untouched (a stale StandBy pointer stays cleared). It does not create a
+    bomb or a plant spot, resolves UFunction parameters fail-closed, and logs
+    when the bomb is already planted, not plantable, non-authority, no spot is
+    found, parameters are unresolved, or the dispatch had no effect.
+  - **Defuse Bomb (`weapons_defuse`, Weapons)** — requires the local pawn, a
+    live bomb in Planted state (`State=2`), and host/offline authority
+    (`Bomb.Role == ROLE_Authority`). Calls `Bomb.Defuse(Defuser=local pawn,
+    bSnipped=false)` directly on the game thread without holding the defuse
+    interaction, resolving `Defuser`/`bSnipped` by name and skipping if
+    unresolved, then logs the bomb state before/after (`no effect` if it did
+    not change). Refuses and logs when no bomb exists, the bomb is not planted,
+    parameters are unresolved, or the client lacks authority.
+  - **Detonate Bomb (`weapons_detonate`, Weapons)** — requires a live bomb not
+    already `Detonated` (4) or `Defused` (5) and host/offline authority
+    (`Bomb.Role == ROLE_Authority`). Calls `Bomb.Detonate` on the game thread
+    to skip the fuse timer and logs the state before/after (`no effect` if it
+    did not change). Refuses and logs when no bomb exists, the bomb already
+    ended, or the client lacks authority.
+  - **Give Bomb (`weapons_givebomb`, Weapons)** — requires the local pawn, a
+    live unplanted bomb in a non-terminal state (not Planted=2; StandBy=0 and
+    Armed=1 are accepted), and host/offline authority (local pawn `Role ==
+    ROLE_Authority`=3). Refuses with a log on clients. Also refuses if the
+    resolved `PavlovPawn.GiveBomb` UFunction carries Net/NetReliable RPC flags
+    (checked from `uf.flags`) or if its `Bomb` parameter cannot be resolved.
+    Calls `PavlovPawn.GiveBomb(bomb)` on the local pawn on the game thread
+    (local inventory bomb-slot path), then calls `PavlovPawn.IsCarryingBomb`
+    and logs dispatched/carrying plus the local pawn role and bomb state
+    before/after. Logs clearly when no bomb/local pawn exists, the bomb is
+    planted or the state cannot be given, the client is not authority, or the
+    UFunction/parameter is missing.
+
+- **Weapon Spawner fixed (`weapons_gunspawn` + `weapons_gungive`).** The
+  spawner is a 27-option dropdown (AK-47, AK-12, AK-47 Classic, M4 (Vanas),
+  AUG, AWP, M16, AR-9, SMG, MP5, P90, Uzi, Deagle, M9, 1911, Revolver,
+  SPAS-12, Sawed-Off, Auto Shotgun, Drum Shotgun, Trench Gun, SKS, Kar98,
+  Thompson, Taser, Crowbar, Knife). It resolves the selected name against raw
+  FNames in the live `PavlovGameState.SpawnableEquipment` list (exact
+  case-insensitive match first, then normalized-key fallback). **Spawn
+  Weapon** calls only the local `PavlovPawn.Give` UFunction on the game
+  thread with `EquipmentName` set to the matched raw FName, `Skin=0`,
+  `bWithAmmo=1`, `bByBuyMenu=0`. All four parameter offsets are resolved by
+  name and the call fails closed if any is unresolved; `Give` itself is also
+  refused if its UFunction carries Net/NetReliable RPC flags. No `ServerGive`,
+  `Buy`, `ServerBuy` or other NetServer RPC is invoked anywhere in the client,
+  avoiding the server-call path that can disconnect online clients. The native
+  `Give` implementation only builds the weapon for a local pawn with
+  `ROLE_Authority`; it logs the dispatched result, the local pawn `Role` (with
+  a `host/offline only` note when not `ROLE_Authority`) and local `VRGun` count
+  before/after (`count unchanged` if no new gun appeared). It needs a round
+  whose `SpawnableEquipment` list contains the selected weapon; the
+  boot/ghost menu has an empty list and logs that.
+
+- **Vehicle Spawner fixed (`weapons_vehicle` + `weapons_vehiclespawn`).**
+  10-option dropdown (Panzer IV, Sherman, T-34, Tiger, ATV, Truck,
+  Kubelwagen, Willys Jeep, Willys (Soviet), Motorcycle). Resolves the live
+  authority game mode via `PavlovGameState.AuthorityGameMode` (accepting
+  Blueprint `PavlovGameMode` subclasses such as `BaseGameMode_C`,
+  `PushGamemode_C`, `TTTv2GameMode_C`, ...; rejects `Default__` archetypes),
+  with a fallback scan for a live instance whose class chain is-a
+  `PavlovGameMode`. It reads raw FNames from `PavlovGameState.VehicleInfoMap`
+  and preserves the exact FName spelling and number while matching options
+  with normalized aliases. **Spawn Vehicle** refuses to attempt unless the
+  resolved game mode's `Role` is exactly `ROLE_Authority` (3) (unknown role
+  fails closed), logging `host/offline only ... to avoid client desync`; it
+  also refuses and logs when the mode's `bAllowVehicles` is false. Primary
+  call: `PavlovGameMode.SpawnVehicleForPawn(localPawn, vehicleFName)` on the
+  game thread, checking its boolean return; all parameters (`Pawn`, `Vehicle`,
+  `ReturnValue`) are resolved by name and the call is skipped if unresolved.
+  Fallback (if the primary is missing or returns false):
+  `PavlovGameMode.SpawnVehicle(SpawnTransform, vehicleFName)` with a world
+  transform built 2.5 m in front of the local pawn, 30 cm up; its
+  `SpawnTransform`, `VehicleID` and `ReturnValue` offsets are also resolved by
+  name and skipped if unresolved.
+  There is no `Pavlov_GameLogic.SpawnVehicle` call. It logs clearly when
+  `AuthorityGameMode`/`VehicleInfoMap` is missing, no matching vehicle is
+  available (for example outside a vehicle-capable round), the local
+  transform cannot be read for the fallback, or neither call confirms the
+  spawn.
+
+- **Dropdown rows (9).** Option rows that used to cycle on trigger click now
+  open a popup list anchored to the row: 7 options visible at a time, mouse
+  wheel / right thumbstick scrolling, draggable scrollbar, `<` / `>` pager
+  with an `n-m / total` counter, selected-option dot and click-to-choose.
+  Outside clicks close the popup without reaching the rows underneath; the
+  footer keeps describing the owning mod and its full description while open.
+
+- **Sliders reworked (43 rows).** Every slider now has `-` / `+` step
+  buttons, a clickable and draggable track with knob and fill, a `DEF` reset
+  button, a live value plus `def <default>` hint, and `min`/`max` labels
+  under the track. Double-clicking the track resets to the default; dragging
+  jumps the value (with smooth knob/fill animation when not dragging); the
+  mouse wheel or right thumbstick over the slider cluster fine-steps by one
+  step. The default position is marked with a tick on the track.
+
 ## What's new in v0.2.9
 
 Feature, reliability and live-checked overlay update. The curated registry is
@@ -675,9 +873,12 @@ baseline restore.
 
 ## Live validation status
 
-Validated live in a headset against `com.vankrupt.pavlov` (spawn-time load,
-Quest 3S / Android 14). The v0.2.9 live session ran in the boot/main menu, not
-a round, so in-round gameplay remains offline/static validated.
+Earlier releases (v0.2.x) were validated live in a headset against
+`com.vankrupt.pavlov` (spawn-time load, Quest 3S / Android 14). The v0.2.9 live
+session ran in the boot/main menu, not a round, so in-round gameplay remains
+offline/static validated. **v0.3.0 was not live-tested** — no headset/live
+testing was performed for this release, and the rows for v0.2.x below are
+historical and do not certify the v0.3.0 build.
 
 | Area | Status |
 |---|---|
@@ -698,9 +899,32 @@ a round, so in-round gameplay remains offline/static validated.
 | v0.2.9 in-round features: weapon/vehicle spawn confirmation, in-round stick flight/restore, Infinite Ammo on a held gun, Name Spoofer UTF-16 rewrite on an active name, ESP boxes/skeleton on players, in-match aimbot fire override, physical left-Y press | Offline/static validated only; the boot/ghost menu has `BP_PavlovGhost_C`, no held gun, empty GameState lists and no other active player names, so a private/offline round is still needed |
 | Gameplay cost with Aimbot active in lobby (menu closed): ~71.5 FPS vs ~73.7 FPS idle | Verified live |
 | ESP markers/skeletons, aimbot / silent aim, bullet damage/penetration, held-gun and magazine mods, health/armor mods | Implemented via reflected fields and live-linked bullet/skeleton paths; pending a real private match because the tested lobby only had ghost pawns (no `AvatarComp`, no held guns, no live bullets, only a ~999 m ghost outside the FOV/distance clamp) |
+| v0.3.0 final build: stripped library size / MD5 / SHA-256, exports and static ELF checks | Verified offline (Release arm64 build + static audit); **not live-tested** against the Pavlov 1.0.33 update — `fireHooked`/`pumpHooked`/overlay visibility are unconfirmed live for this build |
+| v0.3.0 registry/UI: 9-category sidebar (131 mods), 9 dropdown rows (Theme 14 options including ME Red and Void), 43 slider rows (`-`/`+`/track/`DEF`, double-click reset, wheel fine-step) | Static/build verified only — no live headset test performed for this release |
+| v0.3.0 spawners: Weapon Spawner local `PavlovPawn.Give` only (no `ServerGive`/`Buy`/`ServerBuy`), Vehicle Spawner `AuthorityGameMode` -> `VehicleInfoMap` -> `SpawnVehicleForPawn` -> `SpawnVehicle` (host/offline authority required) | Static/build verified only — actual spawns require a round and were not live-tested |
+| v0.3.0 OP actions: `op_killall`, `weapons_instantplant`, `weapons_plantanywhere`, `weapons_defuse`, `weapons_detonate`, `weapons_givebomb` (host/offline authority gates; game-thread ProcessEvent pump only) | Static/build verified only — not live-tested in a round |
+| v0.3.0 in-round gameplay (actual weapon/vehicle spawn confirmation, plant/defuse/detonate/give-bomb effects, Kill All on real players, VR dropdown/slider input, final-build hooks after the Pavlov 1.0.33 update) | Not live-tested for this release (explicitly offline/static validation only); requires a private/offline round |
 
 ## Safety model
 
+- **Private / offline lobbies only.** The menu is for private/offline lobbies.
+  Modifying online games can get your account banned. Use **Disable All Mods**
+  or **Panic Disable & Close** before leaving a session.
+- **Client-side local-only.** The menu runs inside your local
+  `com.vankrupt.pavlov` client and makes no network requests. The Weapon
+  Spawner calls only the local `PavlovPawn.Give` (no `ServerGive`, `Buy`,
+  `ServerBuy` or other NetServer RPC anywhere in the client), and the Vehicle
+  Spawner calls only the local `PavlovGameMode` functions.
+- **Authority-gated actions only take effect for the host/offline.**
+  `op_killall`, `weapons_instantplant`, `weapons_plantanywhere`,
+  `weapons_defuse`, `weapons_detonate`, `weapons_givebomb` and the Vehicle
+  Spawner explicitly require `ROLE_Authority` (Role 3) on the local pawn, bomb
+  or resolved game mode and refuse/log on non-authority clients. The Weapon
+  Spawner calls the local `PavlovPawn.Give` only (the native implementation
+  builds the weapon only for an authority pawn) and logs the local role /
+  host-offline hint plus the `VRGun` count before/after, so non-authority
+  sessions show `count unchanged`. Use all of them only in private/offline
+  lobbies where your client is host.
 - **Spawn-time load only.** `frida/pavlov_test.py` force-stops the game by
   default and loads the library while Pavlov is paused at spawn, before
   Unreal creates its OpenXR session. Do not inject into an already-running
@@ -732,8 +956,8 @@ a round, so in-round gameplay remains offline/static validated.
 pavlov-menu/
   native/
     xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + dual per-eye ESP renderers
-    menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 9 categories, themes, paged lists)
-    menu_mods.cpp    Curated mod/category registry (9 categories, 125 mods)
+    menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 9 categories, dropdowns, minus/plus/DEF sliders, themes, paged lists)
+    menu_mods.cpp    Curated mod/category registry (9 categories, 131 mods)
     ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, spawners, name spoofer, diagnostics
   frida/
     pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan hooks + fire hook (+0x4667e68) + game-thread pump hook (+0x645d044)
@@ -944,12 +1168,12 @@ written.
 
 ## Offline validation
 
-- Clean arm64-v8a build succeeds with zero warnings; required exports verified
-  with `llvm-nm` (`pv_game_pump`, `pv_pump_hook_ready` included).
-- `python tools/check_mods.py`: 9 categories, 125 mods, no duplicate/bad ids,
+- Clean arm64-v8a Release build succeeds with zero warnings; required exports
+  verified with `llvm-nm` (`pv_game_pump`, `pv_pump_hook_ready`,
+  `pv_process_event_addr`, `pv_set_pump_target` included).
+- `python tools/check_mods.py`: 9 categories, 131 mods, no duplicate/bad ids,
   no short descriptions.
 - `node --check frida/pavlov_spawn.js` passes.
-- Offline synthetic UE scanner/reflection simulation (`ue_sim.py`) passes.
 - Static v0.2.6 audit: all 19 new mod IDs are present in both the registry and
   SDK, every gameplay registry ID is referenced by `ue_sdk.cpp`, 29 reflected
   properties exist in the offline class dump, and the new gun/mag, bullet,
@@ -978,6 +1202,20 @@ written.
   `VRGunState` ammo rewrite/magazine fallback, `PlayerNamePrivate` UTF-16
   spoof/restore wiring, ESP real-data-only cleanup, left-Y binding/footer,
   final library size/hashes and the v0.2.9 README section.
+- Static v0.3.0 audit (run after the final rebuild): checks the 9-category /
+  131-mod registry split, the six new OP action IDs and game-thread routing,
+  9 dropdown rows (27 weapon / 10 vehicle / 14 theme options), 43 sliders, the
+  local-only Weapon Spawner (`PavlovPawn.Give`, no `ServerGive`/`Buy`/
+  `ServerBuy`), the Vehicle Spawner (`AuthorityGameMode`, `VehicleInfoMap`,
+  `SpawnVehicleForPawn` -> `SpawnVehicle`, no `Pavlov_GameLogic.SpawnVehicle`
+  call), fail-closed UFunction parameter resolution, the game-thread-only
+  pump (no tick fallback), final build exports/size/MD5/SHA-256 and the
+  release zip layout. Final v0.3.0 stripped library (`build.ps1` Release
+  arm64, 2026-12-23): **1,158,856 bytes**, MD5
+  `7ff78fbc9efcb87846e5b03a068409d9`, SHA-256
+  `43db622257c868a3eb47885553bc1c54a7f8ebace610976c34c83a06c175e815`;
+  unstripped `libIIPavlovMenu.so` 10,895,096 bytes. No live device/round
+  result exists for v0.3.0: live validation is pending.
 - v0.2.3 through v0.2.6 were not tested on a live device (compile, static
   checks and offline simulation only). For v0.2.7, startup/hook attach, menu
   rendering and the combat status line (`fire=0/0/0 fh=1`) were verified live
@@ -988,11 +1226,13 @@ written.
   Fly Mode `SetMovementMode` start/stop call, cycle/action routing, spawn
   queue -> game-thread pump dispatch and the boot/ghost-menu ESP/Aimbot
   status toggles were verified live; in-round gameplay features listed as not
-  live-verified above still need a private/offline round.
+  live-verified above still need a private/offline round. **v0.3.0 was not
+  live-tested at all** (no headset/live testing was run for this release);
+  all v0.3.0 status above is static/build verified only.
 
 ## Release artifacts
 
-For the `pavlov-v0.2.9` pre-release:
+For the `pavlov-v0.3.0` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)
