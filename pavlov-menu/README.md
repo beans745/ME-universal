@@ -10,6 +10,120 @@ injector. The in-VR menu is branded **ME (Pavlov)**.
 > account banned. Use **Disable All Mods** / **Panic Disable & Close** before
 > leaving a session.
 
+## What's new in v0.4.0
+
+> **Verification status:** v0.4.0 is static/build-verified only. No headset
+> live testing was performed for this release; overlay rendering, the
+> ME Red glass + kinetic UI, world-space resize, the new ESP styles and every
+> new gameplay handler still need confirmation in a private/offline lobby.
+
+Menu visual overhaul, world-space resize, 51 added rows and an audit pass over
+the existing mods. The curated registry is now **9 categories / 180 mods**
+(was 9 / 131): Main, Player (24), Movement (20), Combat (25), Weapons (49),
+Visuals (22), Enemies (7), Engine (6) and Settings (27). Row mix: 71 toggles,
+6 cycle rows, 13 dropdown rows, 68 sliders and 22 action rows. `ui_large` and
+the inert `ui_sounds` row were retired (resize/scale and a real feedback pulse
+replace them) for +51 added / -2 removed = 49 net-new rows.
+
+- **ME Red glass + kinetic visuals (menu_ui).** Default ME Red theme now drives
+  dark red-tinted glass cards with gradient borders, a top sheen, subtle
+  vignette and a slow scanline sweep; interactive ME logo/pulse; capped ember
+  particle layer (28 particles max) and red-accented selection, slider fill
+  and dropdown highlight. Hover, press, toggle knob, slider knob/fill, sidebar
+  selection, category-switch fade, panel reveal fade and dropdown open all use
+  eased motion driven by frame time. `ui_animate` off snaps everything to its
+  final state. Hitboxes stay at final layout coordinates during animations.
+- **World-space resize + UI scale.** New Settings rows:
+  - `ui_width` Panel Width (0.80-1.80 m, default 1.10): continuous panel
+    width. The bottom-right corner grip is a world-space drag handle: press
+    the trigger on it and pull away from or toward the panel centre to grow or
+    shrink the quad at its fixed 5:3 aspect. The drag is latched while the
+    trigger is held (the ray may leave the quad), clicks underneath and game
+    action are suppressed during the drag, and release restores normal pointer
+    routing. Only the quad size changes; the 1600x960 swapchain is reused.
+  - `ui_scale` UI Scale (0.80-1.20x, default 1.0): scales text, row footprint
+    and page capacity so density visibly changes without overlap.
+  - `ui_glow` Accent Glow (0-1.5x, default 1.0): scales accent glows, sheen
+    and border brightness.
+  - `ui_activeonly` Show Active Only, `ui_sort` Sort Mods (Registry Order /
+    Active First / A-Z), `ui_activecount` Active Count Badge, `ui_feedback`
+    UI Feedback Pulse (press pulse, action flash and transient toast; visual
+    only, no controller haptics).
+  - `ui_reset_combat` Reset Combat & Enemies, `ui_reset_weapons` Reset
+    Weapons, `ui_reset_visuals` Reset Visuals: scoped reset actions for their
+    category groups; Disable All Mods remains the full reset.
+- **Overlay render pacing.** The 40 Hz menu render gate is removed; the menu
+  renders at the headset display rate so eased animations stay smooth. Open
+  visibility hooks reset timing and drag state on show/hide/toggle/close/stop.
+- **Player rows (10):** Health Regeneration (HP/s toward MaxHealth while
+  alive), Max Health (0.5x-5x), Damage Taken (0x-2x multiplier), Fall Damage
+  Scale (0x-3x on `PavlovMovementComponent.FallDamage`), Footstep Interval
+  (0.25x-4x on `FootStepInterval`/`MinFootStepInterval`), Motion Vignette
+  Scale, Left-Handed Mode, Armor Regeneration, Player Height Offset,
+  Teleport Fade Duration. Driven fields capture a baseline and restore it when
+  returned to default or disabled.
+- **Movement rows (2):** Jump Height (0.25x-3x `JumpZVelocity`) and
+  Extra Jumps (Off / 2 / 3 / 5 jumps by overriding `Character.JumpMaxCount`
+  while active; Off restores the baseline. Pavlov has no built-in jump input,
+  so it needs a jump keybind or game-side input).
+- **Combat rows (4):** Bullet Gravity (0x-3x on local projectiles), Aim Only
+  While Firing (aim assist only acts while the trigger is held), Aim Lead
+  Factor (0x-3x on the lead-prediction distance), Aim FOV Ring (overlay ring
+  around view centre matching the Aimbot FOV angle; hidden at 180 degrees and
+  above where targeting is 360-style). Aim FOV Ring works with Player ESP off.
+- **Weapons rows (10):** Recoil Pitch, Recoil Lateral, Recoil Translation,
+  Pivot Recoil Pitch, Pivot Recoil Yaw, Recoil Curve, Burst Spacing, Pocket All
+  Magazines, Refill Held Weapon (game-thread action) and Give Starter Kit
+  (game-thread action giving the local pawn a starter loadout via the same
+  local-only `PavlovPawn.Give` path as Weapon Spawner).
+- **Enemies rows (3):** Enemy Speed (scales tracked enemy movement speed),
+  Strip Enemy Armor (drives tracked enemy armor to zero while active) and Kill
+  Nearest Enemy (game-thread action that applies damage to the nearest tracked
+  enemy). All target-side modifications are local and only act on other
+  players already discovered by the private-lobby tracker.
+- **Engine rows (3):** Log Binding Coverage (logs which optional fields
+  resolved), Log Tracked Players (one line per tracked player to logcat) and
+  Rebind Local Player (re-resolves local pawn/components immediately; refused
+  while any mod is active).
+- **ESP style rows (9):** Box Style (Full Box / Corners / Minimal), Box Fill
+  (translucent fill inside the ESP box), ESP Tracers (thin lower-view-centre
+  line to each marker), ESP Head Ring (ring at the projected head), Distance
+  Unit (Meters / Feet), Health Numbers (numeric HP beside the health bar), Enemy
+  Color (Red / Amber / Cyan / Magenta / Green palette), ESP Opacity (0.25-1.0
+  global ESP alpha) and ESP Text Scale (0.75x-1.5x for names, distance and HP
+  numbers). All are per-eye overlay-only and respect the existing vertex
+  budgets and distance fade.
+- **Dropdown expansion (13 rows).** Four new dropdowns join the nine v0.3.0
+  ones (Name Spoofer 5, Aim Bone 4, Target Priority 3, Weapon Spawner 27,
+  Vehicle Spawner 10, Team Override 3, Theme 14, UI Style 7, Mods Per Page 3):
+  ESP Box Style (3), ESP Distance Unit (2), ESP Enemy Color (5) and Sort Mods
+  (3). Fire Rate (6) and Burst Count (6) stay inline cycle rows.
+- **Audit and lag fixes across existing mods:**
+  - `PropCacheKey` now stores its property name inline (length-bounded copy)
+    with a class+name hash, removing the per-lookup string key and heap
+    allocation from the reflection cache hot path.
+  - Bullet scans reject duplicate actors with an O(1) scratch set instead of a
+    linear walk over the cache for every candidate object.
+  - ESP/aim target scratch vectors are reused across ticks instead of
+    reallocating/regrowing every frame; transparent `state_locked`,
+    `toggle_locked` and `slider_value_locked` lookups avoid temporary
+    `std::string` construction in per-tick handlers.
+  - Per-second regeneration uses a wall-clock frame delta, so enabling a
+    regen slider no longer produces a one-frame spike.
+  - Field restore logic only writes a baseline back when the field still
+    holds the value we last drove, so game-side changes are not overwritten on
+    disable. God Mode releases its Health hold before regeneration runs; Max
+    Health, Damage Taken, Fall Damage Scale, Recoil and Pivot Recoil restore
+    their captured baselines.
+  - Fast-bolt disable no longer zeroes live `BoltReleaseTimer` / `SlideTimer`
+    countdown fields (which could freeze an in-flight bolt cycle); only the
+    captured config durations are restored.
+  - `engine_exec_test` now performs a fresh reflection scan and report rebuild
+    instead of being a no-op once the SDK has initialised.
+- **Not live-tested.** As with v0.3.0, nothing in v0.4.0 has been run in a
+  headset; treat overlay visuals, pointer/resize feel and every new gameplay
+  handler as pending private/offline lobby confirmation.
+
 ## What's new in v0.3.0
 
 > **Verification status:** v0.3.0 is static/build-verified only. No headset
@@ -876,9 +990,9 @@ baseline restore.
 Earlier releases (v0.2.x) were validated live in a headset against
 `com.vankrupt.pavlov` (spawn-time load, Quest 3S / Android 14). The v0.2.9 live
 session ran in the boot/main menu, not a round, so in-round gameplay remains
-offline/static validated. **v0.3.0 was not live-tested** — no headset/live
-testing was performed for this release, and the rows for v0.2.x below are
-historical and do not certify the v0.3.0 build.
+offline/static validated. **v0.3.0 and v0.4.0 were not live-tested** — no
+headset/live testing was performed for either release, and the rows for
+v0.2.x below are historical and do not certify the v0.3.0 or v0.4.0 builds.
 
 | Area | Status |
 |---|---|
@@ -904,6 +1018,10 @@ historical and do not certify the v0.3.0 build.
 | v0.3.0 spawners: Weapon Spawner local `PavlovPawn.Give` only (no `ServerGive`/`Buy`/`ServerBuy`), Vehicle Spawner `AuthorityGameMode` -> `VehicleInfoMap` -> `SpawnVehicleForPawn` -> `SpawnVehicle` (host/offline authority required) | Static/build verified only — actual spawns require a round and were not live-tested |
 | v0.3.0 OP actions: `op_killall`, `weapons_instantplant`, `weapons_plantanywhere`, `weapons_defuse`, `weapons_detonate`, `weapons_givebomb` (host/offline authority gates; game-thread ProcessEvent pump only) | Static/build verified only — not live-tested in a round |
 | v0.3.0 in-round gameplay (actual weapon/vehicle spawn confirmation, plant/defuse/detonate/give-bomb effects, Kill All on real players, VR dropdown/slider input, final-build hooks after the Pavlov 1.0.33 update) | Not live-tested for this release (explicitly offline/static validation only); requires a private/offline round |
+| v0.4.0 final build: stripped library size / MD5 / SHA-256, exports and static ELF checks | Verified offline (Release arm64 build, zero warnings + static audit); **not live-tested** |
+| v0.4.0 menu overhaul: ME Red glass + kinetic UI, eased hover/press/page/reveal/dropdown motion, capped particle layer, feedback toast, 9-category sidebar (180 mods), 13 dropdown rows, 68 sliders, 22 actions | Static/build verified only — no headset test performed |
+| v0.4.0 world-space resize: corner grip drag (0.80-1.80 m, 5:3 preserved), `ui_scale` / `ui_glow`, active-only / sort / active-count / feedback pulse, scoped reset actions, 40 Hz gate removal | Static/build verified only — pointer feel and resize drag require a headset |
+| v0.4.0 new mods (51 added rows: player, movement, combat, weapons, enemies, engine, ESP style rows) and SDK audit/lag fixes | Static/build verified only — none live-tested in a round |
 
 ## Safety model
 
@@ -956,8 +1074,8 @@ historical and do not certify the v0.3.0 build.
 pavlov-menu/
   native/
     xr_overlay.cpp   OpenXR interception, merged bindings, Vulkan/GLES menu + dual per-eye ESP renderers
-    menu_ui.cpp      Dear ImGui menu (ME (Pavlov), Main dashboard, 9 categories, dropdowns, minus/plus/DEF sliders, themes, paged lists)
-    menu_mods.cpp    Curated mod/category registry (9 categories, 131 mods)
+    menu_ui.cpp      Dear ImGui menu (ME (Pavlov), ME Red glass + kinetic UI, Main dashboard, 9 categories, resize grip, dropdowns, minus/plus/DEF sliders, themes, paged lists)
+    menu_mods.cpp    Curated mod/category registry (9 categories, 180 mods)
     ue_sdk.cpp       UE 5.1 scanner, reflection bindings, bullet/gun/ESP/aim logic, spawners, name spoofer, diagnostics
   frida/
     pavlov_spawn.js  Spawn-time Frida loader + OpenXR/Vulkan hooks + fire hook (+0x4667e68) + game-thread pump hook (+0x645d044)
@@ -1171,9 +1289,23 @@ written.
 - Clean arm64-v8a Release build succeeds with zero warnings; required exports
   verified with `llvm-nm` (`pv_game_pump`, `pv_pump_hook_ready`,
   `pv_process_event_addr`, `pv_set_pump_target` included).
-- `python tools/check_mods.py`: 9 categories, 131 mods, no duplicate/bad ids,
+- `python tools/check_mods.py`: 9 categories, 180 mods, no duplicate/bad ids,
   no short descriptions.
 - `node --check frida/pavlov_spawn.js` passes.
+- Static v0.4.0 audit (`verify_release_v040.py`): checks the 9-category /
+  180-mod registry split (71 toggles + 6 cycle rows + 13 dropdowns + 68
+  sliders + 22 actions, per-category counts), added/removed row IDs, all 13
+  dropdown option counts, new Settings and ESP-style registry rows, the v0.4
+  UI/overlay API wiring (`panel_width`, `set_panel_width`,
+  `resize_handle_rect`, `resize_dragging`, `on_visibility_changed`), overlay
+  resize-drag capture and removal of the 40 Hz menu gate, ESP style drawing
+  hooks, README v0.4.0 text, final build exports/size/MD5/SHA-256 and the
+  release zip layout. Final v0.4.0 stripped library (`build.ps1` Release arm64,
+  2026-12-23): **1,253,224 bytes**, MD5
+  `6b280525b1f5593144fd0f94c883e6ee`, SHA-256
+  `cfa9c80508cef71dd9d7753b5a2a078c94e739fcbad4ef0112beb1f3ab21a494`;
+  unstripped `libIIPavlovMenu.so` 11,848,088 bytes. No live device/round result
+  exists for v0.4.0: live validation is pending.
 - Static v0.2.6 audit: all 19 new mod IDs are present in both the registry and
   SDK, every gameplay registry ID is referenced by `ue_sdk.cpp`, 29 reflected
   properties exist in the offline class dump, and the new gun/mag, bullet,
@@ -1226,13 +1358,13 @@ written.
   Fly Mode `SetMovementMode` start/stop call, cycle/action routing, spawn
   queue -> game-thread pump dispatch and the boot/ghost-menu ESP/Aimbot
   status toggles were verified live; in-round gameplay features listed as not
-  live-verified above still need a private/offline round. **v0.3.0 was not
-  live-tested at all** (no headset/live testing was run for this release);
-  all v0.3.0 status above is static/build verified only.
+  live-verified above still need a private/offline round. **v0.3.0 and v0.4.0
+  were not live-tested at all** (no headset/live testing was run for either
+  release); all v0.3.0 and v0.4.0 status above is static/build verified only.
 
 ## Release artifacts
 
-For the `pavlov-v0.3.0` pre-release:
+For the `pavlov-v0.4.0` pre-release:
 
 - `libIIPavlovMenu.so` (stripped arm64-v8a library)
 - `pavlov_spawn.js` (spawn-time loader)

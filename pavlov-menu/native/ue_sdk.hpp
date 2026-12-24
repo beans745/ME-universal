@@ -54,6 +54,7 @@ const char* probe_report();  // cached multi-line diagnostic report
 const char* run_probe();     // forces a fresh UE runtime scan and returns the report
 
 struct EspStyle {
+    bool enabled = false;      // master Player ESP toggle (gates marker drawing)
     bool names = false;
     bool distance = false;
     bool health = false;
@@ -61,12 +62,25 @@ struct EspStyle {
     bool boxes = false;
     bool lines = false;
     bool skeleton = false;
+    // v0.4.0 visual options (overlay-only decorations).
+    int boxStyle = 0;          // 0 full box, 1 corner brackets, 2 minimal
+    bool tracers = false;      // line from lower view centre to each target
+    bool headRing = false;     // ring at the head position
+    int distanceUnit = 0;      // 0 metres, 1 feet
+    bool healthNumbers = false;  // numeric current health beside the bar
+    int enemyColor = 0;        // 0 red, 1 amber, 2 cyan, 3 magenta, 4 green
+    float alpha = 0.9f;        // global marker opacity
+    float textScale = 1.0f;    // marker text size multiplier
+    bool boxFill = false;      // translucent box fill
+    bool aimFovCircle = false; // FOV cone ring for aimbot
+    float aimFovDeg = 25.f;
 };
 
 // ESP support. esp_active() is safe to call every frame; esp_targets() copies
 // the latest world-space markers into the caller's buffer; esp_style() returns
 // which optional marker decorations are enabled in the menu.
 bool esp_active();
+bool aim_fov_ring_active();
 EspStyle esp_style();
 int esp_targets(EspTarget* out, int maxTargets);
 int esp_count();

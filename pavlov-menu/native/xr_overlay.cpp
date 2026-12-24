@@ -165,6 +165,26 @@ float g_panelWidth = 1.10f, g_renderMs = 0;
 float g_scrollAccum = 0;
 unsigned g_inputClicks = 0, g_toggleCount = 0, g_frames = 0;
 std::chrono::steady_clock::time_point g_lastInputPoll{};
+// v0.4.0 world-space resize: dragging the menu's corner grip maps pointer
+// distance from the panel centre onto panel width. The latch keeps the drag
+// alive while the trigger is held even if the ray leaves the panel quad.
+bool g_resizeDrag = false, g_resizePrevSimDown = false;
+float g_resizeStartWidth = 1.10f, g_resizeStartDist = 1.f;
+float g_ptrX = -FLT_MAX, g_ptrY = -FLT_MAX;
+float g_ptrPlaneX = 0.f, g_ptrPlaneY = 0.f;
+
+void on_menu_visibility(bool visible) {
+    pvui::on_visibility_changed(visible);
+    if (visible) {
+        g_lastTime = 0;  // first rendered frame uses a nominal delta, not the gap
+    } else {
+        g_resizeDrag = false;
+        g_resizePrevSimDown = false;
+        pvui::set_resize_dragging(false);
+        g_ptrX = g_ptrY = -FLT_MAX;
+        g_ptrPlaneX = g_ptrPlaneY = 0.f;
+    }
+}
 
 #define PV_XR_FUNCTIONS(X) \
     X(GetSystemProperties) X(CreateSession) X(DestroySession) X(DestroyInstance) X(EndFrame) X(PollEvent) \
@@ -301,6 +321,10 @@ void cleanup() {
     g_espRenderMs = 0;
     g_espFailed = false;
     g_espFrameReady = false;
+    g_resizeDrag = false;
+    g_resizePrevSimDown = false;
+    g_ptrX = g_ptrY = -FLT_MAX;
+    g_ptrPlaneX = g_ptrPlaneY = 0.f;
     // Only the overlay owns its own action spaces; game spaces belong to the
     // game/session and are merely forgotten here so we never double-destroy.
     for (XrSpace* space : {&g_ownLeftGripSpace, &g_ownLeftAimSpace, &g_ownRightGripSpace, &g_ownRightAimSpace,
@@ -955,6 +979,15 @@ constexpr ImU32 kEspHpLowRgb = IM_COL32(255, 80, 80, 255);
 constexpr ImU32 kEspInkRgb = IM_COL32(0, 0, 0, 255);
 constexpr ImU32 kEspPillRgb = IM_COL32(4, 6, 10, 255);
 constexpr ImU32 kEspDistanceRgb = IM_COL32(232, 238, 250, 255);
+constexpr ImU32 kEspAimFovRgb = IM_COL32(255, 96, 104, 255);
+// visuals_espcolor cycle: red, amber, cyan, magenta, green.
+constexpr ImU32 kEspEnemyPalette[5] = {
+    kEspEnemyRgb,
+    IM_COL32(255, 196, 84, 255),
+    IM_COL32(86, 214, 255, 255),
+    IM_COL32(226, 110, 255, 255),
+    IM_COL32(110, 232, 140, 255),
+};
 
 ImU32 esp_col(ImU32 rgb, int alpha) {
     const int a = std::clamp(alpha, 0, 255);
@@ -1264,7 +1297,10 @@ void capture_esp_snapshot() {
     s.style = pvsdk::esp_style();
     s.count = 0;
     s.anyVisible = false;
-    const int n = std::clamp(pvsdk::esp_targets(g_espRawTargets, kEspMaxTargets), 0, kEspMaxTargets);
+    const int requested = s.style.enabled
+                                  ? std::clamp(pvsdk::esp_targets(g_espRawTargets, kEspMaxTargets), 0, kEspMaxTargets)
+                                  : 0;
+    const int n = requested;
     for (int i = 0; i < n; ++i) {
         const pvsdk::EspTarget& src = g_espRawTargets[i];
         const bool headOk = esp_vec3_finite(src.head);
@@ -1318,8 +1354,15 @@ void capture_esp_snapshot() {
 int esp_estimate_cost(const EspTargetView& t, const EspScreenBox& box, const pvsdk::EspStyle& st, bool rich) {
     int cost = 24;  // marker dot / base overhead
     if (st.lines) cost += 36;
-    if (st.boxes && box.haveBoth) cost += rich ? 150 : 120;
+    if (st.tracers) cost += 36;
+    if (st.boxes && box.haveBoth) {
+        cost += rich ? 150 : 120;
+        if (st.boxFill && rich) cost += 12;
+        if (st.boxStyle == 2) cost -= 40;
+    }
+    if (st.headRing) cost += 60;
     if (st.health && t.maxHealth > 0.01f) cost += rich ? 56 : 28;
+    if (st.healthNumbers && st.health && t.maxHealth > 0.01f) cost += 60;
     if (st.skeleton && t.boneCount > 1) {
         cost += t.boneCount * (rich ? 22 : 12);
         if (rich) cost += t.boneCount * 6;
@@ -1337,17 +1380,20 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
     const float bx0 = cx - bw * 0.5f, bx1 = cx + bw * 0.5f;
     const bool isDead = t.dead;
     const float fade = esp_distance_fade(t.distance);
-    const float strength = fade * (isDead ? 0.74f : 1.f);
+    const float opacity = std::clamp(st.alpha, 0.25f, 1.0f);
+    const float textScale = std::clamp(st.textScale, 0.75f, 1.5f);
+    const float strength = fade * opacity * (isDead ? 0.74f : 1.f);
     const float textFade = 0.62f + 0.38f * fade;
-    const ImU32 rgb = isDead ? kEspDeadRgb : ((st.teamColors && !t.enemy) ? kEspTeamRgb : kEspEnemyRgb);
+    const ImU32 enemyRgb = kEspEnemyPalette[std::clamp(st.enemyColor, 0, 4)];
+    const ImU32 rgb = isDead ? kEspDeadRgb : ((st.teamColors && !t.enemy) ? kEspTeamRgb : enemyRgb);
     auto col = [&](int alpha) {
         return esp_col(rgb, int(std::lround(std::clamp(float(alpha) * strength, 0.f, 255.f))));
     };
     auto ink = [&](int alpha) {
-        return esp_col(kEspInkRgb, int(std::lround(std::clamp(float(alpha) * fade, 0.f, 255.f))));
+        return esp_col(kEspInkRgb, int(std::lround(std::clamp(float(alpha) * fade * opacity, 0.f, 255.f))));
     };
     auto pill = [&](int alpha) {
-        return esp_col(kEspPillRgb, int(std::lround(std::clamp(float(alpha) * fade, 0.f, 255.f))));
+        return esp_col(kEspPillRgb, int(std::lround(std::clamp(float(alpha) * fade * opacity, 0.f, 255.f))));
     };
 
     // Tracer from the bottom-centre of the view to the upper chest, fading in
@@ -1365,10 +1411,32 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
             dl->AddLine(p2, b, col(110), thick);
         }
     }
+    // Dedicated ESP Tracers toggle: thin line from lower view centre straight
+    // to marker centre, independent of the older line-list styling.
+    if (st.tracers) {
+        const ImVec2 a{W * 0.5f, H - 14.f * ps};
+        const ImVec2 b{cx, top + h * 0.5f};
+        const float dx = b.x - a.x, dy = b.y - a.y;
+        if (dx * dx + dy * dy > (16.f * ps) * (16.f * ps)) {
+            const float thick = 1.0f * ps;
+            if (rich) dl->AddLine(a, b, ink(96), thick * 2.4f);
+            dl->AddLine(a, b, col(128), thick);
+            dl->AddCircleFilled(b, 1.8f * ps, col(190), 8);
+        }
+    }
+
+    // ESP Head Ring: marker ring around the projected head bone position.
+    if (st.headRing && okH) {
+        const float rr = std::clamp(h * 0.075f, 5.f * ps, 16.f * ps);
+        const int segs = rich ? 20 : 12;
+        if (rich) dl->AddCircle({hx, hy}, rr + 2.f * ps, ink(120), segs, 2.6f * ps);
+        dl->AddCircle({hx, hy}, rr, col(226), segs, 1.5f * ps);
+        if (rich) dl->AddCircleFilled({hx, hy}, 1.6f * ps, col(236), 8);
+    }
 
     if (st.boxes && box.haveBoth) {
-        // Soft gradient fill for contrast against bright or busy backgrounds;
-        // skipped for tiny boxes and when the vertex budget is tight.
+        // Optional translucent fill (visuals_espboxfill) plus the original soft
+        // top-to-bottom gradient for readable contrast on busy backgrounds.
         if (rich && h >= 26.f * ps && bw >= 14.f * ps) {
             const ImVec2 fmin{std::max(bx0, 0.f), std::max(top, 0.f)};
             const ImVec2 fmax{std::min(bx1, W), std::min(bottom, H)};
@@ -1380,15 +1448,33 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
                 const int aBot = int(std::lround((40.f * (1.f - t1) + 10.f * t1) * strength));
                 dl->AddRectFilledMultiColor(fmin, fmax, esp_col(rgb, aTop), esp_col(rgb, aTop), esp_col(rgb, aBot),
                                             esp_col(rgb, aBot));
+                if (st.boxFill) {
+                    const int fa = int(std::lround(54.f * strength));
+                    dl->AddRectFilled(fmin, fmax, esp_col(rgb, fa));
+                }
             }
+        } else if (st.boxFill && h >= 10.f * ps && bw >= 6.f * ps) {
+            const ImVec2 fmin{std::max(bx0, 0.f), std::max(top, 0.f)};
+            const ImVec2 fmax{std::min(bx1, W), std::min(bottom, H)};
+            if (fmax.x > fmin.x && fmax.y > fmin.y)
+                dl->AddRectFilled(fmin, fmax, esp_col(rgb, int(std::lround(54.f * strength))));
         }
+        const int style = std::clamp(st.boxStyle, 0, 2);
         if (h < 34.f * ps) {
             // Tiny boxes read better as a compact outline than as brackets.
             dl->AddRect({bx0, top}, {bx1, bottom}, ink(132), 0.f, 0, 2.4f * ps);
             dl->AddRect({bx0, top}, {bx1, bottom}, col(226), 0.f, 0, 1.15f * ps);
+        } else if (style == 2) {
+            // Minimal: compact opposing brackets.
+            const float bl = std::clamp(bw * 0.18f, 7.f * ps, 14.f * ps);
+            const ImVec2 corners[2][3] = {
+                {{bx0, top + bl}, {bx0, top}, {bx0 + bl, top}},
+                {{bx1, bottom - bl}, {bx1, bottom}, {bx1 - bl, bottom}},
+            };
+            for (int k = 0; k < 2; ++k) dl->AddPolyline(corners[k], 3, ink(126), 0, 3.0f * ps);
+            for (int k = 0; k < 2; ++k) dl->AddPolyline(corners[k], 3, col(232), 0, 1.7f * ps);
         } else {
-            // Bright corner brackets over a dark halo, tied together by a
-            // hairline outline.
+            // Corner brackets over a dark halo; full style adds a hairline outline.
             const float bl = std::clamp(bw * 0.26f, 9.f * ps, 20.f * ps);
             const ImVec2 corners[4][3] = {
                 {{bx0, top + bl}, {bx0, top}, {bx0 + bl, top}},
@@ -1398,7 +1484,7 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
             };
             for (int k = 0; k < 4; ++k) dl->AddPolyline(corners[k], 3, ink(138), 0, 3.4f * ps);
             for (int k = 0; k < 4; ++k) dl->AddPolyline(corners[k], 3, col(240), 0, 1.9f * ps);
-            dl->AddRect({bx0, top}, {bx1, bottom}, col(96), 0.f, 0, 1.0f * ps);
+            if (style == 0) dl->AddRect({bx0, top}, {bx1, bottom}, col(96), 0.f, 0, 1.0f * ps);
         }
     }
 
@@ -1407,7 +1493,11 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
         const float barW = 3.4f * ps;
         const float gap = 5.f * ps;
         float barX = bx0 - gap - barW;
-        if (barX < 2.f * ps) barX = bx1 + gap;  // keep the bar visible at the left edge
+        bool barLeft = true;
+        if (barX < 2.f * ps) {
+            barX = bx1 + gap;  // keep the bar visible at the left edge
+            barLeft = false;
+        }
         if (barX + barW + 2.f * ps <= W) {
             const float pad = 1.2f * ps;
             if (rich) dl->AddRectFilled({barX - pad, top - pad}, {barX + barW + pad, bottom + pad}, ink(196), 1.8f * ps);
@@ -1418,7 +1508,18 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
                                    : frac > 0.25f ? kEspHpMidRgb
                                                  : kEspHpLowRgb;
                 dl->AddRectFilled({barX, bottom - fillH}, {barX + barW, bottom},
-                                  esp_col(hpRgb, int(std::lround(244.f * fade))), 1.2f * ps);
+                                  esp_col(hpRgb, int(std::lround(244.f * fade * opacity))), 1.2f * ps);
+            }
+            if (st.healthNumbers && font && rich) {
+                char hpTxt[16];
+                std::snprintf(hpTxt, sizeof(hpTxt), "%d", int(std::lround(frac * t.maxHealth)));
+                const float hfs = 11.f * ps * textScale;
+                const ImVec2 hts = font->CalcTextSizeA(hfs, FLT_MAX, 0.f, hpTxt);
+                float htx = barLeft ? barX - hts.x - 3.f * ps : barX + barW + 3.f * ps;
+                htx = std::clamp(htx, 2.f * ps, std::max(2.f * ps, W - hts.x - 2.f * ps));
+                const float hty = std::clamp(bottom - hts.y, 2.f * ps, std::max(2.f * ps, H - hts.y - 2.f * ps));
+                dl->AddText(font, hfs, {htx + 1.f, hty + 1.f}, ink(200), hpTxt);
+                dl->AddText(font, hfs, {htx, hty}, col(236), hpTxt);
             }
         }
     }
@@ -1462,7 +1563,7 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
     const float padY = 2.f * ps;
     if (st.names) {
         const char* txt = t.name[0] ? t.name : "Player";
-        const float fs = 17.f * ps;
+        const float fs = 17.f * ps * textScale;
         const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
         const float maxX = std::max(2.f * ps, W - ts.x - 2.f * ps);
         const float tx = std::min(std::max(cx - ts.x * 0.5f, 2.f * ps), maxX);
@@ -1473,14 +1574,20 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
                               4.f * ps);
             dl->AddText(font, fs, {tx + 1.f, ty + 1.f}, ink(205), txt);
             dl->AddText(font, fs, {tx, ty},
-                        esp_col(rgb, int(std::lround(246.f * textFade * (isDead ? 0.90f : 1.f)))), txt);
+                        esp_col(rgb, int(std::lround(246.f * textFade * opacity * (isDead ? 0.90f : 1.f)))), txt);
         }
     }
     if (st.distance) {
         char txt[24];
-        if (t.distance < 10.f) std::snprintf(txt, sizeof(txt), "%.1fm", t.distance);
-        else std::snprintf(txt, sizeof(txt), "%.0fm", t.distance);
-        const float fs = 13.5f * ps;
+        if (st.distanceUnit == 1) {
+            const float feet = t.distance * 3.2808399f;
+            if (feet < 10.f) std::snprintf(txt, sizeof(txt), "%.1fft", feet);
+            else std::snprintf(txt, sizeof(txt), "%.0fft", feet);
+        } else {
+            if (t.distance < 10.f) std::snprintf(txt, sizeof(txt), "%.1fm", t.distance);
+            else std::snprintf(txt, sizeof(txt), "%.0fm", t.distance);
+        }
+        const float fs = 13.5f * ps * textScale;
         const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, txt);
         const float maxX = std::max(2.f * ps, W - ts.x - 2.f * ps);
         const float tx = std::min(std::max(cx - ts.x * 0.5f, 2.f * ps), maxX);
@@ -1490,15 +1597,47 @@ void draw_esp_target(ImDrawList* dl, ImFont* font, int eye, const EspTargetView&
             dl->AddRectFilled({tx - padX, ty - padY + ps}, {tx + ts.x + padX, ty + ts.y + padY - ps}, pill(164),
                               4.f * ps);
             dl->AddText(font, fs, {tx + 1.f, ty + 1.f}, ink(196), txt);
-            dl->AddText(font, fs, {tx, ty}, esp_col(kEspDistanceRgb, int(std::lround(236.f * textFade))), txt);
+            dl->AddText(font, fs, {tx, ty},
+                        esp_col(kEspDistanceRgb, int(std::lround(236.f * textFade * opacity))), txt);
         }
     }
 }
 
+void draw_aim_fov_ring(ImDrawList* dl, int eye, const pvsdk::EspStyle& st) {
+    if (!st.aimFovCircle || !dl) return;
+    const EspEyeFrame& E = g_espEyes[eye];
+    if (!E.valid) return;
+    const float spanX = E.tanR - E.tanL;
+    const float spanY = E.tanU - E.tanD;
+    if (!(spanX > 1e-4f) || !(spanY > 1e-4f)) return;
+    const float W = float(kEspSize), H = float(kEspSize);
+    if (st.aimFovDeg >= 180.f) return;  // 360-style aim has no meaningful cone ring
+    const float deg = std::clamp(st.aimFovDeg, 1.f, 179.f);
+    const float tanA = std::tan(deg * 3.14159265358979f / 180.f);
+    if (!std::isfinite(tanA) || tanA <= 0.f) return;
+    const float cx = W * (-E.tanL) / spanX;
+    const float cy = H * E.tanU / spanY;
+    const float rx = W * tanA / spanX;
+    const float ry = H * tanA / spanY;
+    if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(rx) || !std::isfinite(ry)) return;
+    if (rx < 1.f || ry < 1.f || rx > W * 5.f || ry > H * 5.f) return;
+    const float opacity = std::clamp(st.alpha, 0.25f, 1.f);
+    const int segs = 64;
+    dl->AddEllipseFilled({cx, cy}, {rx, ry}, esp_col(kEspAimFovRgb, int(16.f * opacity)), 0.f, segs);
+    dl->AddEllipse({cx, cy}, {rx, ry}, esp_col(kEspInkRgb, int(150.f * opacity)), 0.f, segs, 3.2f);
+    dl->AddEllipse({cx, cy}, {rx, ry}, esp_col(kEspAimFovRgb, int(158.f * opacity)), 0.f, segs, 1.6f);
+    dl->AddEllipse({cx, cy}, {rx * .985f, ry * .985f}, esp_col(kEspAimFovRgb, int(52.f * opacity)), 0.f, segs, 1.f);
+    dl->AddCircleFilled({cx, cy}, 2.6f, esp_col(kEspAimFovRgb, int(150.f * opacity)), 12);
+    dl->AddCircleFilled({cx, cy}, 1.1f, esp_col(kEspDistanceRgb, int(220.f * opacity)), 10);
+}
+
 void draw_esp_eye(int eye, const EspFrameSnapshot& snap) {
-    if (eye < 0 || eye >= 2 || snap.count <= 0) return;
+    if (eye < 0 || eye >= 2) return;
+    if (snap.count <= 0 && !snap.style.aimFovCircle) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     if (!dl) return;
+    draw_aim_fov_ring(dl, eye, snap.style);
+    if (snap.count <= 0) return;
     ImFont* font = nullptr;
     if (!ImGui::GetIO().Fonts->Fonts.empty()) font = ImGui::GetIO().Fonts->Fonts[0];
 
@@ -1907,7 +2046,9 @@ bool render_esp_hud(XrTime time) {
     capture_esp_snapshot();
     // Nothing projects into either eye: skip swapchain acquisition and let the
     // caller drop the ESP layers instead of compositing an empty/stale pass.
-    if (!g_espFrame.anyVisible || g_espFrame.count <= 0) return false;
+    // The aim FOV ring still renders with zero tracked targets.
+    const bool ringOnly = g_espFrame.style.aimFovCircle;
+    if (!ringOnly && (!g_espFrame.anyVisible || g_espFrame.count <= 0)) return false;
     bool ok = false;
     if (g_graphicsMode == GraphicsMode::Vulkan) ok = render_esp_vk(time);
     else if (g_graphicsMode == GraphicsMode::OpenGLES) ok = render_esp_gl(time);
@@ -1955,8 +2096,10 @@ void input_frame(XrTime time) {
     // The left-Y rising edge is handled in wrappedSyncActions so the press is
     // consumed before the game reads its own actions for the same frame.
     if (pvui::take_close_request()) {
+        const bool wasVisible = g_visible.load();
         g_visible = false;
         g_clickArmed = false;
+        if (wasVisible) on_menu_visibility(false);
     }
 
     auto& io = ImGui::GetIO();
@@ -1972,7 +2115,7 @@ void input_frame(XrTime time) {
     XrPosef head{}, hand{}, aim{};
     if (!locate(g_viewSpace, time, head)) return;
     const auto& ui = pvui::settings();
-    g_panelWidth = ui.large ? 1.32f : 1.10f;
+    g_panelWidth = pvui::panel_width();
     if (ui.handDock) {
         // Hand dock follows the left controller by design.
         g_panelAnchorValid = false;
@@ -1999,7 +2142,9 @@ void input_frame(XrTime time) {
     }
     g_poseValid = true;
 
-    float xPixel = -FLT_MAX, yPixel = -FLT_MAX;
+    float rayX = -FLT_MAX, rayY = -FLT_MAX;
+    float planeX = 0.f, planeY = 0.f;
+    bool rayHit = false;
     XrSpace aimSpace = g_ownRightAimSpace ? g_ownRightAimSpace :
                        g_ownRightGripSpace ? g_ownRightGripSpace :
                        g_rightAimSpace ? g_rightAimSpace : g_rightGripSpace;
@@ -2008,39 +2153,118 @@ void input_frame(XrTime time) {
         const XrQuaternionf inverse{-q.x, -q.y, -q.z, q.w};
         const auto origin = v_rot(inverse, v_sub(aim.position, g_panelPose.position));
         const auto direction = v_rot(inverse, v_rot(aim.orientation, {0, 0, -1}));
-        if (std::fabs(direction.z) > .0001f) {
+        if (std::isfinite(origin.x) && std::isfinite(origin.y) && std::isfinite(origin.z) &&
+            std::isfinite(direction.x) && std::isfinite(direction.y) && std::isfinite(direction.z) &&
+            std::fabs(direction.z) > .0001f) {
             const float t = -origin.z / direction.z;
+            const float hitX = origin.x + t * direction.x;
+            const float hitY = origin.y + t * direction.y;
             const float panelH = g_panelWidth * kQuadAspect;
-            const float u = (origin.x + t * direction.x) / g_panelWidth + .5f;
-            const float v = .5f - (origin.y + t * direction.y) / panelH;
-            g_pointerHit = t >= 0 && t <= 8 && u >= 0 && u <= 1 && v >= 0 && v <= 1;
-            if (g_pointerHit) {
-                xPixel = u * float(kCanvasW);
-                yPixel = v * float(kCanvasH);
+            const float u = hitX / g_panelWidth + .5f;
+            const float v = .5f - hitY / panelH;
+            if (t >= 0 && t <= 8 && std::isfinite(u) && std::isfinite(v) && std::fabs(u) < 8.f &&
+                std::fabs(v) < 8.f) {
+                rayHit = true;
+                rayX = u * float(kCanvasW);
+                rayY = v * float(kCanvasH);
+                planeX = hitX;
+                planeY = hitY;
+                g_ptrX = rayX;
+                g_ptrY = rayY;
+                g_ptrPlaneX = planeX;
+                g_ptrPlaneY = planeY;
             }
         }
+    }
+    const bool simActive = std::chrono::steady_clock::now() < g_simUntil;
+    const bool inside =
+        rayHit && rayX >= 0.f && rayX <= float(kCanvasW) && rayY >= 0.f && rayY <= float(kCanvasH);
+    g_pointerHit = inside || g_resizeDrag;
+
+    float px = simActive ? g_simX : rayX;
+    float py = simActive ? g_simY : rayY;
+    if (!simActive && g_resizeDrag) {
+        // Ray lift-off during a latched drag: keep width tracking the last hit.
+        px = g_ptrX;
+        py = g_ptrY;
     }
 
     // Trigger click with hysteresis.
     if (g_input.rt < .25f) g_clickArmed = true;
-    const bool down = g_pointerHit && g_clickArmed && g_input.rt > .65f;
+    const bool down = !simActive && g_pointerHit && g_clickArmed && g_input.rt > .65f;
     static bool previousDown = false;
-    if (down && !previousDown) {
+    const bool downEdge = down && !previousDown;
+    if (downEdge) {
         ++g_inputClicks;
         g_clickArmed = false;  // require trigger release before another click
     }
     previousDown = down;
 
-    if (std::chrono::steady_clock::now() < g_simUntil) {
+    // World-space resize: grabbing the corner grip latches a drag that scales
+    // panel width with pointer distance from the panel centre (5:3 preserved).
+    // Real pointer input uses the metric offset on the panel plane: the canvas
+    // u,v mapping depends on the current width, so feeding it back would fight
+    // the resize. Canvas distance is only for synthetic pointer events.
+    float gripX = 0.f, gripY = 0.f, gripW = 0.f, gripH = 0.f;
+    const bool haveGrip = pvui::resize_handle_rect(&gripX, &gripY, &gripW, &gripH);
+    const bool gripHover = haveGrip && std::isfinite(px) && std::isfinite(py) && px >= gripX &&
+                           px <= gripX + gripW && py >= gripY && py <= gripY + gripH &&
+                           (simActive || inside);
+    const bool simDown = simActive && g_simDown;
+    const bool simEdge = simDown && !g_resizePrevSimDown;
+    if (simActive) g_resizePrevSimDown = simDown;
+    else g_resizePrevSimDown = false;
+    const bool dragEdge = simActive ? simEdge : downEdge;
+    auto drag_distance = [&]() -> float {
+        if (simActive) {
+            const float dx = px - float(kCanvasW) * 0.5f;
+            const float dy = py - float(kCanvasH) * 0.5f;
+            return std::isfinite(dx) && std::isfinite(dy) ? std::sqrt(dx * dx + dy * dy) : 0.f;
+        }
+        return std::sqrt(g_ptrPlaneX * g_ptrPlaneX + g_ptrPlaneY * g_ptrPlaneY);
+    };
+    if (!g_resizeDrag && dragEdge && gripHover) {
+        g_resizeDrag = true;
+        g_resizeStartWidth = pvui::panel_width();
+        g_resizeStartDist = std::max(0.01f, drag_distance());
+        pvui::set_resize_dragging(true);
+    }
+    if (g_resizeDrag) {
+        const bool held = simActive ? g_simDown : (g_input.rt > .25f);
+        if (!held) {
+            g_resizeDrag = false;
+            pvui::set_resize_dragging(false);
+        } else {
+            const float dist = drag_distance();
+            if (std::isfinite(dist) && dist > 0.f) {
+                const float newW =
+                    std::clamp(g_resizeStartWidth * (dist / g_resizeStartDist), 0.80f, 1.80f);
+                pvui::set_panel_width(newW);
+                g_panelWidth = newW;
+            }
+        }
+    }
+
+    if (simActive) {
         io.AddMousePosEvent(g_simX, g_simY);
-        io.AddMouseButtonEvent(0, g_simDown);
+        io.AddMouseButtonEvent(0, g_resizeDrag ? false : g_simDown);
     } else {
-        io.AddMousePosEvent(xPixel, yPixel);
-        io.AddMouseButtonEvent(0, down);
+        float mx = -FLT_MAX, my = -FLT_MAX;
+        if (g_resizeDrag) {
+            mx = g_ptrX;
+            my = g_ptrY;
+        } else if (inside) {
+            mx = rayX;
+            my = rayY;
+        }
+        io.AddMousePosEvent(mx, my);
+        // The grip owns its press; controls underneath never see a click.
+        const bool clickOut = down && !g_resizeDrag && !(downEdge && gripHover);
+        io.AddMouseButtonEvent(0, clickOut);
     }
 
     // Right thumbstick scrolls the mod list while pointing at the menu.
-    if (g_pointerHit && g_visible) {
+    if (g_pointerHit && g_visible && !g_resizeDrag) {
         if (std::fabs(g_input.ry) > .25f) {
             g_scrollAccum += -g_input.ry * 0.22f;
             if (std::fabs(g_scrollAccum) >= 1.f) {
@@ -2349,6 +2573,7 @@ void process_y_edge_locked(bool aDown) {
             const bool next = !g_visible.load();
             g_visible = next;
             g_clickArmed = false;
+            on_menu_visibility(next);
             ++g_toggleCount;
             if (next) g_error.clear();
             PV_LOG("menu %s (Y pressed, toggles=%u)", next ? "OPEN" : "CLOSED", g_toggleCount);
@@ -2441,7 +2666,7 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
     pvsdk::set_controller_input(g_input.lx, g_input.ly, g_input.rx, g_input.ry, g_visible.load());
     pvsdk::tick();
     const bool menuVisible = g_visible.load();
-    const bool espActive = pvsdk::esp_active();
+    const bool espActive = pvsdk::esp_active() || pvsdk::aim_fov_ring_active();
     if (!espActive) {
         g_espFailed = false;
         g_espViewsTime = 0;
@@ -2503,18 +2728,17 @@ XrResult XRAPI_CALL wrappedEndFrame(XrSession s, const XrFrameEndInfo* info) {
 
     bool menuLayerReady = false;
     if (menuVisible && g_poseValid) {
-        const bool due = !g_lastRenderedTime || info->displayTime - g_lastRenderedTime >= 25000000;
-        if (due || g_rendered.load() == 0) {
-            const auto begin = std::chrono::steady_clock::now();
-            const bool okay = g_graphicsMode == GraphicsMode::Vulkan ? render_vk(info->displayTime)
-                                                                     : render_gl(info->displayTime);
-            const float elapsed =
-                    std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - begin).count();
-            g_renderMs = g_renderMs == 0 ? elapsed : g_renderMs * .95f + elapsed * .05f;
-            if (okay) g_lastRenderedTime = info->displayTime;
-            // A transient swapchain timeout is retried on the next frame; rendering
-            // failures keep the UI usable instead of permanently latching "failed".
-        }
+        // Render at the headset display rate so eased UI animations stay
+        // smooth; the 40 Hz gate made hover/reveal motion step visibly.
+        const auto begin = std::chrono::steady_clock::now();
+        const bool okay = g_graphicsMode == GraphicsMode::Vulkan ? render_vk(info->displayTime)
+                                                                 : render_gl(info->displayTime);
+        const float elapsed =
+                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        g_renderMs = g_renderMs == 0 ? elapsed : g_renderMs * .95f + elapsed * .05f;
+        if (okay) g_lastRenderedTime = info->displayTime;
+        // A transient swapchain timeout is retried on the next frame; rendering
+        // failures keep the UI usable instead of permanently latching "failed".
         menuLayerReady = g_rendered.load() > 0;
     }
     if (!menuLayerReady && !espLayerReady) return xrEndFrame(s, info);
@@ -2715,19 +2939,24 @@ PV_API void* pv_vk_wrapper(const char* name, void* original) {
 
 PV_API void pv_stop() {
     g_enabled = false;
+    if (g_visible.load()) on_menu_visibility(false);
     g_visible = false;
 }
 
 PV_API void pv_show(int value) {
     std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
-    g_visible = value != 0;
+    const bool next = value != 0;
+    if (g_visible.load() != next) on_menu_visibility(next);
+    g_visible = next;
     g_clickArmed = false;
-    if (!value) g_yOwned = true;  // ignore Y hold until released
+    if (!next) g_yOwned = true;  // ignore Y hold until released
 }
 
 PV_API void pv_toggle() {
     std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
-    g_visible = !g_visible.load();
+    const bool next = !g_visible.load();
+    on_menu_visibility(next);
+    g_visible = next;
     g_clickArmed = false;
 }
 

@@ -101,6 +101,35 @@ std::vector<CategoryDef> build_categories() {
             "Holds your local PavlovPlayerState Cash field at 99999 in modes that use the buy menu."));
         c.mods.push_back(toggle("player_instantrespawn", "Instant Respawn",
             "Sets your PavlovPlayerState RespawnCountdown and ExtraRespawnCountdown to zero so you re-enter the round immediately."));
+        c.mods.push_back(slider("player_healthregen", "Health Regeneration",
+            "Regenerates your local VHealthComponent Health toward MaxHealth at this many HP per second while alive. 0 leaves health untouched; disabling restores the captured baseline only if the game has not changed Health since our last write.",
+            0.0f, 100.0f, 0.0f));
+        c.mods.push_back(slider("player_maxhealth", "Max Health",
+            "Multiplies your local VHealthComponent MaxHealth from 0.5x to 5.0x. 1.0x restores the captured baseline. God Mode and healing still cap at the resulting maximum.",
+            0.5f, 5.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("player_damagetaken", "Damage Taken",
+            "Multiplies your local VHealthComponent incoming damage multiplier from 0x to 2x. 0 ignores damage, 1.0x restores the captured baseline; God Mode overrides this while active.",
+            0.0f, 2.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("player_falldamagescale", "Fall Damage Scale",
+            "Scales PavlovMovementComponent FallDamage from 0x to 3x. 0.0x is equivalent to No Fall Damage for the damage field only; 1.0x restores the captured baseline. No Fall Damage overrides this while active.",
+            0.0f, 3.0f, 1.0f));
+        c.mods.push_back(slider("player_footsteprate", "Footstep Interval",
+            "Multiplies PavlovPawn FootStepInterval and MinFootStepInterval from 0.25x to 4x (below 1x steps more often, above 1x less often). 1.0x restores both captured baselines; Silent Footsteps overrides this while active.",
+            0.25f, 4.0f, 1.0f));
+        c.mods.push_back(slider("player_vignettescale", "Motion Vignette Scale",
+            "Scales MovementVignetteComponent IntensityMultiplier, Intensity and TargetIntensity from 0x to 1.5x. 0 removes the vignette, 1.0x restores the captured baselines; No Motion Vignette overrides this while active.",
+            0.0f, 1.5f, 1.0f));
+        c.mods.push_back(toggle("player_lefthanded", "Left-Handed Mode",
+            "Clears PavlovPlayerState bRightHanded while active so the avatar switches to its left-handed pose and equipment layout. Restores the captured baseline when disabled; the game may reset it on respawn."));
+        c.mods.push_back(slider("player_armorregenspd", "Armor Regeneration",
+            "Regenerates your local PavlovPawn Armour and HelmetArmour toward 100 at this many points per second while below 100. 0 disables regeneration; Infinite Armor overrides this while active.",
+            0.0f, 100.0f, 0.0f));
+        c.mods.push_back(slider("player_heightoffset", "Player Height Offset",
+            "Scales VRPawn HeightOffsetScale from 0.7x to 1.3x to fine-tune your in-game eye height. 1.0x restores the captured baseline.",
+            0.7f, 1.3f, 1.0f));
+        c.mods.push_back(slider("player_teleportfade", "Teleport Fade Duration",
+            "Scales VRPawn TeleportFadeDuration from 0x to 2x. 0 removes the teleport fade, 1.0x restores the captured baseline.",
+            0.0f, 2.0f, 1.0f));
         c.mods.push_back(cycle("player_namespoof", "Name Spoofer / Hider",
             "Rewrites your local PavlovPlayerState PlayerNamePrivate in place: Hide Name replaces it with invisible zero-width characters, while the Spoof options show Guest, Player or Bot to other players in private lobbies. Restores the original name when turned off or when your player state changes.",
             {"Off", "Hide Name", "Spoof: Guest", "Spoof: Player", "Spoof: Bot"}, 0, "RISK", true, true));
@@ -109,7 +138,7 @@ std::vector<CategoryDef> build_categories() {
 
     // 2 — Movement (jump-free: Pavlov has no jump)
     {
-        CategoryDef c{"movement", "Movement", "Jump-free movement, gravity, friction and flight tuning for your pawn.", {}};
+        CategoryDef c{"movement", "Movement", "Jump, gravity, friction and flight tuning for your pawn.", {}};
         c.mods.push_back(slider("movement_speed", "Move Speed",
             "Multiplies your pawn's maximum walking speed from 0.25x to 25x (below 0.5x works as slow walk). Values above 2x can trigger server movement checks.",
             0.25f, 25.0f, 1.0f, "RISK", true));
@@ -154,6 +183,12 @@ std::vector<CategoryDef> build_categories() {
             0.0f, 5.0f, 1.0f));
         c.mods.push_back(toggle("movement_nofalldamage", "No Fall Damage",
             "Disables PavlovMovementComponent bApplyFallDamage, clears FallDamage and enables local PavlovGameState bNoFallDamage while active. Restores captured flags when disabled."));
+        c.mods.push_back(slider("movement_jumpheight", "Jump Height",
+            "Scales CharacterMovement JumpZVelocity from 0.25x to 3.0x so supported jump inputs launch higher or lower. 1.0x restores the captured baseline; Pavlov normally has no jump input, so this only matters where jump is bound.",
+            0.25f, 3.0f, 1.0f));
+        c.mods.push_back(cycle("movement_multijump", "Extra Jumps",
+            "Overrides Character.JumpMaxCount to 2, 3 or 5 while active (Off restores the captured baseline). Requires the game or a keybind to issue jump inputs; Pavlov normally has no jump input.",
+            {"Off", "2 Jumps", "3 Jumps", "5 Jumps"}, 0));
         cats.push_back(std::move(c));
     }
 
@@ -210,6 +245,17 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(toggle("combat_slowrounds", "Slowing Rounds",
             "Sets VRBullet bShouldSlow=true on every local projectile you fire so players hit by your rounds are slowed, restoring each round's captured bool baseline when disabled.",
             "RISK", true));
+        c.mods.push_back(slider("combat_bulletgravity", "Bullet Gravity",
+            "Multiplies ProjectileGravityScale on every local bullet you fire from 0x to 3x. 1.0x restores each round's captured gravity; No Bullet Drop overrides this to zero while active.",
+            0.0f, 3.0f, 1.0f, "RISK", true));
+        c.mods.push_back(toggle("combat_aimtriggeronly", "Aim Only While Firing",
+            "Restricts Aimbot projectile redirection and live-bullet steering to moments when either trigger is held, so shots only curve once you actually pull the trigger.",
+            "RISK", true));
+        c.mods.push_back(slider("combat_aimleadfactor", "Aim Lead Factor",
+            "Scales the velocity lead prediction used by Aim Lead from 0x to 3x. 1.0x is the standard time-of-flight lead, 0x aims directly at the target's current position.",
+            0.0f, 3.0f, 1.0f));
+        c.mods.push_back(toggle("combat_aimfovcircle", "Aim FOV Ring",
+            "Draws a ring in the headset overlay around your view centre matching the current Aimbot FOV cone. Overlay only; does not change targeting by itself."));
         c.mods.push_back(slider("combat_effectsize", "Impact Effect Scale",
             "Scales VRBullet EffectScale on every local projectile you fire for larger or smaller impact effects (0.25x-5x). Each round's captured baseline is restored when returned to 1x.",
             0.25f, 5.0f, 1.0f));
@@ -259,6 +305,24 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("weapons_recoilkick", "Visual Recoil",
             "Scales the held gun's camera-kick fields (RecoilAngleMul, RecoilAngleLateralMul, RecoilTraslationMul, PivotRecoilMul, PivotRecoilLateralMul and RecoilCurveScale). 0 removes visual kick entirely.",
             0.0f, 3.0f, 1.0f));
+        c.mods.push_back(slider("weapons_recoilangle", "Recoil Pitch",
+            "Scales only VRGun RecoilAngleMul (vertical camera-kick pitch) from 0x to 2x and composes with Visual Recoil. 1.0x restores the captured baseline.",
+            0.0f, 2.0f, 1.0f));
+        c.mods.push_back(slider("weapons_recoillateral", "Recoil Lateral",
+            "Scales only VRGun RecoilAngleLateralMul (sideways camera-kick yaw) from 0x to 2x and composes with Visual Recoil. 1.0x restores the captured baseline.",
+            0.0f, 2.0f, 1.0f));
+        c.mods.push_back(slider("weapons_recoiltrans", "Recoil Translation",
+            "Scales only VRGun RecoilTraslationMul (physical backward gun kick) from 0x to 2x and composes with Visual Recoil. 1.0x restores the captured baseline.",
+            0.0f, 2.0f, 1.0f));
+        c.mods.push_back(slider("weapons_pivotpitch", "Pivot Recoil Pitch",
+            "Scales only VRGun PivotRecoilMul (vertical pivot kick) from 0x to 2x and composes with Visual Recoil. 1.0x restores the captured baseline.",
+            0.0f, 2.0f, 1.0f));
+        c.mods.push_back(slider("weapons_pivotyaw", "Pivot Recoil Yaw",
+            "Scales only VRGun PivotRecoilLateralMul (sideways pivot kick) from 0x to 2x and composes with Visual Recoil. 1.0x restores the captured baseline.",
+            0.0f, 2.0f, 1.0f));
+        c.mods.push_back(slider("weapons_recoilcurve", "Recoil Curve",
+            "Scales only VRGun RecoilCurveScale (how quickly visual recoil ramps over a burst) from 0x to 2x and composes with Visual Recoil. 1.0x restores the captured baseline.",
+            0.0f, 2.0f, 1.0f));
         c.mods.push_back(slider("weapons_spreadscale", "Spread Multiplier",
             "Multiplies BulletSpraySpread and EvenSpread on the held gun (1x restores the captured values). 0 gives pinpoint accuracy, replacing the old No Spread and Laser Accuracy toggles.",
             0.0f, 5.0f, 1.0f, "RISK", true));
@@ -280,6 +344,9 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(cycle("weapons_burstcount", "Burst Count",
             "Overrides the held gun's VRGun BurstCount so burst-fire modes fire 3, 5, 8, 12 or 20 rounds per burst, and shortens BurstDelay. Default restores the captured BurstCount and BurstDelay baselines.",
             {"Default", "3", "5", "8", "12", "20"}, 0, "RISK", true));
+        c.mods.push_back(slider("weapons_burstspacing", "Burst Spacing",
+            "Multiplies the delay between rounds inside a burst (BurstDelay) from 0.25x to 4x. Also works on native burst guns without overriding BurstCount; 1.0x restores the captured baseline.",
+            0.25f, 4.0f, 1.0f));
         c.mods.push_back(toggle("weapons_invertroll", "Invert Roll Recoil",
             "Flips the held gun's VRGun bInvertRollRecoil setting relative to its captured baseline so roll recoil pulls the opposite way. Restores the baseline when disabled."));
         c.mods.push_back(slider("weapons_maggrab", "Mag Grab Rate",
@@ -305,6 +372,12 @@ std::vector<CategoryDef> build_categories() {
             "Sets VRMagazine bForceFullMerge and bMergeAmmoCount true on the held magazine so magazine merges use full ammo counts on supported weapons. Restores both captured baselines when disabled."));
         c.mods.push_back(toggle("interaction_pocket", "Pocket Heavy Weapons",
             "Forces VRItem bCanBePocketed=true on the held gun and magazine so they can be stored in shoulder pouches, restoring both captured baselines when disabled."));
+        c.mods.push_back(toggle("interaction_pocketmags", "Pocket All Magazines",
+            "Forces VRItem bCanBePocketed=true on the held magazine only, without changing the gun flag, so loose magazines fit shoulder pouches on any weapon. Restores the captured baseline when disabled."));
+        c.mods.push_back(action("weapons_refillnow", "Refill Held Weapon",
+            "Immediately tops up the currently held weapon's magazine, chamber and bolt state on the game thread using the same refill path as Infinite Ammo, without leaving a continuous mod enabled. Logs magazine counts before and after."));
+        c.mods.push_back(action("weapons_givekit", "Give Starter Kit",
+            "Gives the local pawn an AK-47 and an M9 on the game thread via the local PavlovPawn.Give path (host/offline authority only, same checks as Spawn Weapon). Logs each spawn result."));
         c.mods.push_back(cycle("weapons_gunspawn", "Weapon Spawner",
             "Chooses which weapon the Spawn Weapon action gives you via the local PavlovPawn.Give path. Weapon names are matched against the live SpawnableEquipment list.",
             {"AK-47", "AK-12", "AK-47 Classic", "M4 (Vanas)", "AUG", "AWP", "M16", "AR-9", "SMG", "MP5", "P90", "Uzi",
@@ -365,6 +438,28 @@ std::vector<CategoryDef> build_categories() {
             "Only draws ESP markers for players on the opposing team using detected TeamId values. Free-for-all treats every other player as an enemy."));
         c.mods.push_back(toggle("visuals_espnodead", "Hide Dead Players",
             "Skips ESP markers for dead players whose health has dropped to zero or whose dead flag is set."));
+        c.mods.push_back(cycle("visuals_espboxstyle", "ESP Box Style",
+            "Selects how ESP Boxes are drawn: Full Box is the classic outline, Corners draws only the four corner brackets, and Minimal draws a compact bracket pair.",
+            {"Full Box", "Corners", "Minimal"}, 0, "LOCAL", false, true));
+        c.mods.push_back(toggle("visuals_esptracer", "ESP Tracers",
+            "Draws an additional thin tracer from the lower centre of your view straight to each tracked player marker, independent of the line-list style."));
+        c.mods.push_back(toggle("visuals_espheadring", "ESP Head Ring",
+            "Draws a small circle around each tracked player's head position in addition to the box marker."));
+        c.mods.push_back(cycle("visuals_espdistunit", "ESP Distance Unit",
+            "Chooses whether ESP Distance labels are shown in metres or feet.", {"Meters", "Feet"}, 0, "LOCAL", false, true));
+        c.mods.push_back(toggle("visuals_esphealthnum", "ESP Health Numbers",
+            "Shows the current health value as a number beside each player's ESP health bar."));
+        c.mods.push_back(cycle("visuals_espcolor", "ESP Enemy Color",
+            "Sets the accent colour used for enemy markers across boxes, skeletons, rings and tracers. Teammates still use the team colour.",
+            {"Red", "Amber", "Cyan", "Magenta", "Green"}, 0, "LOCAL", false, true));
+        c.mods.push_back(slider("visuals_espalpha", "ESP Opacity",
+            "Global opacity for all ESP markers from 0.25 to 1.0. Lower values keep the overlay readable over bright scenes.",
+            0.25f, 1.0f, 0.9f));
+        c.mods.push_back(slider("visuals_esptextscale", "ESP Text Scale",
+            "Scales the size of ESP name, distance and health text from 0.75x to 1.5x.",
+            0.75f, 1.5f, 1.0f));
+        c.mods.push_back(toggle("visuals_espboxfill", "ESP Box Fill",
+            "Adds a translucent fill inside each player's ESP box for faster target recognition."));
         c.mods.push_back(cycle("visuals_teammode", "Team Override",
             "Overrides how tracked players are classified for ESP colors and aim targeting. Game Teams uses the game's TeamId values, Free For All treats every other tracked player as an enemy, and All Teammates treats everyone as a teammate and skips them as aim targets.",
             {"Game Teams", "Free For All", "All Teammates"}, 0, "LOCAL", false, true));
@@ -388,6 +483,15 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(slider("op_enemysize", "Giant / Tiny Enemies",
             "Scales tracked other players' RootComponent RelativeScale3D from 0.25x to 3x for tiny or giant enemies. Restores each target's captured scale at 1x or when the target leaves scope. Client-side only; most reliable in offline or locally hosted private lobbies.",
             0.25f, 3.0f, 1.0f, "RISK", true));
+        c.mods.push_back(slider("op_enemyspeed", "Enemy Speed",
+            "Scales tracked other players' CharacterMovement MaxWalkSpeed and MaxWalkSpeedCrouched from 0x to 2x (0 is a speed-only freeze). Restores captured baselines at 1x or when targets leave scope; Freeze Enemies overrides to zero while active.",
+            0.0f, 2.0f, 1.0f, "RISK", true));
+        c.mods.push_back(toggle("op_enemyarmor", "Strip Enemy Armor",
+            "Holds tracked other players' PavlovPawn Armour and HelmetArmour at zero while active so body and helmet armor no longer absorb damage. Restores each target's captured values when disabled or out of scope. Client-side only; most reliable in offline or locally hosted private lobbies.",
+            "RISK", true));
+        c.mods.push_back(action("op_killnearest", "Kill Nearest Enemy",
+            "Kills the closest living enemy player in the round via VHealthComponent.Kill on the game thread, with the same direct health/dead fallback as Kill All Enemies. Skips you, teammates under Game Teams, dead players and unresolved teams. Host/offline authority required.",
+            "RISK", true));
         cats.push_back(std::move(c));
     }
 
@@ -400,6 +504,12 @@ std::vector<CategoryDef> build_categories() {
             "Writes a concise list of Actor-derived objects to logcat for diagnostics when switched on."));
         c.mods.push_back(action("engine_dumpheld", "Log Held Weapon Props",
             "Scans for the currently held gun, magazine and gun state, and writes their reflected property offsets and values to logcat.", "ACTION"));
+        c.mods.push_back(action("engine_probecoverage", "Log Binding Coverage",
+            "Writes a summary of tracked mods, active mods, resolved/driven field bindings and local player state to logcat. Useful for checking which optional properties exist in the current build.", "ACTION"));
+        c.mods.push_back(action("engine_dumpplayers", "Log Tracked Players",
+            "Writes a one-line-per-player diagnostic to logcat with name, class, team, health, dead flag, enemy classification and distance for every actor currently discovered.", "ACTION"));
+        c.mods.push_back(action("engine_rebind", "Rebind Local Player",
+            "Drops and re-resolves the local player, pawn, movement, health and player-state bindings so a respawn or map change is picked up immediately. Refused while any mod is active or driving fields.", "ACTION"));
         cats.push_back(std::move(c));
     }
 
@@ -420,8 +530,30 @@ std::vector<CategoryDef> build_categories() {
             "Docks the menu near your left controller instead of floating in front of your head.", "UI"));
         c.mods.push_back(toggle("ui_followhead", "Follow Head",
             "Locks the menu in front of your face as you look around. Off by default so the menu floats in place where you opened it.", "UI"));
-        c.mods.push_back(toggle("ui_large", "Large Panel",
-            "Increases the physical size of the in-VR panel by twenty percent.", "UI"));
+        c.mods.push_back(slider("ui_width", "Panel Width",
+            "Sets the physical width of the in-VR panel in metres from 0.80 m to 1.80 m at a fixed 5:3 aspect. You can also drag the grab handle at the bottom-right corner of the panel.",
+            0.80f, 1.80f, 1.10f, "UI"));
+        c.mods.push_back(slider("ui_scale", "UI Scale",
+            "Scales menu text, rows and controls together from 0.80x to 1.20x without changing the panel's physical size.",
+            0.80f, 1.20f, 1.0f, "UI"));
+        c.mods.push_back(slider("ui_glow", "Accent Glow",
+            "Controls the strength of the menu's additive red accent glow and pulse animation from 0 (flat) to 1.5 (strong).",
+            0.0f, 1.5f, 1.0f, "UI"));
+        c.mods.push_back(toggle("ui_activeonly", "Show Active Only",
+            "Filters the mod list to rows whose value differs from their default, so you can review everything currently armed in one place.", "UI"));
+        c.mods.push_back(cycle("ui_sort", "Sort Mods",
+            "Orders rows within the current category: Registry keeps the built-in order, Active First puts modified rows at the top, and A-Z sorts by display name.",
+            {"Registry", "Active first", "A-Z"}, 0, "UI", false, true));
+        c.mods.push_back(toggle("ui_activecount", "Active Count Badge",
+            "Shows a prominent count of all non-default mods in the header.", "UI"));
+        c.mods.push_back(toggle("ui_feedback", "UI Feedback Pulse",
+            "Flashes a short accent pulse and status toast when you toggle a mod or fire an action. Visual only; never sends controller haptics.", "UI"));
+        c.mods.push_back(action("ui_reset_combat", "Reset Combat & Enemies",
+            "Turns off every active mod in the Combat and Enemies categories and restores their defaults, leaving Player, Movement, Weapons, Visuals, Engine and Settings untouched.", "SAFE"));
+        c.mods.push_back(action("ui_reset_weapons", "Reset Weapons",
+            "Turns off every active mod in the Weapons category and restores its defaults, leaving all other categories untouched.", "SAFE"));
+        c.mods.push_back(action("ui_reset_visuals", "Reset Visuals",
+            "Turns off every active mod in the Visuals category and restores its defaults, leaving all other categories untouched.", "SAFE"));
         c.mods.push_back(toggle("ui_cursor", "Pointer Cursor",
             "Draws a glowing cursor at the laser pointer hit point.", "UI"));
         c.mods.push_back(toggle("ui_descriptions", "Inline Descriptions",
@@ -441,8 +573,6 @@ std::vector<CategoryDef> build_categories() {
         c.mods.push_back(cycle("ui_pagesize", "Mods Per Page",
             "Sets how many mods are listed on one page before pagination controls appear.",
             {"4", "6", "8"}, 2, "UI", false, true));
-        c.mods.push_back(toggle("ui_sounds", "UI Haptics",
-            "Triggers a short controller vibration when a mod is toggled or an action fires.", "UI"));
         c.mods.push_back(toggle("ui_confirm_risky", "Confirm Risky Mods",
             "Requires a second click on the same row before a mod marked RISK can be enabled.", "UI"));
         c.mods.push_back(toggle("ui_showtags", "Show Mod Badges",
@@ -501,7 +631,7 @@ void reset_values_to_defaults(std::vector<ModValue>& out) {
             // Settings that should be enabled on a fresh launch. All gameplay
             // mods start disabled so a test never leaves anything armed.
             if (m.id == "ui_animate" || m.id == "ui_cursor" || m.id == "ui_descriptions" ||
-                m.id == "ui_riskybadge" || m.id == "ui_sounds" || m.id == "ui_confirm_risky" ||
+                m.id == "ui_riskybadge" || m.id == "ui_feedback" || m.id == "ui_confirm_risky" ||
                 m.id == "ui_showtags") {
                 v.on = true;
             }

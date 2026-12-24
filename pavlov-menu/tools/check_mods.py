@@ -7,6 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "native" / "menu_mods.cpp"
+SDK_SRC = ROOT / "native" / "ue_sdk.cpp"
+UI_SRC = ROOT / "native" / "menu_ui.cpp"
 
 TOGGLE_RE = re.compile(r'toggle\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]*)"')
 CYCLE_RE = re.compile(r'cycle\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]*)"\s*,\s*\{([^}]*)\}', re.S)
@@ -35,7 +37,19 @@ def main() -> int:
     print(f"duplicate ids: {dup or 'none'}")
     print(f"bad ids: {bad_ids or 'none'}")
     print(f"short/empty descriptions: {empty_desc or 'none'}")
-    ok = not dup and not bad_ids and not empty_desc
+
+    # Every UI row must be consumed by menu_ui.cpp and every gameplay row must
+    # appear as a quoted ID in the SDK. Catches rows that ship in the registry
+    # but have no implementation behind them.
+    sdk_text = SDK_SRC.read_text(encoding="utf-8")
+    ui_text = UI_SRC.read_text(encoding="utf-8")
+    ui_ids = [i for i in ids if i.startswith("ui_")]
+    play_ids = [i for i in ids if not i.startswith("ui_")]
+    missing_sdk = [i for i in play_ids if f'"{i}"' not in sdk_text]
+    missing_ui = [i for i in ui_ids if f'"{i}"' not in ui_text]
+    print(f"gameplay mods: {len(play_ids)}, missing from ue_sdk.cpp: {missing_sdk or 'none'}")
+    print(f"ui mods: {len(ui_ids)}, missing from menu_ui.cpp: {missing_ui or 'none'}")
+    ok = not dup and not bad_ids and not empty_desc and not missing_sdk and not missing_ui
     if not ok:
         return 1
     return 0
