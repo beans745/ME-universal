@@ -122,6 +122,10 @@ replace them) for +51 added / -2 removed = 49 net-new rows.
     captured config durations are restored.
   - `engine_exec_test` now performs a fresh reflection scan and report rebuild
     instead of being a no-op once the SDK has initialised.
+  - Burst Count and Burst Delay overrides are tracked separately, so returning
+    Burst Count to Default restores `BurstCount` even while Burst Spacing stays
+    active; `pv_stop` takes the overlay state mutex like the other `pv_*`
+    entry points.
 - **Live smoke test (boot/lobby only).** v0.4.0 loaded at spawn on Quest 3S
   (`libReady`, `bound`, `xrHooked`, `vkHooked`, `mapped=26/26`, `tracked=137`,
   `pumpHooked=true`; `fireHooked=false` in the boot lobby). With the menu open
@@ -1314,10 +1318,10 @@ written.
   resize-drag capture and removal of the 40 Hz menu gate, ESP style drawing
   hooks, README v0.4.0 text, final build exports/size/MD5/SHA-256 and the
   release zip layout. Final v0.4.0 stripped library (`build.ps1` Release arm64,
-  2026-12-23): **1,253,224 bytes**, MD5
-  `6b280525b1f5593144fd0f94c883e6ee`, SHA-256
-  `cfa9c80508cef71dd9d7753b5a2a078c94e739fcbad4ef0112beb1f3ab21a494`;
-  unstripped `libIIPavlovMenu.so` 11,848,088 bytes. Live boot/lobby smoke test
+  2026-12-23): **1,253,336 bytes**, MD5
+  `9a099ff162b0952310469d8ce68e2063`, SHA-256
+  `b10d329eb16920be855ce17962ec85e97459666aaa469c569a2397bac21f43e3`;
+  unstripped `libIIPavlovMenu.so` 11,848,216 bytes. Live boot/lobby smoke test
   passed on Quest 3S via harness pointer injection; in-round gameplay and
   physical controller input remain pending.
 - Static v0.2.6 audit: all 19 new mod IDs are present in both the registry and

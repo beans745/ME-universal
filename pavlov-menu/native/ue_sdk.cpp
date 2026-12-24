@@ -3112,7 +3112,8 @@ struct GunBaseline {
     bool magEjectDriven = false;
     bool easyMagDriven = false;
     bool magSlapDriven = false;
-    bool burstDriven = false;
+    bool burstCountDriven = false;
+    bool burstDelayDriven = false;
     bool evenSpreadDriven = false;
     bool recoilRecoveryDriven = false;
     bool invertRollDriven = false;
@@ -3184,7 +3185,8 @@ bool gun_any_driven_locked() {
                                 g_gunBase.reloadDriven || g_gunBase.magReloadDriven || g_gunBase.timerDriven ||
                                 g_gunBase.kickDriven || g_gunBase.boltDriven || g_gunBase.muzzleDriven ||
                                 g_gunBase.magEjectDriven || g_gunBase.easyMagDriven || g_gunBase.magSlapDriven ||
-                                g_gunBase.burstDriven || g_gunBase.evenSpreadDriven ||
+                                g_gunBase.burstCountDriven || g_gunBase.burstDelayDriven ||
+                                g_gunBase.evenSpreadDriven ||
                                 g_gunBase.recoilRecoveryDriven || g_gunBase.invertRollDriven ||
                                 g_gunBase.quickReloadDriven || g_gunBase.muzzleDurDriven ||
                                 g_gunBase.recoilPerBulletDriven || g_gunBase.recoilNormDriven ||
@@ -4525,11 +4527,10 @@ void restore_gun_baseline_locked() {
             restoreFloat("SlideReleaseTime", true, g_gunBase.slideReleaseTime);
         }
         restoreFloat("MuzzleFlashScale", g_gunBase.muzzleDriven, g_gunBase.muzzleFlashScale);
-        if (g_gunBase.burstDriven) {
-            restoreFloat("BurstDelay", true, g_gunBase.burstDelay);
-            if (find_property_locked(cls, "BurstCount", fi) && fi.className == "IntProperty")
-                write_i32(gun + fi.offset, g_gunBase.burstCount);
-        }
+        if (g_gunBase.burstDelayDriven) restoreFloat("BurstDelay", true, g_gunBase.burstDelay);
+        if (g_gunBase.burstCountDriven && find_property_locked(cls, "BurstCount", fi) &&
+            fi.className == "IntProperty")
+            write_i32(gun + fi.offset, g_gunBase.burstCount);
         if (g_gunBase.evenSpreadDriven && find_property_locked(cls, "bUseEvenSpread", fi) &&
             fi.className == "BoolProperty")
             write_u8(gun + fi.offset, g_gunBase.useEvenSpread);
@@ -5202,27 +5203,30 @@ void apply_gun_mods_locked(uintptr_t gun) {
         const bool haveBd = find_property_locked(cls, "BurstDelay", bd) && bd.className == "FloatProperty";
         const bool spacingActive = std::fabs(burstSpacing - 1.f) > 0.001f;
         if (burstIdx > 0) {
-            bool drove = false;
             if (haveBc) {
                 write_i32(gun + size_t(bc.offset), kBurst[std::clamp(burstIdx, 0, 5)]);
-                drove = true;
+                g_gunBase.burstCountDriven = true;
             }
             if (haveBd) {
                 const float base = g_gunBase.burstDelay;
                 const float want = (base > 0.04f ? 0.04f : base) * burstSpacing;
                 if (std::fabs(want - base) > 0.0005f || base == 0.f) write_f32(gun + size_t(bd.offset), want);
-                drove = true;
+                g_gunBase.burstDelayDriven = true;
             }
-            if (drove) g_gunBase.burstDriven = true;
-        } else if (spacingActive && haveBd && g_gunBase.burstDelay > 0.0001f) {
-            // Burst Spacing also tightens/loosens native burst guns without
-            // overriding BurstCount.
-            write_f32(gun + size_t(bd.offset), g_gunBase.burstDelay * burstSpacing);
-            g_gunBase.burstDriven = true;
-        } else if (g_gunBase.burstDriven) {
-            if (haveBc) write_i32(gun + size_t(bc.offset), g_gunBase.burstCount);
-            if (haveBd) write_f32(gun + size_t(bd.offset), g_gunBase.burstDelay);
-            g_gunBase.burstDriven = false;
+        } else {
+            // Default must restore BurstCount even while Burst Spacing stays
+            // active; the two overrides are tracked separately.
+            if (haveBc && g_gunBase.burstCountDriven) {
+                write_i32(gun + size_t(bc.offset), g_gunBase.burstCount);
+                g_gunBase.burstCountDriven = false;
+            }
+            if (spacingActive && haveBd && g_gunBase.burstDelay > 0.0001f) {
+                write_f32(gun + size_t(bd.offset), g_gunBase.burstDelay * burstSpacing);
+                g_gunBase.burstDelayDriven = true;
+            } else if (haveBd && g_gunBase.burstDelayDriven) {
+                write_f32(gun + size_t(bd.offset), g_gunBase.burstDelay);
+                g_gunBase.burstDelayDriven = false;
+            }
         }
     }
 

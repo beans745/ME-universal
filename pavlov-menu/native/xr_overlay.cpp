@@ -2938,6 +2938,7 @@ PV_API void* pv_vk_wrapper(const char* name, void* original) {
 }
 
 PV_API void pv_stop() {
+    std::lock_guard<std::recursive_mutex> lock(g_stateMutex);
     g_enabled = false;
     if (g_visible.load()) on_menu_visibility(false);
     g_visible = false;
